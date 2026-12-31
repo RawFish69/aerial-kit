@@ -1,0 +1,789 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "ak_esc.h"
+
+#include <stddef.h>
+
+/*
+ * Sector k drives `high` against `low` and watches `open`. With the rotor's
+ * back-EMF sinusoidal, the open phase crosses the neutral in the middle of the
+ * sector, falling in even sectors and rising in odd ones.
+ */
+typedef struct {
+    uint8_t high, low, open, rising;
+} step_t;
+
+static const step_t steps[6] = {
+    {0, 1, 2, 0}, {0, 2, 1, 1}, {1, 2, 0, 0},
+    {1, 0, 2, 1}, {2, 0, 1, 0}, {2, 1, 0, 1},
+};
+
+#define EDGE_LIMIT 6u     /* more comparator changes than this is noise */
+#define TROUBLE_LIMIT 10u
+#define MISS_LIMIT 4u
+#define STABLE_MS 1000u   /* running this long forgives earlier restarts */
+
+/* 60 electrical degrees take 10^7 / eRPM microseconds, and vice versa. */
+static uint32_t swap_erpm_period(uint32_t x)
+{
+    return x == 0u ? 0u : 10000000u / x;
+}
+
+static int reached(uint32_t now, uint32_t when)
+{
+    return (int32_t)(now - when) >= 0;
+}
+
+static unsigned phase_of(const ak_esc_t *esc, unsigned logical)
+{
+    /* Reversing is swapping two motor wires. */
+    if (esc->reversed && logical != 0u) {
+        return 3u - logical;
+    }
+    return logical;
+}
+
+static void apply_bridge(ak_esc_t *esc)
+{
+    esc->hal.set_bridge(esc->hal.ctx, &esc->bridge);
+}
+
+static void bridge_off(ak_esc_t *esc)
+{
+    for (unsigned i = 0u; i < AK_ESC_PHASES; i++) {
+        esc->bridge.leg[i] = AK_ESC_LEG_FLOAT;
+    }
+    esc->bridge.duty = 0u;
+    apply_bridge(esc);
+}
+
+static void enter(ak_esc_t *esc, ak_esc_state_t state)
+{
+    esc->state = state;
+    esc->state_ms = 0u;
+    if (state != AK_ESC_ALIGN && state != AK_ESC_START && state != AK_ESC_RUN) {
+        esc->duty = 0u;
+        bridge_off(esc);
+    }
+}
+
+static void trip(ak_esc_t *esc, ak_esc_fault_t fault)
+{
+    if (esc->fault == AK_ESC_FAULT_CONFIG) {
+        return;
+    }
+    esc->fault = fault;
+    esc->arming = 0u;
+    enter(esc, AK_ESC_FAULT);
+}
+
+static void timer_in(ak_esc_t *esc, uint32_t delay_us)
+{
+    if (delay_us == 0u) {
+        delay_us = 1u;
+    }
+    esc->deadline_us = esc->now_us + delay_us;
+    esc->hal.timer_start(esc->hal.ctx, delay_us);
+}
+
+static uint16_t driven_duty(const ak_esc_t *esc)
+{
+    return esc->duty < esc->duty_ceiling ? esc->duty : esc->duty_ceiling;
+}
+
+static void drive_sector(ak_esc_t *esc)
+{
+    const step_t *s = &steps[esc->sector];
+
+    esc->bridge.leg[phase_of(esc, s->high)] = AK_ESC_LEG_PWM;
+    esc->bridge.leg[phase_of(esc, s->low)] = AK_ESC_LEG_LOW;
+    esc->bridge.leg[phase_of(esc, s->open)] = AK_ESC_LEG_FLOAT;
+    esc->bridge.duty = driven_duty(esc);
+    apply_bridge(esc);
+}
+
+/* Moves to the next sector and begins listening for its crossing. */
+static void commutate(ak_esc_t *esc)
+{
+    uint32_t period, blank;
+    const uint32_t last_sector = esc->now_us - esc->commutated_us;
+
+    esc->sector = (uint8_t)((esc->sector + 1u) % 6u);
+    drive_sector(esc);
+    esc->hal.bemf_select(esc->hal.ctx, phase_of(esc, steps[esc->sector].open),
+                         steps[esc->sector].rising);
+
+    if (esc->state == AK_ESC_RUN) {
+        period = esc->period_us;
+    } else {
+        /* A lightly loaded rotor can run well ahead of the forced rate, so
+         * blanking follows the sector just finished when that was shorter. */
+        period = swap_erpm_period(esc->ramp_erpm);
+        if (last_sector < period) {
+            period = last_sector;
+        }
+        esc->listen_us = period;
+    }
+    blank = period / (esc->state == AK_ESC_RUN ? 5u : 8u);
+    if (blank < esc->cfg.blank_min_us) {
+        blank = esc->cfg.blank_min_us;
+    }
+
+    esc->commutated_us = esc->now_us;
+    esc->blank_until_us = esc->now_us + blank;
+    esc->wait_crossing = 1u;
+    esc->seen_pre = 0u;
+    esc->post_count = 0u;
+    esc->pre_run = 0u;
+    esc->samples = 0u;
+    esc->edges_seen = 0u;
+    esc->last_level = 2u;
+    timer_in(esc, esc->state == AK_ESC_RUN ? 2u * period
+                                           : swap_erpm_period(esc->ramp_erpm));
+}
+
+static void begin_align(ak_esc_t *esc)
+{
+    /* Two steps, because a rotor sitting exactly opposite the first one feels
+     * no torque from it. */
+    esc->sector = 5u;
+    esc->duty = esc->cfg.align_duty;
+    esc->duty_ceiling = esc->cfg.max_duty;
+    enter(esc, AK_ESC_ALIGN);
+    drive_sector(esc);
+}
+
+static void begin_start(ak_esc_t *esc)
+{
+    enter(esc, AK_ESC_START);
+    esc->duty = esc->cfg.start_duty;
+    esc->ramp_erpm = esc->cfg.start_erpm;
+    esc->have_crossing = 0u;
+    esc->good_crossings = 0u;
+    esc->interval_count = 0u;
+    esc->interval_index = 0u;
+    /* Aligned on sector 0 the rotor rests where sector 2 begins. */
+    esc->sector = 1u;
+    commutate(esc);
+}
+
+static void lose_rotor(ak_esc_t *esc, ak_esc_fault_t why)
+{
+    esc->desync_events++;
+    if (esc->restarts >= esc->cfg.max_restarts) {
+        trip(esc, why);
+        return;
+    }
+    esc->restarts++;
+    enter(esc, AK_ESC_RETRY_WAIT);
+}
+
+static void note_interval(ak_esc_t *esc, uint32_t interval)
+{
+    esc->interval_us[esc->interval_index] = interval;
+    esc->interval_index = (uint8_t)((esc->interval_index + 1u) % 6u);
+    if (esc->interval_count < 6u) {
+        esc->interval_count++;
+    }
+}
+
+static int add_trouble(ak_esc_t *esc)
+{
+    esc->trouble = (uint8_t)(esc->trouble + 2u);
+    if (esc->trouble >= TROUBLE_LIMIT) {
+        lose_rotor(esc, AK_ESC_FAULT_DESYNC);
+        return 1;
+    }
+    return 0;
+}
+
+/* Delay from a crossing to the commutation: 30 degrees, less the advance,
+ * less the time it took to confirm the crossing. */
+static uint32_t commutation_delay(const ak_esc_t *esc, uint32_t period)
+{
+    const uint32_t delay = period * (30u - esc->cfg.advance_deg) / 60u;
+    const uint32_t late = esc->now_us - esc->post_since_us;
+
+    return delay > late ? delay - late : 0u;
+}
+
+static void crossing_in_start(ak_esc_t *esc)
+{
+    const uint32_t at = esc->post_since_us;
+    const uint32_t forced = swap_erpm_period(esc->ramp_erpm);
+    /* Until two crossings have been timed, the last sector is the best guess
+     * at how fast the rotor is going. */
+    uint32_t period = esc->listen_us;
+
+    if (esc->have_crossing) {
+        const uint32_t interval = at - esc->last_crossing_us;
+
+        if (esc->good_crossings != 0u &&
+            (interval > 2u * esc->period_us || interval < esc->period_us / 2u)) {
+            esc->good_crossings = 0u;
+        } else {
+            esc->good_crossings++;
+        }
+        esc->period_us = interval;
+        note_interval(esc, interval);
+        if (interval < forced) {
+            period = interval;
+            esc->ramp_erpm = swap_erpm_period(interval);
+            if (esc->ramp_erpm > esc->cfg.start_end_erpm) {
+                esc->ramp_erpm = esc->cfg.start_end_erpm;
+            }
+        }
+    } else {
+        esc->period_us = period;
+    }
+    esc->last_crossing_us = at;
+    esc->have_crossing = 1u;
+    esc->wait_crossing = 0u;
+
+    if (esc->good_crossings >= esc->cfg.handover_crossings) {
+        esc->state = AK_ESC_RUN;
+        esc->state_ms = 0u;
+        esc->trouble = 0u;
+        esc->misses = 0u;
+        period = esc->period_us;
+    }
+    timer_in(esc, commutation_delay(esc, period));
+}
+
+static void crossing_in_run(ak_esc_t *esc)
+{
+    const uint32_t at = esc->post_since_us;
+
+    if (esc->have_crossing) {
+        const uint32_t interval = at - esc->last_crossing_us;
+
+        if (interval < esc->period_us / 2u || interval > 2u * esc->period_us ||
+            interval < swap_erpm_period(esc->cfg.max_erpm)) {
+            if (add_trouble(esc)) {
+                return;
+            }
+        } else {
+            /* Two intervals: rising and falling crossings are not evenly
+             * spaced if the comparator has an offset. */
+            const uint32_t previous =
+                esc->interval_us[(esc->interval_index + 5u) % 6u];
+
+            esc->period_us = (interval + previous) / 2u;
+            note_interval(esc, interval);
+            if (esc->trouble > 0u) {
+                esc->trouble--;
+            }
+        }
+    }
+    if (esc->period_us > swap_erpm_period(esc->cfg.min_erpm)) {
+        lose_rotor(esc, AK_ESC_FAULT_DESYNC);
+        return;
+    }
+    esc->misses = 0u;
+    esc->last_crossing_us = at;
+    esc->have_crossing = 1u;
+    esc->wait_crossing = 0u;
+    timer_in(esc, commutation_delay(esc, esc->period_us));
+}
+
+void ak_esc_on_bemf(ak_esc_t *esc, uint32_t now_us, int above)
+{
+    unsigned level, after, need;
+
+    esc->now_us = now_us;
+    if ((esc->state != AK_ESC_START && esc->state != AK_ESC_RUN) ||
+        !esc->wait_crossing || !reached(now_us, esc->blank_until_us)) {
+        return;
+    }
+    if (esc->state == AK_ESC_START && esc->ramp_erpm < esc->cfg.listen_erpm) {
+        return; /* open loop: the timer alone moves the field */
+    }
+
+    level = above ? 1u : 0u;
+    if (esc->last_level != 2u && level != esc->last_level &&
+        esc->edges_seen < 255u) {
+        esc->edges_seen++;
+    }
+    esc->last_level = (uint8_t)level;
+    if (esc->samples < UINT16_MAX) {
+        esc->samples++;
+    }
+
+    after = level == steps[esc->sector].rising ? 1u : 0u;
+    if (!after) {
+        /* Only a phase first seen on the near side can cross: just after
+         * commutation the winding current clamps it to the far side. */
+        /* While starting, sectors are long, so ask for a steadier reading:
+         * it is what tells a turning rotor from noise on a stalled one. */
+        need = esc->state == AK_ESC_START ? 2u * esc->cfg.zc_samples : 1u;
+        if (esc->pre_run < 255u) {
+            esc->pre_run++;
+        }
+        if (esc->pre_run >= need) {
+            esc->seen_pre = 1u;
+        }
+        esc->post_count = 0u;
+        return;
+    }
+    esc->pre_run = 0u;
+    if (esc->post_count == 0u) {
+        esc->post_since_us = now_us;
+    }
+    if (esc->post_count < 255u) {
+        esc->post_count++;
+    }
+    if (esc->post_count < esc->cfg.zc_samples) {
+        return;
+    }
+
+    if (!esc->seen_pre) {
+        /* While starting, a phase that stays on the far side means the rotor
+         * is ahead of the field: move the field on. */
+        if (esc->state == AK_ESC_START && esc->edges_seen <= 2u &&
+            esc->post_count >= 2u * esc->cfg.zc_samples &&
+            reached(now_us, esc->blank_until_us + esc->listen_us / 8u)) {
+            esc->good_crossings = 0u;
+            esc->have_crossing = 0u;
+            esc->wait_crossing = 0u;
+            timer_in(esc, 1u);
+        }
+        return;
+    }
+
+    if (esc->edges_seen > EDGE_LIMIT &&
+        4u * (uint32_t)esc->edges_seen > esc->samples) {
+        esc->good_crossings = 0u;
+        esc->have_crossing = 0u;
+        return; /* let the timeout deal with it */
+    }
+
+    if (esc->state == AK_ESC_START) {
+        crossing_in_start(esc);
+    } else {
+        crossing_in_run(esc);
+    }
+}
+
+void ak_esc_on_timer(ak_esc_t *esc, uint32_t now_us)
+{
+    esc->now_us = now_us;
+    if ((esc->state != AK_ESC_START && esc->state != AK_ESC_RUN) ||
+        !reached(now_us + 1u, esc->deadline_us)) {
+        return; /* stale shot */
+    }
+
+    if (esc->wait_crossing) {
+        /* No crossing in time. */
+        esc->have_crossing = 0u;
+        esc->good_crossings = 0u;
+        if (esc->state == AK_ESC_RUN) {
+            esc->misses++;
+            if (esc->misses >= MISS_LIMIT) {
+                lose_rotor(esc, AK_ESC_FAULT_DESYNC);
+                return;
+            }
+            if (add_trouble(esc)) {
+                return;
+            }
+        }
+    }
+    commutate(esc);
+}
+
+static uint16_t throttle_duty(const ak_esc_t *esc)
+{
+    const uint32_t span = (uint32_t)(esc->cfg.max_duty - esc->cfg.min_duty);
+
+    return (uint16_t)(esc->cfg.min_duty +
+                      span * (esc->throttle - AK_ESC_DSHOT_THROTTLE_MIN) /
+                          (AK_ESC_DSHOT_THROTTLE_MAX - AK_ESC_DSHOT_THROTTLE_MIN));
+}
+
+static int32_t magnitude(int32_t x)
+{
+    if (x == INT32_MIN) {
+        return INT32_MAX;
+    }
+    return x < 0 ? -x : x;
+}
+
+static void reply(ak_esc_t *esc, unsigned rate)
+{
+    uint16_t value;
+    const uint32_t n = ++esc->reply_count;
+
+    if (esc->hal.dshot_reply == NULL) {
+        return;
+    }
+    if (esc->edt && esc->have_sense && n % 64u == 0u) {
+        value = ak_esc_dshot_edt_temperature(esc->sense.temp_c);
+    } else if (esc->edt && esc->have_sense && n % 64u == 21u) {
+        value = ak_esc_dshot_edt_voltage(esc->sense.bus_mv);
+    } else if (esc->edt && esc->have_sense && n % 64u == 42u) {
+        value = ak_esc_dshot_edt_current(
+            (uint32_t)magnitude(esc->sense.phase_ma));
+    } else {
+        uint32_t revolution = 0u;
+
+        if (esc->state == AK_ESC_RUN && esc->interval_count == 6u) {
+            for (unsigned i = 0u; i < 6u; i++) {
+                revolution += esc->interval_us[i];
+            }
+        }
+        value = ak_esc_dshot_erpm_value(revolution);
+    }
+    /* The reply runs at five quarters of the command bit rate. */
+    esc->hal.dshot_reply(esc->hal.ctx, ak_esc_dshot_reply_levels(value),
+                         rate * 1250u);
+}
+
+/* Commands change settings only with the motor stopped, the telemetry bit set
+ * and six identical frames in a row. 7/8 and 20/21 are spin direction, 13/14
+ * extended telemetry. */
+static void command_frame(ak_esc_t *esc, const ak_esc_frame_t *frame)
+{
+    if (!frame->telemetry ||
+        (esc->state != AK_ESC_DISARMED && esc->state != AK_ESC_IDLE)) {
+        esc->command_count = 0u;
+        return;
+    }
+    if (frame->value != esc->command) {
+        esc->command = (uint8_t)frame->value;
+        esc->command_count = 0u;
+    }
+    if (esc->command_count < 6u && ++esc->command_count == 6u) {
+        switch (esc->command) {
+        case 7u:
+        case 20u:
+            esc->reversed = 0u;
+            break;
+        case 8u:
+        case 21u:
+            esc->reversed = 1u;
+            break;
+        case 13u:
+            esc->edt = 1u;
+            break;
+        case 14u:
+            esc->edt = 0u;
+            break;
+        default:
+            break;
+        }
+    }
+}
+
+static int conditions_allow_arming(const ak_esc_t *esc)
+{
+    return esc->have_sense && esc->sense.bus_mv >= esc->cfg.undervoltage_mv &&
+           esc->sense.temp_c < esc->cfg.overtemp_clear_c &&
+           magnitude(esc->sense.phase_ma) < esc->cfg.current_limit_ma;
+}
+
+static void throttle_frame(ak_esc_t *esc, uint16_t throttle)
+{
+    esc->throttle = throttle;
+
+    if (esc->state == AK_ESC_DISARMED || esc->state == AK_ESC_FAULT) {
+        if (throttle != 0u || esc->fault == AK_ESC_FAULT_CONFIG ||
+            !conditions_allow_arming(esc)) {
+            esc->arming = 0u;
+            return;
+        }
+        if (!esc->arming) {
+            esc->arming = 1u;
+            esc->arm_since_us = esc->now_us;
+            esc->arm_frames = 0u;
+        }
+        esc->arm_frames++;
+        if (esc->arm_frames >= 10u &&
+            esc->now_us - esc->arm_since_us >= 1000u * (uint32_t)esc->cfg.arm_ms) {
+            esc->arming = 0u;
+            esc->fault = AK_ESC_FAULT_NONE;
+            esc->restarts = 0u;
+            enter(esc, AK_ESC_IDLE);
+        }
+        return;
+    }
+
+    if (throttle == 0u) {
+        esc->restarts = 0u;
+        if (esc->state != AK_ESC_IDLE) {
+            enter(esc, AK_ESC_IDLE);
+        }
+    } else if (esc->state == AK_ESC_IDLE) {
+        begin_align(esc);
+    }
+}
+
+void ak_esc_on_edges(ak_esc_t *esc, uint32_t now_us, const uint32_t *edges,
+                     uint32_t timer_hz)
+{
+    uint16_t word;
+    ak_esc_frame_t frame;
+    const unsigned rate = ak_esc_dshot_decode_edges(edges, timer_hz, &word);
+
+    esc->now_us = now_us;
+    if (rate == 0u ||
+        !ak_esc_dshot_parse(word, esc->cfg.bidirectional, &frame)) {
+        esc->bad_frames++;
+        return;
+    }
+    /* A gap in the link starts the arming time over. */
+    if (now_us - esc->last_frame_us >
+        1000u * (uint32_t)esc->cfg.signal_timeout_ms) {
+        esc->arming = 0u;
+    }
+    esc->last_frame_us = now_us;
+
+    if (frame.value >= 1u && frame.value < AK_ESC_DSHOT_THROTTLE_MIN) {
+        command_frame(esc, &frame);
+        throttle_frame(esc, 0u); /* a command also means no throttle */
+    } else {
+        esc->command_count = 0u;
+        throttle_frame(esc, frame.value);
+    }
+    if (esc->cfg.bidirectional) {
+        reply(esc, rate);
+    }
+}
+
+static int driving(const ak_esc_t *esc)
+{
+    return esc->state == AK_ESC_ALIGN || esc->state == AK_ESC_START ||
+           esc->state == AK_ESC_RUN;
+}
+
+void ak_esc_on_sense(ak_esc_t *esc, uint32_t now_us,
+                     const ak_esc_sense_t *sense)
+{
+    esc->now_us = now_us;
+    esc->sense = *sense;
+    esc->have_sense = 1u;
+    esc->last_sense_us = now_us;
+
+    if (magnitude(sense->phase_ma) >= esc->cfg.overcurrent_ma) {
+        /* Two samples, so that one switching spike is not a fault. */
+        if (esc->oc_samples < 2u) {
+            esc->oc_samples++;
+        }
+        if (esc->oc_samples >= 2u && esc->state != AK_ESC_FAULT) {
+            trip(esc, AK_ESC_FAULT_OVERCURRENT);
+        }
+    } else {
+        esc->oc_samples = 0u;
+    }
+
+    /* The current loop acts on every sample: a winding reaches the trip level
+     * far sooner than the next tick. */
+    if (driving(esc) && sense->phase_ma > esc->cfg.current_limit_ma) {
+        const uint16_t duty = driven_duty(esc);
+        const uint16_t cut = (uint16_t)(duty / 8u + 1u);
+
+        esc->duty_ceiling = duty > cut ? (uint16_t)(duty - cut) : 0u;
+        esc->bridge.duty = esc->duty_ceiling;
+        apply_bridge(esc);
+    }
+}
+
+void ak_esc_on_hw_fault(ak_esc_t *esc)
+{
+    trip(esc, AK_ESC_FAULT_HARDWARE);
+}
+
+static void protections(ak_esc_t *esc)
+{
+    const ak_esc_config_t *c = &esc->cfg;
+    const int live = esc->state != AK_ESC_DISARMED && esc->state != AK_ESC_FAULT;
+
+    if (!live) {
+        esc->uv_ms = 0u;
+        return;
+    }
+    if (esc->now_us - esc->last_frame_us >
+        1000u * (uint32_t)c->signal_timeout_ms) {
+        esc->fault = AK_ESC_FAULT_SIGNAL_LOST;
+        esc->throttle = 0u;
+        esc->arming = 0u;
+        enter(esc, AK_ESC_DISARMED);
+        return;
+    }
+    if (esc->now_us - esc->last_sense_us >
+        1000u * (uint32_t)c->sense_timeout_ms) {
+        trip(esc, AK_ESC_FAULT_SENSE_LOST);
+        return;
+    }
+    if (esc->sense.temp_c >= c->overtemp_c) {
+        trip(esc, AK_ESC_FAULT_OVERTEMPERATURE);
+        return;
+    }
+    if (esc->sense.bus_mv < c->undervoltage_mv) {
+        if (++esc->uv_ms >= c->undervoltage_ms) {
+            trip(esc, AK_ESC_FAULT_UNDERVOLTAGE);
+        }
+    } else {
+        esc->uv_ms = 0u;
+    }
+}
+
+/* Lets the ceiling recover once the current is back inside its limit. */
+static void recover_ceiling(ak_esc_t *esc)
+{
+    if (esc->sense.phase_ma <= esc->cfg.current_limit_ma &&
+        esc->duty_ceiling < esc->cfg.max_duty) {
+        const uint32_t up = (uint32_t)esc->duty_ceiling + esc->cfg.duty_up_per_ms;
+
+        esc->duty_ceiling =
+            up < esc->cfg.max_duty ? (uint16_t)up : esc->cfg.max_duty;
+    }
+}
+
+static void slew_duty(ak_esc_t *esc)
+{
+    const uint16_t target = throttle_duty(esc);
+    const uint32_t up = (uint32_t)esc->duty + esc->cfg.duty_up_per_ms;
+
+    if (esc->sense.phase_ma < -esc->cfg.brake_limit_ma) {
+        /* Slowing this fast pushes current back into the supply: give the
+         * motor some duty back until it has lost speed. */
+        esc->duty = up < esc->cfg.max_duty ? (uint16_t)up : esc->cfg.max_duty;
+    } else if (esc->duty < target) {
+        esc->duty = up < target ? (uint16_t)up : target;
+    } else if (esc->duty > target) {
+        esc->duty = esc->duty - target > esc->cfg.duty_down_per_ms
+                        ? (uint16_t)(esc->duty - esc->cfg.duty_down_per_ms)
+                        : target;
+    }
+}
+
+void ak_esc_tick(ak_esc_t *esc, uint32_t now_us)
+{
+    const ak_esc_config_t *c = &esc->cfg;
+
+    esc->now_us = now_us;
+    protections(esc);
+    if (esc->state_ms < UINT32_MAX) {
+        esc->state_ms++;
+    }
+
+    switch (esc->state) {
+    case AK_ESC_ALIGN:
+        recover_ceiling(esc);
+        if (esc->state_ms == c->align_ms / 2u) {
+            esc->sector = 0u;
+        }
+        if (esc->state_ms >= c->align_ms) {
+            begin_start(esc);
+            return;
+        }
+        drive_sector(esc);
+        break;
+    case AK_ESC_START:
+        recover_ceiling(esc);
+        if (esc->state_ms >= c->start_timeout_ms) {
+            lose_rotor(esc, AK_ESC_FAULT_START);
+            return;
+        }
+        esc->ramp_erpm += c->start_accel_erpm_per_ms;
+        if (esc->ramp_erpm > c->start_end_erpm) {
+            esc->ramp_erpm = c->start_end_erpm;
+        }
+        drive_sector(esc);
+        break;
+    case AK_ESC_RUN:
+        recover_ceiling(esc);
+        slew_duty(esc);
+        if (esc->state_ms >= STABLE_MS) {
+            esc->restarts = 0u;
+        }
+        drive_sector(esc);
+        break;
+    case AK_ESC_RETRY_WAIT:
+        if (esc->state_ms >= c->restart_delay_ms) {
+            begin_align(esc);
+        }
+        break;
+    default:
+        bridge_off(esc); /* keep saying so */
+        break;
+    }
+}
+
+uint32_t ak_esc_erpm(const ak_esc_t *esc)
+{
+    return esc->state == AK_ESC_RUN ? swap_erpm_period(esc->period_us) : 0u;
+}
+
+void ak_esc_default_config(ak_esc_config_t *cfg)
+{
+    *cfg = (ak_esc_config_t){
+        .bidirectional = 0,
+        .arm_ms = 300,
+        .signal_timeout_ms = 100,
+        .align_ms = 120,
+        .align_duty = 600,
+        .start_duty = 900,
+        .start_erpm = 400,
+        .start_accel_erpm_per_ms = 8,
+        .start_end_erpm = 6000,
+        .listen_erpm = 1500,
+        .start_timeout_ms = 1200,
+        .handover_crossings = 12,
+        .advance_deg = 15,
+        .zc_samples = 3,
+        .blank_min_us = 6,
+        .min_erpm = 1200,
+        .max_erpm = 500000,
+        .min_duty = 700,
+        .max_duty = AK_ESC_DUTY_ONE,
+        .duty_up_per_ms = 50,
+        .duty_down_per_ms = 25,
+        .restart_delay_ms = 300,
+        .max_restarts = 3,
+        .undervoltage_mv = 12000,
+        .undervoltage_ms = 50,
+        .current_limit_ma = 40000,
+        .brake_limit_ma = 15000,
+        .overcurrent_ma = 70000,
+        .overtemp_c = 110,
+        .overtemp_clear_c = 90,
+        .sense_timeout_ms = 20,
+    };
+}
+
+static int config_ok(const ak_esc_config_t *c)
+{
+    return c->arm_ms > 0u && c->signal_timeout_ms > 0u && c->align_ms >= 2u &&
+           c->align_duty <= AK_ESC_DUTY_ONE / 4u &&
+           c->start_duty <= AK_ESC_DUTY_ONE / 2u && c->start_erpm >= 100u &&
+           c->start_end_erpm >= c->start_erpm && c->start_timeout_ms > 0u &&
+           c->listen_erpm <= c->start_end_erpm &&
+           c->handover_crossings >= 6u && c->advance_deg <= 25u &&
+           c->zc_samples >= 1u && c->min_erpm >= 100u &&
+           c->max_erpm > c->start_end_erpm && c->max_erpm <= 1000000u &&
+           c->min_duty <= c->max_duty && c->max_duty <= AK_ESC_DUTY_ONE &&
+           c->duty_up_per_ms > 0u && c->duty_down_per_ms > 0u &&
+           c->current_limit_ma > 0 && c->brake_limit_ma > 0 &&
+           c->overcurrent_ma > c->current_limit_ma &&
+           c->overcurrent_ma > c->brake_limit_ma &&
+           c->overtemp_clear_c < c->overtemp_c && c->sense_timeout_ms > 0u;
+}
+
+int ak_esc_init(ak_esc_t *esc, const ak_esc_config_t *cfg,
+                const ak_esc_hal_t *hal)
+{
+    if (hal == NULL || hal->set_bridge == NULL) {
+        *esc = (ak_esc_t){.state = AK_ESC_FAULT, .fault = AK_ESC_FAULT_CONFIG};
+        return -1;
+    }
+    *esc = (ak_esc_t){.hal = *hal};
+    bridge_off(esc);
+
+    if (cfg == NULL || !config_ok(cfg) || hal->bemf_select == NULL ||
+        hal->timer_start == NULL) {
+        esc->state = AK_ESC_FAULT;
+        esc->fault = AK_ESC_FAULT_CONFIG;
+        return -1;
+    }
+    esc->cfg = *cfg;
+    return 0;
+}
