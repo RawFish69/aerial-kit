@@ -93,6 +93,22 @@ the board reports itself armed, and are never retried after a refusal. Aerial
 Kit parameters can be enumerated; Betaflight settings are addressed by name
 because MSP has no enumerate-all command.
 
+Serial access needs the radio extra: `python -m pip install "aerial-kit[radio]"`.
+ELRS/CRSF radios and MAVLink vehicles have their own command families, and
+`--host tcp://host:port` or `udp://host:port` can replace `--port` for a network
+bridge or SITL (`ak radio status` and `ak radio diag` need a serial port):
+
+```bash
+ak radio status --port /dev/ttyACM0
+ak radio monitor --port /dev/ttyACM0 --duration 5
+ak mavlink status --host udp://127.0.0.1:14550
+```
+
+`ak fc`, `ak radio` and `ak mavlink` accept `--json PATH` for machine-readable
+output; `--json -` writes only JSON to stdout. They exit 0 on success, 1 when
+the command is refused or the device, link or check fails, and 2 when the
+command line cannot be parsed or names conflicting connections.
+
 `ak fc status` treats a successful Betaflight MSP response as proof that the
 flight controller is reachable, not proof that its receiver is linked.
 Betaflight prints `link=unknown`; take a fresh `ak fc rc` observation and decode
@@ -114,7 +130,8 @@ frame. The no-argument `ak teleop` command remains the simulator viewer.
 `ak doctor` is the read-only discovery command. Without `--probe` it lists
 serial endpoints and permissions without opening hardware. With
 `--probe PATH` it attempts read-only CRSF, AKP and Betaflight identification
-and reports every attempt.
+and reports every attempt. The listing covers Linux `/dev/ttyACM*`,
+`/dev/ttyUSB*` and `/dev/serial/by-id`; `--probe` takes any port name.
 
 ## Simulation and visualization
 

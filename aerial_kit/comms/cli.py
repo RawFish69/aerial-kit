@@ -297,10 +297,20 @@ def _radio_uid(args: argparse.Namespace) -> int:
             role=args.role,
             timeout=args.timeout,
         )
-        print(
-            f"role={_role_for_uid(client)} uid={format_uid(uid)} "
-            f"unbound={str(uid == bytes(6)).lower()}"
-        )
+        if args.json != "-":
+            print(
+                f"role={_role_for_uid(client)} uid={format_uid(uid)} "
+                f"unbound={str(uid == bytes(6)).lower()}"
+            )
+        if args.json:
+            _write_json(
+                args.json,
+                {
+                    "role": _role_for_uid(client),
+                    "uid": format_uid(uid),
+                    "unbound": uid == bytes(6),
+                },
+            )
     finally:
         link.close()
     return 0
@@ -381,6 +391,8 @@ def _radio_identity_write(
     if phrase is None and uid_text is None:
         raise ValueError("radio set-uid requires a UID")
     expected = binding_uid(phrase) if phrase is not None else parse_uid(uid_text or "")
+    # With --json - the progress lines go to stderr so stdout stays JSON.
+    progress = sys.stderr if args.json == "-" else sys.stdout
     first = _radio_link(args)
     try:
         client, before = _read_uid_for_link(
@@ -391,7 +403,8 @@ def _radio_identity_write(
         role = _role_for_uid(client)
         print(
             f"before role={role} uid={format_uid(before)} "
-            f"unbound={str(before == bytes(6)).lower()}"
+            f"unbound={str(before == bytes(6)).lower()}",
+            file=progress,
         )
         if phrase is None:
             client.write_uid(expected, allow_write=True)
@@ -399,7 +412,10 @@ def _radio_identity_write(
         else:
             client.write_binding_phrase(phrase, allow_write=True)
             operation = "bind-phrase"
-        print(f"operation={operation} write_sent=true expected_uid={format_uid(expected)}")
+        print(
+            f"operation={operation} write_sent=true expected_uid={format_uid(expected)}",
+            file=progress,
+        )
     finally:
         first.close()
 
@@ -416,7 +432,21 @@ def _radio_identity_write(
                 f"UID readback mismatch after {operation}: "
                 f"expected {format_uid(expected)}, got {format_uid(after)}"
             )
-        print(f"verified role={_role_for_uid(client)} uid={format_uid(after)}")
+        print(
+            f"verified role={_role_for_uid(client)} uid={format_uid(after)}",
+            file=progress,
+        )
+        if args.json:
+            _write_json(
+                args.json,
+                {
+                    "operation": operation,
+                    "role": _role_for_uid(client),
+                    "before_uid": format_uid(before),
+                    "uid": format_uid(after),
+                    "verified": True,
+                },
+            )
     finally:
         second.close()
     return 0
@@ -570,7 +600,10 @@ def _radio_bench(args: argparse.Namespace) -> int:
             raise CrsfProtocolError(
                 "refusing the two-board RF test: both endpoints are unbound"
             )
-        print(f"binding=verified uid={format_uid(tx_uid)}")
+        print(
+            f"binding=verified uid={format_uid(tx_uid)}",
+            file=sys.stderr if args.json == "-" else sys.stdout,
+        )
         report = run_two_board_bench(
             tx_transport,
             rx_transport,
@@ -730,26 +763,53 @@ def _radio(args: argparse.Namespace) -> int:
                     flush=True,
                 )
 
-            for parameter in client.read_parameter_tree(
-                on_parameter=parameter_progress
-            ).values():
-                _print_parameter(parameter)
+            parameters = list(
+                client.read_parameter_tree(on_parameter=parameter_progress).values()
+            )
+            if args.json != "-":
+                for parameter in parameters:
+                    _print_parameter(parameter)
+            if args.json:
+                _write_json(
+                    args.json,
+                    {"parameters": [asdict(item) for item in parameters]},
+                )
         elif args.radio_action == "get":
-            _print_parameter(client.read_parameter(args.field))
+            parameter = client.read_parameter(args.field)
+            if args.json != "-":
+                _print_parameter(parameter)
+            if args.json:
+                _write_json(args.json, {"parameter": asdict(parameter)})
         elif args.radio_action == "set":
             result = client.write_parameter(args.field, args.value, allow_write=True)
-            if result is None:
-                print("parameter write sent")
-            else:
-                _print_parameter(result)
+            if args.json != "-":
+                if result is None:
+                    print("parameter write sent")
+                else:
+                    _print_parameter(result)
+            if args.json:
+                _write_json(
+                    args.json,
+                    {
+                        "write_sent": True,
+                        "parameter": None if result is None else asdict(result),
+                    },
+                )
         elif args.radio_action == "bind":
             client.bind(allow_write=True)
-            print("bind command sent")
+            if args.json != "-":
+                print("bind command sent")
+            if args.json:
+                _write_json(args.json, {"bind_sent": True})
         elif args.radio_action == "channels":
             frames = link.poll(512, timeout=args.timeout)
             for frame in frames:
                 if frame.frame_type == 0x16 and len(frame.payload) == 22:
-                    print(" ".join(map(str, unpack_channels(frame.payload))))
+                    channels = list(unpack_channels(frame.payload))
+                    if args.json != "-":
+                        print(" ".join(map(str, channels)))
+                    if args.json:
+                        _write_json(args.json, {"channels": channels})
                     return 0
             raise TimeoutError("no RC_CHANNELS_PACKED frame arrived")
         elif args.radio_action == "monitor":
@@ -1320,18 +1380,28 @@ def _mavlink(args: argparse.Namespace) -> None:
     try:
         # A vehicle streams once it has heard a ground station heartbeat.
         vehicle.send_heartbeat()
+        output: dict[str, object] = {"protocol": "mavlink"}
+        lines: list[str] = []
         if args.mav_action == "status":
             identity = vehicle.identify()
-            print(identity)
+            output.update(asdict(identity))
+            lines = [str(identity)]
         elif args.mav_action == "params":
-            for parameter in vehicle.parameters():
-                print(
-                    f"{parameter.index:3d} {parameter.name:24s} "
-                    f"{parameter.value}"
-                )
+            parameters = vehicle.parameters()
+            output["parameters"] = [asdict(item) for item in parameters]
+            lines = [
+                f"{item.index:3d} {item.name:24s} {item.value}"
+                for item in parameters
+            ]
         elif args.mav_action == "mission":
-            for item in vehicle.mission_download():
-                print(item)
+            items = vehicle.mission_download()
+            output["items"] = [asdict(item) for item in items]
+            lines = [str(item) for item in items]
+        if args.json != "-":
+            for line in lines:
+                print(line)
+        if args.json:
+            _write_json(args.json, output)
     finally:
         vehicle.close()
 
@@ -1380,7 +1450,11 @@ def build_parser(prog: str = "aerial-kit-link") -> argparse.ArgumentParser:
         "--write", action="store_true", default=argparse.SUPPRESS,
         help="allow a device mutation",
     )
-    radio.add_argument("--port", default=argparse.SUPPRESS)
+    radio.add_argument("--port", default=argparse.SUPPRESS, help="serial port")
+    radio.add_argument(
+        "--host", default=argparse.SUPPRESS, help="tcp://host:port or udp://host:port"
+    )
+    radio.add_argument("--timeout", type=float, default=argparse.SUPPRESS)
     radio.add_argument("--baud", type=int, default=argparse.SUPPRESS)
     radio.add_argument("--duration", type=float, default=10.0)
     radio.add_argument("--hz", type=float, default=150.0)
@@ -1444,8 +1518,10 @@ def build_parser(prog: str = "aerial-kit-link") -> argparse.ArgumentParser:
 
     fc = commands.add_parser("fc", help="query Aerial Kit or Betaflight")
     fc_transport = fc.add_mutually_exclusive_group()
-    fc_transport.add_argument("--port", default=argparse.SUPPRESS)
-    fc_transport.add_argument("--host", default=argparse.SUPPRESS)
+    fc_transport.add_argument("--port", default=argparse.SUPPRESS, help="serial port")
+    fc_transport.add_argument(
+        "--host", default=argparse.SUPPRESS, help="tcp://host:port or udp://host:port"
+    )
     fc_transport.add_argument(
         "--radio",
         metavar="PORT",
@@ -1500,6 +1576,14 @@ def build_parser(prog: str = "aerial-kit-link") -> argparse.ArgumentParser:
 
     mav = commands.add_parser("mavlink", help="query a PX4 or ArduPilot vehicle")
     mav.add_argument("mav_action", choices=("status", "params", "mission"))
+    mav_transport = mav.add_mutually_exclusive_group()
+    mav_transport.add_argument("--port", default=argparse.SUPPRESS, help="serial port")
+    mav_transport.add_argument(
+        "--host", default=argparse.SUPPRESS, help="tcp://host:port or udp://host:port"
+    )
+    mav.add_argument("--baud", type=int, default=argparse.SUPPRESS)
+    mav.add_argument("--timeout", type=float, default=argparse.SUPPRESS)
+    mav.add_argument("--json", help="write JSON to this file, or - for stdout")
     mav.set_defaults(handler=_mavlink)
     return parser
 
@@ -1507,12 +1591,20 @@ def build_parser(prog: str = "aerial-kit-link") -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None, *, prog: str = "aerial-kit-link") -> int:
     parser = build_parser(prog=prog)
     args = parser.parse_args(argv)
+    # argparse only checks exclusivity within one parser, not across the
+    # options given before and after the command.
+    given = [name for name in ("port", "host", "radio") if getattr(args, name, None)]
+    if len(given) > 1:
+        parser.error(f"choose only one of {', '.join('--' + name for name in given)}")
+    if args.command != "fc" and args.radio:
+        parser.error("--radio is for the fc command; use --port or --host")
     try:
         result = args.handler(args)
     except KeyboardInterrupt:
-        print("aerial-kit-link: interrupted; outputs were left disarmed", file=sys.stderr)
+        print(f"{prog}: interrupted; outputs were left disarmed", file=sys.stderr)
         return 130
     except (
+        ImportError,
         OSError,
         TimeoutError,
         ValueError,
@@ -1522,7 +1614,7 @@ def main(argv: list[str] | None = None, *, prog: str = "aerial-kit-link") -> int
         MavlinkError,
         MspError,
     ) as exc:
-        print(f"aerial-kit-link: {exc}", file=sys.stderr)
+        print(f"{prog}: {exc}", file=sys.stderr)
         return 1
     return 0 if result is None else int(result)
 

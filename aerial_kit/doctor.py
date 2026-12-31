@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 import glob
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -243,7 +244,15 @@ def probe_path(
     for protocol, probe in probes:
         try:
             kind, product, firmware, details = probe(path, timeout, make_transport)
-        except (AkError, CrsfError, MspError, OSError, TimeoutError, ValueError) as exc:
+        except (
+            AkError,
+            CrsfError,
+            ImportError,  # pyserial is optional; the attempt says how to get it
+            MspError,
+            OSError,
+            TimeoutError,
+            ValueError,
+        ) as exc:
             attempts.append(
                 ProbeAttempt(
                     protocol=protocol,
@@ -345,9 +354,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=1.0)
     parser.add_argument("--json", metavar="PATH")
     args = parser.parse_args(argv)
+    if not (math.isfinite(args.timeout) and args.timeout > 0):
+        parser.error("--timeout must be a positive number of seconds")
     report = build_report(probe=args.probe, timeout=args.timeout)
     if args.json:
-        _write_json(args.json, report)
+        try:
+            _write_json(args.json, report)
+        except OSError as exc:
+            print(f"ak doctor: cannot write {args.json}: {exc}", file=sys.stderr)
+            return 1
     if args.json != "-":
         _print_report(report)
     return 0 if report.passed else 1

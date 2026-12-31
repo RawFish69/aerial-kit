@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from aerial_kit.comms.akp import AkClient
+from aerial_kit.comms.akp import AkClient, AkError
 from aerial_kit.comms.akp.codec import parse_hello
 from aerial_kit.comms.crsf import CRSF_BAUD, CrsfAkpTunnel, CrsfLink
 from aerial_kit.comms.transport import SerialTransport
@@ -53,4 +53,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (AkError, ImportError, OSError) as exc:
+        raise SystemExit(f"akp_hello.py: {exc}") from None

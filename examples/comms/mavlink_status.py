@@ -10,7 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from aerial_kit.comms.mavlink import codec
-from aerial_kit.comms.mavlink.client import MavlinkVehicle
+from aerial_kit.comms.mavlink.client import MavlinkError, MavlinkVehicle
 from aerial_kit.comms.transport import TcpTransport, UdpTransport
 
 
@@ -59,4 +59,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (MavlinkError, codec.Timeout, OSError, ValueError) as exc:
+        raise SystemExit(f"mavlink_status.py: {exc}") from None
