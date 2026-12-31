@@ -44,4 +44,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (msp.Error, OSError) as exc:
+        raise SystemExit(f"msp_info.py: {exc}") from None

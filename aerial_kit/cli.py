@@ -26,6 +26,8 @@ def build_parser(prog: str = "ak") -> argparse.ArgumentParser:
         ),
         epilog=(
             "Run '<command> --help' for command-specific options. "
+            "For radio, fc and mavlink, --port, --host, --baud and --timeout may "
+            "go before or after the command. "
             "Radio and flight-controller writes require --write; arm-capable "
             "commands add their own explicit confirmation."
         ),
@@ -77,11 +79,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args and args[0] == "sim":
         from .sim.cli import main as sim_main
 
-        return _exit_code(sim_main(args[1:]))
+        return _exit_code(sim_main(args[1:], prog="ak sim"))
     if args and args[0] == "teleop":
         from .sim.teleop import main as teleop_main
 
-        return _exit_code(teleop_main(args[1:]))
+        return _exit_code(teleop_main(args[1:], prog="ak teleop"))
+    if not args[0].startswith("-") and args[0] not in {"radio", "fc", "mavlink"}:
+        build_parser().error(
+            f"unknown command {args[0]!r}; choose from "
+            "radio, fc, mavlink, doctor, sim, teleop"
+        )
     from .comms.cli import main as comms_main
 
     return comms_main(args, prog="ak")

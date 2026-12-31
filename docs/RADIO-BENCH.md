@@ -7,7 +7,10 @@ USB-CDC on both endpoints:
 - TX logical host rate: 400000 baud.
 - RX logical FC-facing rate: 420000 baud.
 - CDC may ignore baud; the logical value names the endpoint behaviour.
-- Serial ports are opened with DTR and RTS deasserted.
+- Serial ports end up with DTR and RTS deasserted. Both stay asserted until the
+  port is open, then RTS is released before DTR, so an ESP32-S3 on native USB
+  never sees its reset state (RTS asserted, DTR released). Tested with a fake
+  port; still to be checked on a Rev A3 board.
 - Decoders resynchronize on CRSF address byte `0xC8`.
 
 ROM or bootloader text is not CRSF. A port that resets while opening may emit
