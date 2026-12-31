@@ -10,6 +10,39 @@
 #define AK_CONVERGE_UPDATES 50
 
 /*
+ * In flight. A correction this slow barely follows a manoeuvre, and the limit
+ * on the error it acts on bounds what a sustained false "down" can do:
+ * AK_FLIGHT_ERR_MAX / AK_FLIGHT_TAU = 0.5 deg/s of attitude, plus the walk of
+ * the bias estimate (0.05 deg/s each second). Chosen by sweeping the host test:
+ * faster follows the manoeuvres, slower lets the bias run further first.
+ */
+#define AK_FLIGHT_TAU      10.0f
+#define AK_FLIGHT_ERR_MAX  0.0872665f /* 5 degrees, as the sine of the angle */
+#define AK_FLIGHT_KI       (1.0f / (AK_FLIGHT_TAU * AK_FLIGHT_TAU))
+/* Only near 1 g, only when the aircraft is not rotating much, and above all
+ * only when it is not turning: a coordinated turn reads "level" while banked.
+ * The turn gate is on the rate about the vertical, which is what makes the
+ * centripetal acceleration. It has to be low, because a fast wing turns slowly:
+ * 25 degrees of bank at 35 m/s is 7 deg/s. */
+#define AK_FLIGHT_G_BAND   0.1f
+#define AK_FLIGHT_RATE_MAX 0.1745329f /* 10 deg/s */
+#define AK_FLIGHT_TURN_MAX 0.0523599f /* 3 deg/s */
+#define AK_FLIGHT_LP_TAU   0.2f
+/* On the ground the accelerometer is gravity, so the bias is learned faster,
+ * but only from samples that show an aircraft actually at rest. */
+/* A fixed wing takes its turns out with a speed instead of gating on them: the
+ * measured one while it is fresh, else this. A guess is far better than none -
+ * angle mode holds the estimate, so levelling on an uncorrected turn steepens
+ * the turn, and the simulated wing flew into the ground that way. */
+#define AK_SPEED_STALE_S   2.0f
+#define AK_WING_SPEED_M_S  20.0f
+#define AK_GRAVITY_M_S2    9.80665f
+#define AK_GROUND_KI       0.4f
+#define AK_GROUND_G_BAND   0.05f
+/* No healthy, once-calibrated MEMS part drifts further than this. */
+#define AK_BIAS_MAX        0.0872665f /* 5 deg/s */
+
+/*
  * How far the published angles may sit from what the quaternion implies before
  * the quaternion is rebuilt from them.
  *
@@ -287,18 +320,9 @@ static void est_resync(ak_estimator_t *est)
  * is what has to happen. `up x m` gives minus that, so the "correction" drove
  * the estimate away from gravity - invisible over one second and one hundred
  * and fifty degrees wrong over five. */
-static void est_gravity_correct(float *q, float ux, float uy, float uz,
-                                float gain)
+static void est_rotate(float *q, float dx, float dy, float dz)
 {
-    float px, py, pz;
-    float dx, dy, dz;
     float w, x, y, z;
-
-    est_body_up(q, &px, &py, &pz);
-
-    dx = (uy * pz - uz * py) * gain;
-    dy = (uz * px - ux * pz) * gain;
-    dz = (ux * py - uy * px) * gain;
 
     /* q <- q (x) (1, d/2): a rotation of |d| about d, in body axes, which is
      * the side of the product a body-frame increment belongs on. */
@@ -307,6 +331,103 @@ static void est_gravity_correct(float *q, float ux, float uy, float uz,
     q[1] = x + 0.5f * (w * dx + y * dz - z * dy);
     q[2] = y + 0.5f * (w * dy - x * dz + z * dx);
     q[3] = z + 0.5f * (w * dz + x * dy - y * dx);
+}
+
+static void est_gravity_correct(float *q, float ux, float uy, float uz,
+                                float gain)
+{
+    float px, py, pz;
+
+    est_body_up(q, &px, &py, &pz);
+    est_rotate(q, (uy * pz - uz * py) * gain, (uz * px - ux * pz) * gain,
+               (ux * py - uy * px) * gain);
+}
+
+/* measured x predicted up: the levelling error, in body axes, whose length is
+ * the sine of the angle for unit vectors. See est_gravity_correct(). */
+static void est_error(const float *q, const float *u, float *e)
+{
+    float px, py, pz;
+
+    est_body_up(q, &px, &py, &pz);
+    e[0] = u[1] * pz - u[2] * py;
+    e[1] = u[2] * px - u[0] * pz;
+    e[2] = u[0] * py - u[1] * px;
+}
+
+static void est_learn_bias(ak_estimator_t *est, const float *e, float ki,
+                           float dt)
+{
+    for (int i = 0; i < 3; i++) {
+        est->bias[i] = ak_clampf(est->bias[i] - ki * e[i] * dt,
+                                 -AK_BIAS_MAX, AK_BIAS_MAX);
+    }
+}
+
+static float est_wing_speed(const ak_estimator_t *est)
+{
+    return est->speed_age_s < AK_SPEED_STALE_S &&
+                   est->speed_m_s >= AK_TRACK_MIN_SPEED
+               ? est->speed_m_s
+               : AK_WING_SPEED_M_S;
+}
+
+static void est_flight_correct(ak_estimator_t *est, float dt)
+{
+    const float *a = est->accel_lp;
+    const float *w = est->rate_lp;
+    float g = ak_sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    float rate = ak_sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]);
+    float u[3], e[3], v[3];
+    float ux, uy, uz, m, limit, gain;
+
+    est_body_up(est->q, &ux, &uy, &uz);
+    if (ak_absf(g - 1.0f) > AK_FLIGHT_G_BAND || rate > AK_FLIGHT_RATE_MAX ||
+        (!est->fixed_wing &&
+         ak_absf(w[0] * ux + w[1] * uy + w[2] * uz) > AK_FLIGHT_TURN_MAX)) {
+        return;
+    }
+    for (int i = 0; i < 3; i++) {
+        u[i] = a[i] / g;
+    }
+    est_error(est->q, u, e);
+
+    /* Saturate rather than reject: a large real error must still be worked
+     * off, just no faster than a small one at the limit. */
+    m = ak_sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+    limit = m > AK_FLIGHT_ERR_MAX ? AK_FLIGHT_ERR_MAX / m : 1.0f;
+    gain = dt / (AK_FLIGHT_TAU + dt);
+    for (int i = 0; i < 3; i++) {
+        e[i] *= limit;
+        v[i] = e[i] * gain;
+    }
+    est_learn_bias(est, e, AK_FLIGHT_KI, dt);
+    est_rotate(est->q, v[0], v[1], v[2]);
+}
+
+/* The bias, only from an aircraft at rest that the estimate has already
+ * nearly settled on. Judged on the low-passed signals, so that vibration does
+ * not decide it. */
+static void est_ground_learn(ak_estimator_t *est, float dt)
+{
+    const float *a = est->accel_lp;
+    const float *w = est->rate_lp;
+    float g = ak_sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    float u[3], e[3];
+
+    if (ak_absf(g - 1.0f) > AK_GROUND_G_BAND ||
+        ak_sqrtf(w[0] * w[0] + w[1] * w[1] + w[2] * w[2]) >
+            AK_FLIGHT_RATE_MAX) {
+        return;
+    }
+    for (int i = 0; i < 3; i++) {
+        u[i] = a[i] / g;
+    }
+    est_error(est->q, u, e);
+    if (ak_sqrtf(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]) <
+        AK_FLIGHT_ERR_MAX) {
+        est_learn_bias(est, e, AK_GROUND_KI, dt);
+    }
 }
 
 static void est_publish(ak_estimator_t *est)
@@ -332,7 +453,17 @@ void ak_estimator_init(ak_estimator_t *est, float tau)
     est->q[2] = 0.0f;
     est->q[3] = 0.0f;
     est->tau = tau;
-    est->accel_enabled = 1;
+    est->in_flight = 0;
+    est->hold_s = 0.0f;
+    est->fixed_wing = 0;
+    est->speed_m_s = 0.0f;
+    est->speed_age_s = AK_SPEED_STALE_S;
+    ak_estimator_reset_bias(est);
+    for (int i = 0; i < 3; i++) {
+        est->accel_lp[i] = 0.0f;
+        est->rate_lp[i] = 0.0f;
+    }
+    est->lp_primed = 0;
     est->converged = 0;
     est->accel_used = 0;
     est->track_aligned_s = 0.0f;
@@ -340,6 +471,13 @@ void ak_estimator_init(ak_estimator_t *est, float tau)
     est->track_last_course = 0.0f;
     est->track_have_course = 0;
     est->track_misaligned_s = 0.0f;
+}
+
+void ak_estimator_reset_bias(ak_estimator_t *est)
+{
+    est->bias[0] = 0.0f;
+    est->bias[1] = 0.0f;
+    est->bias[2] = 0.0f;
 }
 
 void ak_estimator_aid_heading(ak_estimator_t *est, float course_rad,
@@ -351,6 +489,8 @@ void ak_estimator_aid_heading(ak_estimator_t *est, float course_rad,
     if (dt <= 0.0f) {
         return;
     }
+    est->speed_m_s = speed_m_s;
+    est->speed_age_s = 0.0f;
     if (speed_m_s < AK_TRACK_MIN_SPEED) {
         /* Not moving in a direction worth believing. The alignment that was
          * earned while moving is kept - it does not rot in a hover - but a
@@ -430,6 +570,7 @@ void ak_estimator_air_track(int32_t speed_mm_s, int32_t course_e5,
 void ak_estimator_update(ak_estimator_t *est, const ak_imu_sample_t *imu, float dt)
 {
     float ax, ay, az, magnitude;
+    float rate[3], level[3];
 
     if (!imu->valid || dt <= 0.0f) {
         return;
@@ -439,24 +580,61 @@ void ak_estimator_update(ak_estimator_t *est, const ak_imu_sample_t *imu, float 
      * last update is taken as the new attitude, before the gyro moves it. */
     est_resync(est);
 
-    /* The gyro carries the estimate between accelerometer updates, exactly. */
-    est_propagate(est->q, imu->gyro, dt);
-
     ax = imu->accel[0];
     ay = imu->accel[1];
     az = imu->accel[2];
     magnitude = ak_sqrtf(ax * ax + ay * ay + az * az);
 
-    if (est->accel_enabled &&
-        magnitude > AK_ACCEL_TRUST_LOW && magnitude < AK_ACCEL_TRUST_HIGH) {
+    for (int i = 0; i < 3; i++) {
+        rate[i] = imu->gyro[i] - est->bias[i];
+        level[i] = imu->accel[i];
+    }
+    /* Flying forward at speed V while turning at omega accelerates the
+     * aircraft by omega x (V, 0, 0), which the accelerometer reports negated.
+     * Adding it back leaves gravity. */
+    if (est->in_flight && est->fixed_wing) {
+        float k = est_wing_speed(est) / AK_GRAVITY_M_S2;
+
+        level[1] += rate[2] * k;
+        level[2] -= rate[1] * k;
+    }
+    if (est->speed_age_s < AK_SPEED_STALE_S) {
+        est->speed_age_s += dt;
+    }
+    for (int i = 0; i < 3; i++) {
+        /* Kept running on the ground too, so take-off starts from truth. */
+        if (est->lp_primed) {
+            float k = dt / (AK_FLIGHT_LP_TAU + dt);
+            est->accel_lp[i] += (level[i] - est->accel_lp[i]) * k;
+            est->rate_lp[i] += (rate[i] - est->rate_lp[i]) * k;
+        } else {
+            est->accel_lp[i] = level[i];
+            est->rate_lp[i] = rate[i];
+        }
+    }
+    est->lp_primed = 1;
+
+    /* The gyro carries the estimate between accelerometer updates, exactly. */
+    est_propagate(est->q, rate, dt);
+
+    if (est->in_flight) {
+        if (est->hold_s > 0.0f) {
+            est->hold_s -= dt;
+        } else {
+            est_flight_correct(est, dt);
+        }
+    } else if (magnitude > AK_ACCEL_TRUST_LOW &&
+               magnitude < AK_ACCEL_TRUST_HIGH) {
         float inv = 1.0f / magnitude;
+        float u[3] = { ax * inv, ay * inv, az * inv };
+
+        est_ground_learn(est, dt);
 
         /* The accel weight of the complementary filter, unchanged: the old
          * code used (1 - tau/(tau+dt)) on the angle error and this takes the
          * same fraction of it, just as a rotation about a cross product
          * instead of two independent scalar pulls. */
-        est_gravity_correct(est->q, ax * inv, ay * inv, az * inv,
-                            dt / (est->tau + dt));
+        est_gravity_correct(est->q, u[0], u[1], u[2], dt / (est->tau + dt));
 
         if (est->accel_used < AK_CONVERGE_UPDATES) {
             est->accel_used++;

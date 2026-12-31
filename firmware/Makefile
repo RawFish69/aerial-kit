@@ -38,7 +38,7 @@ LDFLAGS := -T $(LDSCRIPT) -nostdlib -Wl,--gc-sections -Wl,-Map=$(OUT)/$(PRODUCT)
 LIBS := -lgcc
 
 .DEFAULT_GOAL := all
-.PHONY: all check size clean FORCE
+.PHONY: all check check-estimator size clean FORCE
 all: $(OUT)/$(PRODUCT).bin $(OUT)/$(PRODUCT).hex size
 -include $(DEPS)
 
@@ -61,5 +61,13 @@ size: $(OUT)/$(PRODUCT).elf
 	@$(SIZE) $<
 check: $(OUT)/$(PRODUCT).bin
 	@./scripts/check-image.sh $< scripts/image-facts/$(PART).txt $(OUT)/$(PRODUCT).elf $(if $(findstring AK_BOOT_STAGE=1,$(EXTRA_CFLAGS)),--telltale,) $(if $(findstring AK_USB_TRACE=1,$(EXTRA_CFLAGS)),--usb-trace,)
+# Host compiler, not CROSS: the estimator with a biased gyro, plus the flight
+# core's own self-test.
+HOST_CC ?= cc
+HOST_SRCS := $(wildcard src/core/flight/*.c) $(wildcard src/core/filter/*.c) $(wildcard src/core/sensors/*.c) src/core/ak_params.c src/core/ak_ring.c src/core/ak_text.c
+check-estimator:
+	@mkdir -p build/host
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Isrc/core -Isrc/core/flight -Isrc/core/filter -Isrc/core/sensors tools/host/test_estimator_drift.c $(HOST_SRCS) -lm -o build/host/test_estimator_drift
+	build/host/test_estimator_drift
 clean:
 	@python3 -c 'from pathlib import Path; import shutil; p=Path("$(OUT)").resolve(); root=Path.cwd().resolve(); assert p != root and root in p.parents, "OUT must be a child of firmware/"; shutil.rmtree(p, ignore_errors=True)'
