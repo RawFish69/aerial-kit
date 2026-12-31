@@ -57,6 +57,10 @@ def build_parser(prog: str = "ak") -> argparse.ArgumentParser:
         "teleop",
         help="fly the simulated vehicle with the keyboard",
     )
+    commands.add_parser(
+        "joystick",
+        help="list, monitor and calibrate a USB joystick or transmitter",
+    )
     return parser
 
 
@@ -84,10 +88,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         from .sim.teleop import main as teleop_main
 
         return _exit_code(teleop_main(args[1:], prog="ak teleop"))
+    if args and args[0] == "joystick":
+        from .joystick.cli import main as joystick_main
+
+        return _exit_code(joystick_main(args[1:], prog="ak joystick"))
     if not args[0].startswith("-") and args[0] not in {"radio", "fc", "mavlink"}:
         build_parser().error(
             f"unknown command {args[0]!r}; choose from "
-            "radio, fc, mavlink, doctor, sim, teleop"
+            "radio, fc, mavlink, doctor, sim, teleop, joystick"
         )
     from .comms.cli import main as comms_main
 
