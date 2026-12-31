@@ -31,6 +31,10 @@ class SimulationResult:
     # used one (``simulation.estimator.mode: ekf``); None when the controller
     # flew on the true state.
     estimated_trajectory: np.ndarray | None = None
+    # With the MuJoCo multirotor's opt-in powertrain: arrays sampled with
+    # ``trajectory`` (``time_s``, ``battery_v``, ``battery_a``, ``battery_soc``,
+    # ``motor_rpm`` N x motors, ``motor_current_a``); None otherwise.
+    powertrain: dict[str, np.ndarray] | None = None
 
     def estimation_error_rms(self) -> float | None:
         """RMS distance between the estimated and true positions, metres."""

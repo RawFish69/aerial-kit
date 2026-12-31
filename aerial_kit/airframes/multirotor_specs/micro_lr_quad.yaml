@@ -105,6 +105,23 @@ battery:
   drive_efficiency: 0.78
   avionics_w: 2.5
 
+powertrain:
+  # Used only when the opt-in powertrain model is selected
+  # (aerial_kit/dynamics/powertrain.py). ALL VALUES ARE ASSUMED, not measured.
+  ocv_curve:                   # [state of charge, volts per cell]; assumed generic LiPo
+    - [0.0, 3.30]
+    - [0.1, 3.68]
+    - [0.2, 3.74]
+    - [0.4, 3.80]
+    - [0.6, 3.87]
+    - [0.8, 4.02]
+    - [1.0, 4.20]
+  esc_current_limit_a: 12       # per motor, assumed
+  spinup_limit_per_s: 50       # assumed; fraction of full speed per second
+  spindown_limit_per_s: 25     # assumed; no active braking
+  coast_tau_s: 0.12            # assumed; rotor spin-down with no drive
+  desync_restart_s: 0.4          # assumed; drive off before the ESC restarts
+
 materials:
   frame: [0.12, 0.12, 0.13, 1.0]
   prop_front: [0.98, 0.55, 0.08, 1.0]
