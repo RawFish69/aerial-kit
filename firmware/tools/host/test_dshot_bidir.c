@@ -19,6 +19,8 @@
 
 #define FC_TIMER_HZ 84000000u /* TIM3 on the F405 */
 #define NOMINAL 1.0
+#define LINK_UP_FRAMES 10u /* stopped frames before any throttle */
+#define FOLLOW_WITHIN 3u   /* good frames to be believed after a bad one */
 
 static const unsigned rates[3] = {150u, 300u, 600u};
 
@@ -156,6 +158,39 @@ static ak_dshot_reply_t decode_levels(uint32_t levels, unsigned khz,
         edges, count, ak_dshot_bidir_reply_bit_ticks(FC_TIMER_HZ, khz), value);
 }
 
+/* One frame to an ESC, a millisecond after the last. */
+static void send_word(esc_t *e, uint16_t word, unsigned khz)
+{
+    uint16_t frames[AK_MAX_MOTORS];
+    uint32_t edges[AK_ESC_DSHOT_EDGES];
+
+    for (unsigned m = 0u; m < AK_MAX_MOTORS; m++) {
+        frames[m] = word;
+    }
+    frame_edges(frames, 0u, khz, 0u, edges);
+    e->now_us += 1000u;
+    ak_esc_on_edges(&e->esc, e->now_us, edges, FC_TIMER_HZ);
+}
+
+/*
+ * A flight controller sends stopped frames from power-up, long before it asks
+ * for throttle, and an ESC may want a run of good ones before it believes a
+ * higher value.
+ */
+static void link_up(esc_t *e, unsigned khz)
+{
+    const int bidirectional = e->esc.cfg.bidirectional;
+    const uint16_t stop = ak_dshot_pack(0u, 0);
+
+    for (unsigned i = 0u; i < LINK_UP_FRAMES; i++) {
+        send_word(e, bidirectional ? ak_dshot_bidir_frame(stop) : stop, khz);
+    }
+    CHECK(e->esc.bad_frames == 0u && e->esc.throttle == 0u &&
+              e->replies == (bidirectional ? LINK_UP_FRAMES : 0u),
+          "DShot%u link up: %u bad, %u replies", khz,
+          (unsigned)e->esc.bad_frames, e->replies);
+}
+
 /* --- flight controller to ESC ------------------------------------------- */
 
 /* Every value the throttle field can hold, on every motor, at every rate, and
@@ -169,6 +204,7 @@ static void frames_to_the_esc(void)
         esc_t e;
 
         esc_start(&e, 1);
+        link_up(&e, khz);
         ak_dshot_telem_reset(&telem);
 
         for (unsigned value = 0u; value <= 2047u; value++) {
@@ -252,37 +288,98 @@ static void disarm_and_the_ends(void)
         esc_t e;
 
         esc_start(&e, 1);
+        link_up(&e, 300u);
+        const unsigned replies = e.replies;
+
         frame_edges(frames, m, 300u, 0u, edges);
-        ak_esc_on_edges(&e.esc, 1000u, edges, FC_TIMER_HZ);
-        CHECK(e.replies == 1u && e.esc.throttle == want[m],
+        ak_esc_on_edges(&e.esc, e.now_us + 1000u, edges, FC_TIMER_HZ);
+        CHECK(e.replies == replies + 1u && e.esc.throttle == want[m],
               "motor %u: throttle %u, replies %u", m, (unsigned)e.esc.throttle,
-              e.replies);
+              e.replies - replies);
     }
 }
 
 /* The two ends must agree on the mode: a mismatch moves nothing and is silent. */
 static void mismatched_modes(void)
 {
-    uint16_t normal[AK_MAX_MOTORS], inverted[AK_MAX_MOTORS];
-    uint32_t edges[AK_ESC_DSHOT_EDGES];
+    const uint16_t normal = ak_dshot_pack(1000u, 0);
     esc_t e;
 
-    for (unsigned m = 0u; m < AK_MAX_MOTORS; m++) {
-        normal[m] = ak_dshot_pack(1000u, 0);
-        inverted[m] = ak_dshot_bidir_frame(normal[m]);
-    }
-
     esc_start(&e, 1);
-    frame_edges(normal, 0u, 300u, 0u, edges);
-    ak_esc_on_edges(&e.esc, 1000u, edges, FC_TIMER_HZ);
-    CHECK(e.esc.bad_frames == 1u && e.replies == 0u && e.esc.throttle == 0u,
+    link_up(&e, 300u);
+    send_word(&e, normal, 300u);
+    CHECK(e.esc.bad_frames == 1u && e.replies == LINK_UP_FRAMES &&
+              e.esc.throttle == 0u,
           "bidirectional ESC took a normal frame");
 
     esc_start(&e, 0);
-    frame_edges(inverted, 0u, 300u, 0u, edges);
-    ak_esc_on_edges(&e.esc, 1000u, edges, FC_TIMER_HZ);
+    link_up(&e, 300u);
+    send_word(&e, ak_dshot_bidir_frame(normal), 300u);
     CHECK(e.esc.bad_frames == 1u && e.replies == 0u && e.esc.throttle == 0u,
           "normal ESC took an inverted frame");
+}
+
+/*
+ * One damaged frame in the middle of a good link, with each of its sixteen bits
+ * wrong in turn. The throttle holds. A lower value is then taken at once. A
+ * higher one is taken within FOLLOW_WITHIN good frames: an ESC core may take it
+ * at once or wait for a run of them, and both are allowed here.
+ */
+static void a_damaged_frame(void)
+{
+    const uint16_t low = ak_dshot_bidir_frame(ak_dshot_pack(600u, 0));
+    const uint16_t mid = ak_dshot_bidir_frame(ak_dshot_pack(1000u, 0));
+    const uint16_t high = ak_dshot_bidir_frame(ak_dshot_pack(1500u, 0));
+    unsigned slowest = 0u;
+
+    for (unsigned r = 0u; r < 3u; r++) {
+        const unsigned khz = rates[r];
+
+        for (unsigned bit = 0u; bit < 16u; bit++) {
+            const uint16_t damaged = (uint16_t)(high ^ (1u << bit));
+            unsigned followed = 0u;
+            esc_t e;
+
+            esc_start(&e, 1);
+            link_up(&e, khz);
+            send_word(&e, mid, khz);
+            CHECK(e.esc.throttle == 1000u, "DShot%u: good link, throttle %u",
+                  khz, (unsigned)e.esc.throttle);
+
+            unsigned replies = e.replies;
+
+            send_word(&e, damaged, khz);
+            CHECK(e.esc.bad_frames == 1u && e.replies == replies &&
+                      e.esc.throttle == 1000u,
+                  "DShot%u bit %u: damaged frame not held, throttle %u", khz,
+                  bit, (unsigned)e.esc.throttle);
+
+            for (unsigned n = 1u; n <= FOLLOW_WITHIN; n++) {
+                replies = e.replies;
+                send_word(&e, high, khz);
+                if (followed == 0u && e.esc.throttle == 1500u) {
+                    followed = n;
+                }
+                CHECK(e.replies == replies + 1u &&
+                          e.esc.throttle == (followed != 0u ? 1500u : 1000u),
+                      "DShot%u bit %u: good frame %u, throttle %u", khz, bit,
+                      n, (unsigned)e.esc.throttle);
+            }
+            CHECK(followed != 0u, "DShot%u bit %u: throttle never followed",
+                  khz, bit);
+            slowest = followed > slowest ? followed : slowest;
+
+            send_word(&e, damaged, khz);
+            send_word(&e, low, khz);
+            CHECK(e.esc.throttle == 600u, "DShot%u bit %u: lower value late",
+                  khz, bit);
+            send_word(&e, damaged, khz);
+            send_word(&e, ak_dshot_bidir_frame(0u), khz);
+            CHECK(e.esc.throttle == 0u, "DShot%u bit %u: stop late", khz, bit);
+        }
+    }
+    printf("  higher throttle after a damaged frame: taken by good frame %u\n",
+           slowest);
 }
 
 /* --- ESC to flight controller ------------------------------------------- */
@@ -612,6 +709,7 @@ int main(void)
     frames_to_the_esc();
     disarm_and_the_ends();
     mismatched_modes();
+    a_damaged_frame();
     replies_to_the_fc();
     speeds();
     corrupted_replies();
