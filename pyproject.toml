@@ -33,6 +33,8 @@ viz = ["matplotlib>=3.5"]
 sim = ["matplotlib>=3.5", "pyyaml>=6.0"]
 rotorpy = ["matplotlib>=3.5", "pyyaml>=6.0", "rotorpy>=2.0.0"]
 mujoco = ["mujoco>=3.0"]
+# `ak fly`. The joystick reader itself needs nothing beyond the standard library.
+fly = ["mujoco>=3.0", "pyyaml>=6.0"]
 radio = ["pyserial>=3.5"]
 mavlink = ["pymavlink==2.4.49"]
 all = [
