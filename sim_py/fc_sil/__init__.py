@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from aerial_kit.dynamics.imu_errors import ImuErrorModel
 from aerial_kit.types import ControlTarget, SimState
 
 from .build import build
@@ -165,6 +166,11 @@ class AkFlightCore:
     def track_aligned(self) -> bool:
         return bool(self._lib.akfc_track_aligned(self._h))
 
+    def hold_accel_correction(self) -> None:
+        """Comparison instrument: stop the estimator's in-flight accelerometer correction
+        (and in-flight bias learning) until re-created. The ground correction is untouched."""
+        self._lib.akfc_hold_accel_correction(self._h)
+
     @property
     def state(self) -> str:
         return self._lib.akfc_state_name(self._h).decode()
@@ -228,11 +234,16 @@ class FirmwareInTheLoop:
 
     def __init__(self, airframe: str = "fpv_quad_5in", start_z: float | None = None,
                  wind_mps=(0.0, 0.0, 0.0), loop_hz: float = 1000.0, battery_soc: float = 1.0,
-                 velocity_channel: int | None = None, powertrain=None, faults=None):
+                 velocity_channel: int | None = None, powertrain=None, faults=None,
+                 imu_errors=None, imu_seed: int = 0):
         """``powertrain`` (true or overrides) and ``faults`` pass to the backend's
         opt-in battery and ESC model. ``velocity_channel`` (1-based, e.g. 7) enables the firmware's velocity
         hold: the loop then runs main.c's navigator with the plant's GPS-grade
-        velocity, altitude and ground track (``gps_alive`` withholds them)."""
+        velocity, altitude and ground track (``gps_alive`` withholds them).
+
+        ``imu_errors`` (:class:`~aerial_kit.dynamics.imu_errors.ImuErrorParams` or a
+        mapping) adds noise, bias, drift and motor vibration to what the firmware
+        reads; None, the default, is the clean IMU."""
         from aerial_kit.dynamics.rotations import quat_to_rotmat
         from sim_py.backends.mujoco_multirotor_backend import MujocoMultirotorBackend
 
@@ -258,6 +269,10 @@ class FirmwareInTheLoop:
                                loop_period_us=int(round(1e6 / loop_hz)))
         self.dt = 1.0 / loop_hz
         self.t = 0.0
+        self.imu_errors = None
+        if imu_errors is not None:
+            full_hz = float(spec.rotor_cfg["physical_max_speed_rad_s"]) / (2.0 * math.pi)
+            self.imu_errors = ImuErrorModel(imu_errors, [full_hz] * spec.n_rotors, shaft_axis=2, seed=imu_seed)
         self.nav = velocity_channel is not None
         self.fc.set_velocity_channel(velocity_channel)
         # rth_cruise = this airframe's hover throttle, as a setup would configure it.
@@ -290,12 +305,21 @@ class FirmwareInTheLoop:
         accel_world = (v - self._v_prev) / self.dt
         return flu_to_firmware_imu(s.body_rates, accel_world, self._rotmat(s.attitude_quat)), v
 
+    def motor_speed(self) -> np.ndarray:
+        """Each motor's speed over its full speed, from the plant's rotor model."""
+        rotors = self.backend.rotor_state()
+        if "motor_speed_frac" in rotors:
+            return rotors["motor_speed_frac"]
+        return np.sqrt(np.clip(rotors["thrust_n"] / self.spec.max_thrust_n, 0.0, None))
+
     def step(self, seconds: float) -> None:
         n = max(1, int(round(seconds / self.dt)))
         t_max = self.spec.max_thrust_n
         for _ in range(n):
             (gyro, accel), v = self.imu()
             self._v_prev = v
+            if self.imu_errors is not None:
+                gyro, accel = self.imu_errors.apply(gyro, accel, self.motor_speed(), self.dt)
             now_us = int(round(self.t * 1e6))
             now_ms = now_us // 1000
             if self._raw_channels is not None:
@@ -461,7 +485,7 @@ class WingFirmwareInTheLoop:
 
     def __init__(self, airframe: str = "twin_wing", start_z: float = 60.0, start_speed: float = 15.0,
                  heading_rad: float = 0.0, wind_mps=(0.0, 0.0, 0.0), loop_hz: float = 1000.0,
-                 accel_model: str = "physical"):
+                 accel_model: str = "physical", imu_errors=None, imu_seed: int = 0):
         from aerial_kit.dynamics.fixed_wing import level_attitude_quat
         from aerial_kit.dynamics.rotations import quat_to_rotmat
 
@@ -509,6 +533,12 @@ class WingFirmwareInTheLoop:
         self.motors = np.zeros(self.n_motors)
         self.servos = np.zeros(2)
         self.launched = False
+        self.imu_errors = None
+        if imu_errors is not None:
+            rotor = (self.spec.data["articulation"]["rotor"] if airframe == "single_wing"
+                     else self.spec.data["propulsion"]["rotor"])
+            full_hz = float(rotor["physical_max_speed_rad_s"]) / (2.0 * math.pi)
+            self.imu_errors = ImuErrorModel(imu_errors, [full_hz] * self.n_motors, shaft_axis=0, seed=imu_seed)
 
     def launch(self) -> None:
         """Let go: from now on the aircraft flies and the IMU is the real one."""
@@ -520,6 +550,16 @@ class WingFirmwareInTheLoop:
         if unknown:
             raise ValueError(f"unknown stick(s): {sorted(unknown)}")
         self.sticks.update(kwargs)
+
+    def motor_speed(self) -> np.ndarray:
+        """Each motor's speed over full speed: sqrt of its thrust fraction.
+
+        In the hand the plant is not stepped, so the motor command stands in.
+        """
+        if not self.launched:
+            return np.clip(self.motors, 0.0, 1.0)
+        thrust = np.asarray(self.backend.measured_actuator_command(), dtype=float)[:self.n_motors]
+        return np.sqrt(np.clip(thrust / self.max_thrust_n, 0.0, None))
 
     def actuator_command(self) -> np.ndarray:
         thrust = self.max_thrust_n * np.clip(self.motors, 0.0, 1.0) ** 2
@@ -541,6 +581,8 @@ class WingFirmwareInTheLoop:
                 self._v_prev = v
             else:   # in the hand: still and level
                 gyro, accel = np.zeros(3), np.array([0.0, 0.0, 1.0])
+            if self.imu_errors is not None:
+                gyro, accel = self.imu_errors.apply(gyro, accel, self.motor_speed(), self.dt)
             now_us = int(round(self.t * 1e6))
             now_ms = now_us // 1000
             if self.rc_alive:

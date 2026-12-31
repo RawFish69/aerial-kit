@@ -62,6 +62,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ..types import Wrench
+from .imu_errors import add_white_noise
 
 # The firmware's own ordering for its quad-X mixer, and its spin directions.
 #
@@ -526,12 +527,7 @@ class ActuatorPlant:
         specific_world = (non_contact + normal) / p.mass_kg
         accel_g = -(rot.T @ specific_world) / p.gravity_mps2
 
-        if p.gyro_noise_dps:
-            omega = omega + np.radians(
-                self._rng.normal(0.0, p.gyro_noise_dps, size=3)
-            )
-        if p.accel_noise_g:
-            accel_g = accel_g + self._rng.normal(0.0, p.accel_noise_g, size=3)
+        omega, accel_g = add_white_noise(self._rng, omega, accel_g, p.gyro_noise_dps, p.accel_noise_g)
 
         # The noise is drawn before the delay, so a delayed sample carries the
         # noise of the moment it was taken rather than the noise of now.

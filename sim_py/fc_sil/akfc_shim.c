@@ -255,3 +255,7 @@ void akfc_set_nav_cruise(akfc_t *fc, float throttle) { fc->nav.cruise = throttle
 
 /* The zero-climb trim the vertical loop has learned, for host regressions. */
 float akfc_nav_climb_integral(const akfc_t *fc) { return fc->nav.climb_i; }
+
+/* Comparison instrument for host measurements: hold the estimator's in-flight
+ * correction off, through the hold the flight core already has for a launch. */
+void akfc_hold_accel_correction(akfc_t *fc) { fc->flight.est.hold_s = 1.0e9f; }
