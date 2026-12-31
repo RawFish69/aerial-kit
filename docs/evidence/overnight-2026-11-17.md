@@ -7,7 +7,7 @@ handoff are complete; FC-in-the-loop is blocked because the public firmware
 tree does not contain the host control-library harness it documents.
 
 Branch: `overnight-2026-11-17`, created from `sim-airframes` at
-`86056707617108c3d65f1eef53ce035b2ea8bbd0`.
+`b009c2ebfa4b095fb01eac9fb4547833677106a8`.
 
 No physical hardware was opened, flashed or commanded. No RF was transmitted.
 No sim-agent-owned simulator file was edited or staged. No flight-readiness claim
@@ -33,12 +33,12 @@ is made.
 
 ### Commits
 
-- `7316b94` — `hardware: integrate ELRS USB TX Rev A3`
-- `e21ba10` — `hardware: normalize Rev A3 source file modes`
-- `46814bc` — `build: find the local ROS Jazzy underlay`
-- `ce2c5ae` — `hardware: document Rev A3 host CRSF link`
-- `f8310cd` — `crsf: add pure Python codec and transports`
-- `952b981` — `radio: add CRSF backend and ELRS SIL campaign`
+- `6b04389` — `hardware: integrate ELRS USB TX Rev A3`
+- `30d9a41` — `hardware: normalize Rev A3 source file modes`
+- `5eda1a2` — `build: find the local ROS Jazzy underlay`
+- `53a24ff` — `hardware: document Rev A3 host CRSF link`
+- `bc15a4e` — `crsf: add pure Python codec and transports`
+- `12efb04` — `radio: add CRSF backend and ELRS SIL campaign`
 
 ### Tests before and after
 
@@ -154,9 +154,9 @@ before the baseline.
 
 Commits:
 
-- `7316b94` — `hardware: integrate ELRS USB TX Rev A3`.
-- `e21ba10` — `hardware: normalize Rev A3 source file modes`.
-- `46814bc` — `build: find the local ROS Jazzy underlay`.
+- `6b04389` — `hardware: integrate ELRS USB TX Rev A3`.
+- `30d9a41` — `hardware: normalize Rev A3 source file modes`.
+- `5eda1a2` — `build: find the local ROS Jazzy underlay`.
 
 ### Milestone 2 — ELRS host-link design
 
@@ -198,7 +198,7 @@ Status: complete.
 The codec has no ROS dependency. Eight codec tests are in
 `sim_py/tests/test_crsf.py`.
 
-Commit: `f8310cd` — `crsf: add pure Python codec and transports`.
+Commit: `bc15a4e` — `crsf: add pure Python codec and transports`.
 
 ### Milestone 4 — ROS CRSF radio backend
 

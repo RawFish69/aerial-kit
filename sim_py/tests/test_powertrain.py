@@ -171,7 +171,7 @@ def _hold(b, thrusts, steps, dt=0.01):
 @unittest.skipUnless(HAVE_MUJOCO, "needs mujoco")
 class TestInMujoco(unittest.TestCase):
     def test_default_trajectory_is_unchanged(self) -> None:
-        # Recorded from main at 6badbfe, before the powertrain option existed.
+        # Recorded from main at 5265f5a, before the powertrain option existed.
         b = _backend()
         h = b.spec.hover_thrusts()
         for k in range(100):

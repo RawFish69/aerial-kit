@@ -1,7 +1,7 @@
 # Multirotor battery sag and motor faults, firmware in the loop (2026-12-31)
 
 Simulation only. No hardware, and no flight-readiness claim. The firmware is the
-one on `main` at 6badbfe, compiled unmodified by `sim_py/fc_sil`; an estimator
+one on `main` at 5265f5a, compiled unmodified by `sim_py/fc_sil`; an estimator
 change under way on another branch is not included.
 
 Reproduce:
