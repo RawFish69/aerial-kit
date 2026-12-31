@@ -57,7 +57,13 @@ include = ["aerial_kit*", "sim_py*"]
 exclude = ["aerialkit*", "apps*", "sim_py.tests*", "firmware*", "ros2_ws*", "tools*", "docker*", "scripts*", "plans*", "assets*", "docs*"]
 
 [tool.setuptools.package-data]
-aerial_kit = ["py.typed", "sim/defaults/*.yaml", "airframes/twin_wing/*.yaml"]
+aerial_kit = [
+    "py.typed",
+    "sim/defaults/*.yaml",
+    "airframes/multirotor_specs/*.yaml",
+    "airframes/single_wing/*.yaml",
+    "airframes/twin_wing/*.yaml",
+]
 sim_py = ["sim_config.yaml"]
 
 [tool.mypy]
