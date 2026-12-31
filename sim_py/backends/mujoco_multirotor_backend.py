@@ -35,6 +35,11 @@ or YAML path, default ``fpv_quad_5in``), ``timestep`` (0.002), ``wind_mps``
 ``battery_soc`` (0..1) and ``voltage_compensation`` (bool, default true: the
 flight controller's battery-sag compensation, so sag appears as a lower
 thrust ceiling rather than a steady droop).
+
+Opt-in: ``powertrain: true`` (or a mapping of overrides) replaces the motor and
+battery part of ``rpm`` with :class:`~aerial_kit.dynamics.powertrain.Powertrain`
+(OCV curve, ESC slew and current limits, motor faults); ``faults`` is a list of
+``{motor, kind: stop|desync, t_s, duration_s}``.
 """
 
 from __future__ import annotations
@@ -48,6 +53,7 @@ import numpy as np
 from aerial_kit.airframes.multirotor_specs import MultirotorSpec, load_multirotor_spec
 from aerial_kit.airframes.multirotor_specs.spec import ground_effect_factor
 from aerial_kit.airframes.multirotor_specs.mjcf import multirotor_mjcf
+from aerial_kit.dynamics.powertrain import Powertrain
 from aerial_kit.interfaces import DynamicsBackend
 from .mujoco_guard import SimulationDiverged, step_guarded  # noqa: F401  (re-exported)
 from aerial_kit.types import CommandKind, ControlTarget, SimState
@@ -89,6 +95,7 @@ class MujocoMultirotorBackend(DynamicsBackend):
         self._site = []
         self._battery = None
         self._vcomp = True
+        self._powertrain: Powertrain | None = None
         # Where this vehicle lives in the MuJoCo model: a name prefix and the
         # freejoint's qpos/qvel addresses. A single vehicle owns the model
         # ("" / 0 / 0); a swarm attaches several to one shared scene.
@@ -137,13 +144,30 @@ class MujocoMultirotorBackend(DynamicsBackend):
         self._start = start
         self._rpm = self._spec.propulsion_model == "rpm"
         self._ground_effect = self._spec.ground_effect
-        self._battery = self._spec.battery_model() if self._rpm else None
+        option = s.get("powertrain", False)
+        enabled = option is not False and option is not None
+        if enabled and not (option is True or isinstance(option, Mapping)):
+            raise ValueError("simulation.mujoco_multirotor.powertrain must be true, false or a mapping")
+        self._powertrain = None
+        if enabled:
+            self._powertrain = Powertrain(self._spec, None if option is True else option)
+            self._rpm = True          # motor speed is the state, whatever the spec's model
+        self._battery = (self._spec.battery_model()
+                         if self._rpm and self._powertrain is None else None)
         # Flight-controller battery-sag compensation (Betaflight vbat
         # compensation / PX4 thrust scaling): commanded thrust is delivered
         # until the motor saturates. Off: the same throttle droops with sag.
         self._vcomp = bool(s.get("voltage_compensation", True))
         if self._battery is not None and "battery_soc" in s:
             self._battery.reset(float(s["battery_soc"]))
+        faults = s.get("faults") or []
+        if faults and self._powertrain is None:
+            raise ValueError("simulation.mujoco_multirotor.faults needs powertrain: true")
+        if self._powertrain is not None:
+            if "battery_soc" in s:
+                self._powertrain.reset(float(s["battery_soc"]))
+            for fault in faults:
+                self._powertrain.inject_fault(**fault)
 
     def bind(self, mujoco, model, data, prefix: str = "") -> None:
         """Attach to a compiled model holding this vehicle under ``prefix``."""
@@ -178,6 +202,9 @@ class MujocoMultirotorBackend(DynamicsBackend):
             # Spun up so that the produced thrust is exactly the start thrust.
             self._omega = np.sqrt(np.clip(thrusts / (self._spec.allocator.t_max * ge), 0.0, None))
             self._thrust = self._spec.allocator.t_max * self._omega ** 2 * ge
+            if self._powertrain is not None:
+                self._powertrain.reset(self._powertrain.soc, omega=self._omega)
+                v_ratio = self._powertrain.voltage / self._powertrain.full_voltage
             if not self._vcomp:
                 # Throttle that holds this speed at the present voltage.
                 thrusts = self._spec.allocator.t_max * (self._omega / v_ratio) ** 2
@@ -217,6 +244,8 @@ class MujocoMultirotorBackend(DynamicsBackend):
                          for s in self._site])
 
     def _voltage_ratio(self, thrusts) -> float:
+        if self._powertrain is not None:
+            return self._powertrain.voltage / self._powertrain.full_voltage
         if self._battery is None:
             return 1.0
         self._battery.step(thrusts, 0.0)
@@ -225,13 +254,19 @@ class MujocoMultirotorBackend(DynamicsBackend):
     def _rpm_substep(self, h: float) -> None:
         """Motor speed, battery and ground effect for one MuJoCo substep."""
         t_max = self._spec.allocator.t_max
-        v_ratio = 1.0 if self._battery is None else self._battery.voltage / self._battery.full_voltage
+        pt = self._powertrain
+        source = pt if pt is not None else self._battery
+        v_ratio = 1.0 if source is None else source.voltage / source.full_voltage
         # Speed the command asks for at full voltage; with compensation the
         # throttle is raised by 1/v_ratio, capped at full throttle.
         wanted = np.sqrt(np.clip(self.last_command / t_max, 0.0, None))
         throttle = np.clip(wanted / v_ratio if self._vcomp else wanted, 0.0, 1.0)
-        tau = np.array([r.motor_tau_s for r in self._spec.rotors])
-        self._omega += (throttle * v_ratio - self._omega) * (1.0 - np.exp(-h / tau))
+        if pt is None:
+            tau = np.array([r.motor_tau_s for r in self._spec.rotors])
+            self._omega += (throttle * v_ratio - self._omega) * (1.0 - np.exp(-h / tau))
+        else:
+            pt.step(throttle, h)
+            self._omega = pt.omega.copy()
         self._thrust = t_max * self._omega ** 2 * self._ge_factors()
         if self._battery is not None:
             self._battery.step(self._thrust, h)
@@ -328,6 +363,11 @@ class MujocoMultirotorBackend(DynamicsBackend):
         if self._battery is not None:
             out.update(battery_v=self._battery.voltage, battery_a=self._battery.current,
                        battery_soc=self._battery.soc)
+        if self._powertrain is not None:
+            pt = self._powertrain
+            out.update(battery_v=pt.voltage, battery_a=pt.current, battery_soc=pt.soc,
+                       motor_rpm=pt.rpm, motor_current_a=pt.motor_current.copy(),
+                       motor_driven=pt.driven())
         return out
 
     def on_ground(self, speed_tol: float = 0.3) -> bool:
@@ -356,6 +396,17 @@ class MujocoMultirotorBackend(DynamicsBackend):
             out.update(k_att=float(c["k_att"]), k_rate=float(c["k_rate"]),
                        max_tilt_deg=float(c["max_tilt_deg"]))
         return out
+
+    @property
+    def powertrain(self) -> Powertrain | None:
+        """The opt-in battery and ESC model, or None."""
+        return self._powertrain
+
+    def inject_motor_fault(self, motor: int, kind: str = "stop", duration_s: float | None = None):
+        """One motor loses drive from now (needs ``powertrain``)."""
+        if self._powertrain is None:
+            raise RuntimeError("motor faults need simulation.mujoco_multirotor.powertrain")
+        return self._powertrain.inject_fault(motor, kind, duration_s=duration_s)
 
     @property
     def spec(self) -> MultirotorSpec | None:

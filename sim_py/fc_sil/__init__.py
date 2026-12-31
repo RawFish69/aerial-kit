@@ -228,8 +228,9 @@ class FirmwareInTheLoop:
 
     def __init__(self, airframe: str = "fpv_quad_5in", start_z: float | None = None,
                  wind_mps=(0.0, 0.0, 0.0), loop_hz: float = 1000.0, battery_soc: float = 1.0,
-                 velocity_channel: int | None = None):
-        """``velocity_channel`` (1-based, e.g. 7) enables the firmware's velocity
+                 velocity_channel: int | None = None, powertrain=None, faults=None):
+        """``powertrain`` (true or overrides) and ``faults`` pass to the backend's
+        opt-in battery and ESC model. ``velocity_channel`` (1-based, e.g. 7) enables the firmware's velocity
         hold: the loop then runs main.c's navigator with the plant's GPS-grade
         velocity, altitude and ground track (``gps_alive`` withholds them)."""
         from aerial_kit.dynamics.rotations import quat_to_rotmat
@@ -246,7 +247,8 @@ class FirmwareInTheLoop:
                 "airframe": airframe, "wind_mps": list(wind_mps),
                 "start_motors": "idle" if on_ground else "hover", "battery_soc": battery_soc,
                 # A real ESC is not battery-compensated: the firmware sees the sag.
-                "voltage_compensation": False}}})
+                "voltage_compensation": False,
+                "powertrain": powertrain, "faults": faults}}})
         spec = self.backend.spec
         if spec.n_rotors != 4:
             raise ValueError(f"{airframe}: the AK firmware's quad-X mixer drives 4 rotors, "

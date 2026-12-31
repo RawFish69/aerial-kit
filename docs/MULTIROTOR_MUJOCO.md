@@ -118,6 +118,65 @@ body (freejoint)              frame / hub, arms, battery, gear, camera, collisio
 - **Cameras:** `chase` (tracks the CG) and the on-board `fpv` /
   `payload_cam`, which sits just ahead of its lens.
 
+## Opt-in battery and ESC model (`powertrain`)
+
+Off by default: without it the propulsion models above behave as before (a test
+pins a trajectory recorded before this option existed).
+
+```yaml
+simulation:
+  mujoco_multirotor:
+    powertrain: true            # or a mapping that overrides the spec's `powertrain` keys
+    battery_soc: 0.5
+    faults:                     # optional; times are seconds from reset
+      - {motor: 0, kind: desync, t_s: 3.0, duration_s: 0.2}
+      - {motor: 2, kind: stop, t_s: 8.0}
+```
+
+It replaces the motor and battery part of `rpm`
+(`aerial_kit/dynamics/powertrain.py`), whatever `propulsion.model` says. Each
+substep:
+
+- **Pack:** `V = Voc(soc) - I R`, with `Voc` interpolated from the spec's
+  `powertrain.ocv_curve`, `R` and capacity from `battery`, and charge counted
+  out as `I dt`. Asked for more than `Voc² / 4R`, it gives that and the motors
+  slow.
+- **ESC:** speed follows `throttle · V / V_full` through the motor lag and the
+  spin-up and spin-down slew limits.
+- **Current limit:** each motor's bus current stays at or below
+  `esc_current_limit_a`, which slows hard spin-ups.
+- **Current drawn:** momentum-theory rotor power ÷ figure of merit ÷ drive
+  efficiency, plus the power that spins the rotor's inertia up, plus avionics.
+- **Faults:** `stop` removes drive for good; `desync` removes it for
+  `duration_s` (default `desync_restart_s`) and the rotor restarts from the
+  speed it coasted to. `backend.inject_motor_fault(motor, kind, duration_s)`
+  does the same from now. Motor numbers are the spec's rotor order.
+
+`voltage_compensation` and `ground_effect` work as above.
+
+**Results.** `backend.rotor_state()` adds `battery_v`, `battery_a`,
+`battery_soc`, `motor_rpm`, `motor_current_a` and `motor_driven`;
+`SimulationResult.powertrain` holds the time series from the Python runner
+(`None` without the option).
+
+**Firmware-in-the-loop.** `FirmwareInTheLoop(..., powertrain=True,
+faults=[...])`. `examples/quadrotor/powertrain_fc_sil.py` flies the sag and
+fault experiments in
+[the evidence note](evidence/multirotor-powertrain-2026-12-31.md).
+
+**Limits.**
+
+- Every `powertrain` number in the bundled specs is **assumed**, as the
+  `battery` numbers are. None was measured; do not read endurance, current or
+  recovery times off this model for a real aircraft.
+- No temperature, voltage recovery, low-voltage cutoff, ESC timing or
+  switching, regenerative or active braking, or winding resistance.
+- A lost-sync motor draws nothing here; a real one can draw a large current.
+- Thrust is static `T_max · ω²`: no forward-flight loss.
+- The reaction torque of accelerating the rotor comes from the slow display
+  shaft, so it is under-represented.
+- The swarm and ROS adapters were not exercised with this option.
+
 ## Checks (tests)
 
 - Mass and composite inertia in MuJoCo equal the spec to 1e-8.
@@ -226,8 +285,8 @@ idles). `swarm_formation_node` reports on `/swarm/status`. Tests: `sim_py/tests/
   sag and ground effect.
   - No advance-ratio (forward-flight) thrust loss, blade flapping, inflow or
     vortex ring.
-  - Thermal, Peukert and non-linear open-circuit-voltage effects are not
-    modelled.
+  - Thermal and Peukert effects are not modelled. The default battery's
+    open-circuit voltage is linear; the opt-in powertrain takes a curve.
   - Battery and propeller constants are research defaults.
 - **Inertia:** the procedural airframes' inertias are research defaults. The
   micro quad's comes from CAD plus an assumed battery.
