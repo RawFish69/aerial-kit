@@ -31,11 +31,11 @@
 /* On the ground the accelerometer is gravity, so the bias is learned faster,
  * but only from samples that show an aircraft actually at rest. */
 /* A fixed wing takes its turns out with a speed instead of gating on them: the
- * measured one while it is fresh, else this. A guess is far better than none -
- * angle mode holds the estimate, so levelling on an uncorrected turn steepens
- * the turn, and the simulated wing flew into the ground that way. */
+ * measured one while it is fresh, else the one configured for the aircraft
+ * (est->cruise_m_s). A guess is far better than none - angle mode holds the
+ * estimate, so levelling on an uncorrected turn steepens the turn, and the
+ * simulated wing flew into the ground that way. */
 #define AK_SPEED_STALE_S   2.0f
-#define AK_WING_SPEED_M_S  20.0f
 #define AK_GRAVITY_M_S2    9.80665f
 #define AK_GROUND_KI       0.4f
 #define AK_GROUND_G_BAND   0.05f
@@ -366,10 +366,15 @@ static void est_learn_bias(ak_estimator_t *est, const float *e, float ki,
 
 static float est_wing_speed(const ak_estimator_t *est)
 {
-    return est->speed_age_s < AK_SPEED_STALE_S &&
-                   est->speed_m_s >= AK_TRACK_MIN_SPEED
-               ? est->speed_m_s
-               : AK_WING_SPEED_M_S;
+    if (est->speed_age_s < AK_SPEED_STALE_S &&
+        est->speed_m_s >= AK_TRACK_MIN_SPEED) {
+        return est->speed_m_s;
+    }
+    /* The parameter table refuses these; a caller writing the field directly
+     * gets the default rather than a NaN attitude. NaN fails both tests. */
+    return est->cruise_m_s > 0.0f && est->cruise_m_s <= FLT_MAX
+               ? est->cruise_m_s
+               : AK_WING_CRUISE_DEFAULT_M_S;
 }
 
 static void est_flight_correct(ak_estimator_t *est, float dt)
@@ -458,6 +463,7 @@ void ak_estimator_init(ak_estimator_t *est, float tau)
     est->fixed_wing = 0;
     est->speed_m_s = 0.0f;
     est->speed_age_s = AK_SPEED_STALE_S;
+    est->cruise_m_s = AK_WING_CRUISE_DEFAULT_M_S;
     ak_estimator_reset_bias(est);
     for (int i = 0; i < 3; i++) {
         est->accel_lp[i] = 0.0f;

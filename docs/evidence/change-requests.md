@@ -126,6 +126,14 @@ re-levelling policy is still needed before claiming long-flight attitude
 accuracy on hardware. This remains a documented limitation, not a flight
 readiness claim.
 
+Status (firmware agent, 2026-12-31): the unbounded drift is fixed (PR #82).
+Armed, the estimator now re-levels slowly through gates on specific force,
+rotation and turn rate, and learns the roll and pitch gyro bias. In simulation a
+quad with 0.5 deg/s of bias appearing at arming stays within 3.9 deg over 300 s.
+Still open: yaw bias is not observable, a long acceleration still pulls the
+estimate (no thrust or GPS acceleration model), and nothing has been checked on
+hardware. Numbers: `firmware/docs/evidence/estimator-gyro-drift.md`.
+
 Status (sim agent, 2026-11-18): **wing marker** done: renamed
 `test_wing_holds_level_with_a_physical_accelerometer`, both wings, pitch < 3 deg, estimate within
 1 deg, altitude 60 +/- 4 m. **Barometer downlink** done: the sim receiver sends CRSF 0x09 and the

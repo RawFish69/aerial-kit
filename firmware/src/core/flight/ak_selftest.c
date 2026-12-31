@@ -61,6 +61,23 @@ static void rc_frame(ak_rc_input_t *rc, uint32_t now_ms, float roll,
     rc->valid = 1;
 }
 
+/* The speed the estimator takes a turn out with, read back from what it added:
+ * the low pass's first sample is omega V / g. */
+static float wing_turn_speed(float cruise_m_s, int fixed_wing)
+{
+    ak_estimator_t est;
+    ak_imu_sample_t imu;
+
+    ak_estimator_init(&est, 0.5f);
+    est.in_flight = 1;
+    est.fixed_wing = fixed_wing;
+    est.cruise_m_s = cruise_m_s;
+    synthetic_imu(&imu, 1000u, 0.0f, 0.0f);
+    imu.gyro[2] = 0.1f;
+    ak_estimator_update(&est, &imu, 0.001f);
+    return est.accel_lp[1] * 9.80665f / 0.1f;
+}
+
 int ak_flight_selftest(ak_printf_fn out)
 {
     test_ctx_t ctx = { .out = out, .failures = 0 };
@@ -304,6 +321,19 @@ int ak_flight_selftest(ak_printf_fn out)
     check(&ctx, "estimator holds level when level",
           near(est.roll, 0.0f, 0.01f) && near(est.pitch, 0.0f, 0.01f), "");
 
+    /* A wing with no measured speed flies on the assumed one. */
+    static const union { uint32_t bits; float value; } not_a_number = {
+        0x7FC00000u }, infinite = { 0x7F800000u };
+    check(&ctx, "a wing's turn uses the assumed cruise speed",
+          near(wing_turn_speed(33.0f, 1), 33.0f, 0.01f), "");
+    check(&ctx, "a zero, negative or non-finite cruise speed falls back to 20",
+          near(wing_turn_speed(0.0f, 1), 20.0f, 0.01f) &&
+              near(wing_turn_speed(-33.0f, 1), 20.0f, 0.01f) &&
+              near(wing_turn_speed(not_a_number.value, 1), 20.0f, 0.01f) &&
+              near(wing_turn_speed(infinite.value, 1), 20.0f, 0.01f), "");
+    check(&ctx, "a multirotor ignores the cruise speed",
+          near(wing_turn_speed(33.0f, 0), 0.0f, 0.01f), "");
+
     /*
      * Flight loop: disarmed means zero, and arming takes the whole sequence.
      *
@@ -449,6 +479,13 @@ int ak_flight_selftest(ak_printf_fn out)
     check(&ctx, "a wing arms the same way", wing.state == AK_FLIGHT_ARMED, "");
     check(&ctx, "an armed wing levels only through the flight gates",
           wing.est.in_flight == 1, "");
+    wing.cfg.wing_cruise_mps = 33.0f;
+    t_ms += 1;
+    synthetic_imu(&imu, t_ms * 1000u, 0.0f, 0.0f);
+    rc_frame(&rc, t_ms, 0.0f, 0.0f, 1);
+    ak_flight_step(&wing, &imu, &rc, t_ms * 1000u, t_ms);
+    check(&ctx, "the wing_cruise_mps setting reaches the estimator",
+          near(wing.est.cruise_m_s, 33.0f, 0.01f), "");
 
     for (int i = 0; i < 300; i++) { /* the receiver goes quiet */
         t_ms += 1;
