@@ -2362,6 +2362,27 @@ html[data-theme~="og"] .xp-notepad-text { box-shadow: var(--og-sunken); border: 
 .device-select { margin-right: 8px; }
 
 /* Flash firmware page */
-.flash-page .flash-row { display: flex; gap: 12px; align-items: center; margin-bottom: 6px; }
+.flash-page .flash-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+.flash-page .bp5-card { margin-bottom: 12px; }
+.flash-page .bp5-html-select { max-width: 100%; }
+.flash-page code { overflow-wrap: anywhere; }
+.flash-page .flash-scroll, .flash-page details { margin: 8px 0; }
+.flash-page .flash-scroll, .flash-page .flash-layout { max-width: 100%; overflow-x: auto; }
+.flash-page .flash-scroll td { overflow-wrap: anywhere; }
+.flash-page summary { cursor: pointer; padding: 4px 0; }
+.flash-page .flash-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 8px 0; }
+.flash-page .flash-facts dt { font-weight: 600; }
+.flash-page .flash-facts dd { margin: 0; }
+.flash-page .bp5-file-input { margin-bottom: 8px; }
+/* Blueprint hides the real file input, so show its focus on the box drawn for it. */
+.flash-page .bp5-file-input input:focus-visible + .bp5-file-upload-input { outline: 2px solid #4c90f0; outline-offset: 2px; }
 .flash-page .flash-progress { display: grid; gap: 4px; margin-top: 8px; }
-.flash-page .bp5-callout { margin: 8px 0; }
+.flash-page .bp5-callout { margin: 8px 0; overflow-wrap: anywhere; }
+
+@media (max-width: 620px) {
+  .flash-page .flash-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .flash-page .flash-facts dd { margin-bottom: 6px; }
+  .radio-page .bench-controls > label { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .radio-page .radio-row { flex-wrap: wrap; }
+  .radio-page .bench-controls .bp5-switch { margin-bottom: 0; }
+}

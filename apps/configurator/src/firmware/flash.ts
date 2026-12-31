@@ -1,9 +1,10 @@
 /**
  * Choosing and flashing firmware onto ESP32-S3 boards: the Aerial Kit radio
- * (ELRS USB TX Rev A3, as an ExpressLRS transmitter or receiver, or its
- * RF-off diagnostic image).
+ * (ELRS USB TX Rev A3). Its normal image holds both the transmitter and the
+ * receiver (see `dual-role.ts`); the RF-off diagnostic and the single-role
+ * development images are flashed from build outputs, described here.
  *
- * The images are the files the repository's own build writes
+ * Those images are the files the repository's own build writes
  * (`firmware/elrs-usb-tx-rev-a3/scripts/build.sh`, PlatformIO's
  * `.pio/build/<env>/`): bootloader.bin, partitions.bin, boot_app0.bin and
  * firmware.bin. Where they go is read from the partition table that comes
@@ -20,6 +21,9 @@ export const PARTITION_TABLE_OFFSET = 0x8000;
 
 export type FlashTargetId = 'radio-tx' | 'radio-rx' | 'radio-diagnostic';
 
+/** What flashing needs to know about the thing being written. */
+export const DUAL_ROLE_TARGET = { label: 'the TX and RX image', chip: 'ESP32-S3' } as const;
+
 export interface FlashTarget {
   readonly id: FlashTargetId;
   readonly label: string;
@@ -33,16 +37,16 @@ export interface FlashTarget {
 export const FLASH_TARGETS: readonly FlashTarget[] = [
   { id: 'radio-tx', label: 'Radio transmitter (ExpressLRS TX)', board: 'Aerial Kit ELRS USB TX Rev A3', chip: 'ESP32-S3',
     buildEnv: 'AERIALKIT_ELRS_USB_TX_REV_A3_via_UART',
-    note: 'Fit the antenna before the first power-up with this image: a transmitter without a load can damage its amplifier.' },
+    note: 'Fit the antenna before the first power-up with this image: a transmitter without a load can damage its amplifier. Set SW2 to TX.' },
   { id: 'radio-rx', label: 'Radio receiver (ExpressLRS RX)', board: 'Aerial Kit ELRS USB TX Rev A3', chip: 'ESP32-S3',
     buildEnv: 'AERIALKIT_ELRS_USB_TX_REV_A3_RX_via_UART',
-    note: 'Set SW2 to match the image and check it by continuity: the first prototype read the opposite of its label.' },
+    note: 'Set SW2 to RX. Fit the antenna before powering up.' },
   { id: 'radio-diagnostic', label: 'Board diagnostic (RF off)', board: 'Aerial Kit ELRS USB TX Rev A3', chip: 'ESP32-S3',
     buildEnv: 'aerialkit_rev_a3_diagnostic',
     note: 'Flash this first on a new board, antenna disconnected: it checks boot, USB, UART, the radio chip and the power stage with RF off.' },
 ];
 
-export type ImageRole = 'bootloader' | 'partitions' | 'boot_app0' | 'firmware';
+export type ImageRole = 'bootloader' | 'partitions' | 'boot_app0' | 'firmware' | 'factory';
 
 export interface ImageFile {
   readonly name: string;
@@ -68,6 +72,8 @@ export interface FlashPlan {
   readonly segments: readonly FlashSegment[];
   readonly partitions: readonly Partition[];
   readonly problems: readonly string[];
+  /** When set, a board whose flash is smaller (or unreadable) is refused. */
+  readonly requiredFlashBytes?: number;
 }
 
 /** Which image a file is, by the name the build gives it. */
@@ -164,6 +170,10 @@ export interface Loader {
   write(segments: readonly FlashSegment[], progress: (segment: number, written: number, total: number) => void): Promise<void>;
   /** Hard-resets into the new firmware and releases the port. */
   finish(): Promise<void>;
+  /** The flash chip's size in bytes, or undefined if it cannot be read. */
+  flashBytes?(): Promise<number | undefined>;
+  /** Releases the port without resetting the board, after a failure. */
+  abort?(): Promise<void>;
 }
 
 export class FlashRefused extends Error {
@@ -173,25 +183,61 @@ export class FlashRefused extends Error {
   }
 }
 
+/** The write started and did not finish: the flash holds a partial image. */
+export class FlashInterrupted extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'FlashInterrupted';
+  }
+}
+
 export interface FlashProgress {
   readonly segment: number;
   readonly name: string;
   readonly fraction: number;
 }
 
+const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
 /**
  * Flash a plan. Refuses before connecting if the plan has problems, and
- * before writing if the board is not the chip the target expects.
+ * before writing if the board is not the chip the target expects or its flash
+ * is too small. On any failure the port is released so the person can retry.
  */
-export async function flash(target: FlashTarget, plan: FlashPlan, loader: Loader,
+export async function flash(target: Pick<FlashTarget, 'label' | 'chip'>, plan: FlashPlan, loader: Loader,
   onProgress: (p: FlashProgress) => void = () => {}): Promise<void> {
   if (plan.problems.length > 0) throw new FlashRefused(`not flashing: ${plan.problems.join('; ')}`);
-  const chip = await loader.connect();
-  if (!chip.toUpperCase().startsWith(target.chip)) {
-    await loader.finish();
-    throw new FlashRefused(`the board says it is ${chip}; ${target.label} is built for ${target.chip}`);
+  const release = () => loader.abort?.().catch(() => {});
+  try {
+    const chip = await loader.connect();
+    if (!chip.toUpperCase().startsWith(target.chip)) {
+      throw new FlashRefused(`the board says it is ${chip}; ${target.label} is built for ${target.chip}`);
+    }
+    if (plan.requiredFlashBytes !== undefined && loader.flashBytes !== undefined) {
+      const size = await loader.flashBytes();
+      const need = `${plan.requiredFlashBytes / 1048576} MB`;
+      if (size === undefined) throw new FlashRefused(`the board's flash size could not be read; this image needs ${need}`);
+      if (size < plan.requiredFlashBytes) {
+        throw new FlashRefused(`the board has ${size / 1048576} MB of flash; this image needs ${need}`);
+      }
+    }
+  } catch (e) {
+    // A refused board is reset back into the firmware it already has.
+    if (e instanceof FlashRefused) await loader.finish().catch(release);
+    else await release();
+    throw e;
   }
-  await loader.write(plan.segments, (segment, written, total) => onProgress({
-    segment, name: plan.segments[segment]?.name ?? '', fraction: total > 0 ? written / total : 0 }));
-  await loader.finish();
+  try {
+    await loader.write(plan.segments, (segment, written, total) => onProgress({
+      segment, name: plan.segments[segment]?.name ?? '', fraction: total > 0 ? written / total : 0 }));
+  } catch (e) {
+    await release();
+    throw new FlashInterrupted(`the write stopped before it finished: ${reason(e)}`);
+  }
+  try {
+    await loader.finish();
+  } catch (e) {
+    await release();
+    throw new Error(`The image was written and checked, but the board did not reset (${reason(e)}). Unplug it and plug it in again.`);
+  }
 }
