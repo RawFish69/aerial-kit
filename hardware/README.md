@@ -4,10 +4,8 @@ This directory holds editable Aerial Kit hardware sources and their
 supporting documents; `assets/` continues to hold images and simulation
 assets.
 
-Current overlays:
+Current overlay:
 
-- [AK ESC Rev A](overlays/ak-esc/rev-a/) — **proposed design, not built or
-  tested**: single brushless ESC, 3S to 6S, STM32G071. Parts await approval.
 - [ELRS USB TX Rev A3](overlays/elrs-usb-tx/rev-a3/) — ESP32-S3-MINI-1U,
   SX1280 and RFX2401C 2.4 GHz transceiver. The matching diagnostic and
   ExpressLRS builds are under
