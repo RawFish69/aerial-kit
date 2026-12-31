@@ -6,6 +6,7 @@ pyserial only when opened, and creating an object does not open a device.
 
 from __future__ import annotations
 
+import errno
 import select
 import socket
 import threading
@@ -53,6 +54,19 @@ class _SerialPortProtocol(Protocol):
     def write(self, data: bytes) -> int: ...
 
     def close(self) -> None: ...
+
+
+def _set_modem_line(handle: object, name: str, value: bool) -> None:
+    """Set ``dtr`` or ``rts`` on an open port that may not have modem lines.
+
+    Pseudo-terminals and some virtual ports reject the request. pyserial ignores
+    that during ``open()``, so it is ignored here as well.
+    """
+    try:
+        setattr(handle, name, value)
+    except OSError as exc:
+        if exc.errno not in (errno.EINVAL, errno.ENOTTY):
+            raise
 
 
 class Link(ABC):
@@ -255,6 +269,12 @@ class SerialTransport(Link):
     The port is opened explicitly, or by the first read/write when
     ``auto_open=True``. A failed read/write closes the handle and reconnects
     once before surfacing the transport error.
+
+    ``dtr`` and ``rts`` are the line states wanted once the port is open. Every
+    open, including a reconnect, leaves both asserted until the port is open and
+    then applies RTS before DTR. With the default (both released) the port never
+    shows RTS asserted with DTR released, which resets an ESP32-S3 on its native
+    USB Serial/JTAG.
     """
 
     def __init__(
@@ -318,13 +338,19 @@ class SerialTransport(Link):
             handle = serial_for_url(
                 self.port_name, do_not_open=True, **settings
             )
-            handle.dtr = self.dtr
-            handle.rts = self.rts
+            # pyserial applies DTR before RTS inside open(), so releasing them
+            # here would pass through DTR=0/RTS=1. Open with both asserted.
+            handle.dtr = True
+            handle.rts = True
             handle.open()
         else:
             handle = serial.Serial(port=self.port_name, **settings)
-            handle.dtr = self.dtr
-            handle.rts = self.rts
+        try:
+            _set_modem_line(handle, "rts", self.rts)
+            _set_modem_line(handle, "dtr", self.dtr)
+        except OSError:
+            handle.close()
+            raise
         self._port = cast(_SerialPortProtocol, handle)
 
     def _reopen(self) -> None:
