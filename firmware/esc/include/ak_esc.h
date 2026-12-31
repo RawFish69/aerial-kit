@@ -106,6 +106,9 @@ typedef struct {
     uint8_t edt;
     uint32_t reply_count;
     uint32_t bad_frames;
+    uint8_t link_errors; /* rises on rejected frames, falls on good ones */
+    uint8_t link_bad;    /* mostly rejects: throttle is not believed */
+    uint8_t good_frames; /* accepted in a row, needed to raise throttle */
 
     /* measurements */
     uint32_t last_sense_us;

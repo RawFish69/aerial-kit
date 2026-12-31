@@ -22,6 +22,11 @@ static const step_t steps[6] = {
 #define MISS_LIMIT 4u
 #define SETTLE_MS 100u    /* at a duty, before it counts as a running point */
 #define STABLE_MS 1000u   /* running this long forgives earlier restarts */
+/* Each rejected frame scores one and each good one takes two off, so a link
+ * fails when more than two frames in three are rejected. */
+#define LINK_ERROR_LIMIT 32u
+/* Frames that must pass in a row before a higher throttle is believed. */
+#define LINK_TRUST 3u
 
 /* 60 electrical degrees take 10^7 / eRPM microseconds, and vice versa. */
 static uint32_t swap_erpm_period(uint32_t x)
@@ -522,6 +527,32 @@ static void throttle_frame(ak_esc_t *esc, uint16_t throttle)
     }
 }
 
+/*
+ * A four bit checksum passes one random frame in sixteen, so a line carrying
+ * noise would otherwise keep the signal timeout alive and set the throttle.
+ */
+static void score_link(ak_esc_t *esc, int good)
+{
+    if (!good) {
+        esc->good_frames = 0u;
+        if (esc->link_errors < LINK_ERROR_LIMIT) {
+            esc->link_errors++;
+        }
+        if (esc->link_errors >= LINK_ERROR_LIMIT) {
+            esc->link_bad = 1u;
+        }
+        return;
+    }
+    if (esc->good_frames < LINK_TRUST) {
+        esc->good_frames++;
+    }
+    esc->link_errors =
+        esc->link_errors > 2u ? (uint8_t)(esc->link_errors - 2u) : 0u;
+    if (esc->link_errors <= LINK_ERROR_LIMIT / 2u) {
+        esc->link_bad = 0u;
+    }
+}
+
 void ak_esc_on_edges(ak_esc_t *esc, uint32_t now_us, const uint32_t *edges,
                      uint32_t timer_hz)
 {
@@ -533,21 +564,30 @@ void ak_esc_on_edges(ak_esc_t *esc, uint32_t now_us, const uint32_t *edges,
     if (rate == 0u ||
         !ak_esc_dshot_parse(word, esc->cfg.bidirectional, &frame)) {
         esc->bad_frames++;
+        score_link(esc, 0);
         return;
     }
+    score_link(esc, 1);
     /* A gap in the link starts the arming time over. */
     if (now_us - esc->last_frame_us >
         1000u * (uint32_t)esc->cfg.signal_timeout_ms) {
         esc->arming = 0u;
     }
-    esc->last_frame_us = now_us;
+    /* On a bad link the throttle holds, and the signal timeout runs. */
+    if (!esc->link_bad) {
+        esc->last_frame_us = now_us;
+    }
 
-    if (frame.value >= 1u && frame.value < AK_ESC_DSHOT_THROTTLE_MIN) {
+    if (esc->link_bad) {
+        esc->command_count = 0u;
+    } else if (frame.value >= 1u && frame.value < AK_ESC_DSHOT_THROTTLE_MIN) {
         command_frame(esc, &frame);
         throttle_frame(esc, 0u); /* a command also means no throttle */
     } else {
         esc->command_count = 0u;
-        throttle_frame(esc, frame.value);
+        if (frame.value <= esc->throttle || esc->good_frames >= LINK_TRUST) {
+            throttle_frame(esc, frame.value);
+        }
     }
     if (esc->cfg.bidirectional) {
         reply(esc, rate);
