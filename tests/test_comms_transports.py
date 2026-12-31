@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import socket
 import sys
 import threading
@@ -124,74 +125,147 @@ def test_serial_transport_is_lazy_and_reconnects(monkeypatch: pytest.MonkeyPatch
     transport.close()
 
 
-def test_serial_transport_deasserts_modem_lines_before_open(
+class _LinePort:
+    """Fake pyserial port that records every DTR/RTS state the device would see.
+
+    It follows pyserial on POSIX: the kernel asserts both lines when the device
+    is opened, then ``open()`` applies the stored DTR and then the stored RTS.
+    """
+
+    def __init__(self, states: list[tuple[bool, bool]], failures: int = 0) -> None:
+        self.states = states
+        self.failures = failures
+        self.is_open = False
+        self.in_waiting = 0
+        self.timeout = 0.0
+        self._dtr = True
+        self._rts = True
+        self._line = (True, True)
+
+    def _drive(self, dtr: bool, rts: bool) -> None:
+        if (dtr, rts) != self._line:
+            self._line = (dtr, rts)
+            self.states.append(self._line)
+
+    @property
+    def dtr(self) -> bool:
+        return self._dtr
+
+    @dtr.setter
+    def dtr(self, value: bool) -> None:
+        self._dtr = value
+        if self.is_open:
+            self._drive(value, self._line[1])
+
+    @property
+    def rts(self) -> bool:
+        return self._rts
+
+    @rts.setter
+    def rts(self, value: bool) -> None:
+        self._rts = value
+        if self.is_open:
+            self._drive(self._line[0], value)
+
+    def open(self) -> None:
+        self.is_open = True
+        self.states.append(self._line)
+        self._drive(self._dtr, self._line[1])
+        self._drive(self._line[0], self._rts)
+
+    def close(self) -> None:
+        self.is_open = False
+
+    def read(self, size: int) -> bytes:
+        return b""
+
+    def write(self, data: bytes) -> int:
+        if self.failures:
+            raise OSError("unplugged")
+        return len(data)
+
+
+_RESET_STATE = (False, True)  # DTR released, RTS asserted
+
+
+def _install_line_serial(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    events: list[tuple[str, object]] = []
+    *,
+    url_api: bool,
+    first_write_fails: bool = False,
+) -> list[list[tuple[bool, bool]]]:
+    """Install a fake ``serial`` module; return one state log per opened port."""
+    logs: list[list[tuple[bool, bool]]] = []
 
-    class NoTogglePort:
-        def __init__(self) -> None:
-            self.is_open = False
-            self.in_waiting = 0
-            self.timeout = 0.0
-            self._dtr = True
-            self._rts = True
+    def new_port() -> _LinePort:
+        logs.append([])
+        return _LinePort(logs[-1], int(first_write_fails and len(logs) == 1))
 
-        @property
-        def dtr(self) -> bool:
-            return self._dtr
-
-        @dtr.setter
-        def dtr(self, value: bool) -> None:
-            events.append(("dtr", value))
-            self._dtr = value
-
-        @property
-        def rts(self) -> bool:
-            return self._rts
-
-        @rts.setter
-        def rts(self, value: bool) -> None:
-            events.append(("rts", value))
-            self._rts = value
-
-        def open(self) -> None:
-            assert not self.dtr
-            assert not self.rts
-            events.append(("open", True))
-            self.is_open = True
-
-        def close(self) -> None:
-            self.is_open = False
-
-        def read(self, size: int) -> bytes:
-            return b""
-
-        def write(self, data: bytes) -> int:
-            return len(data)
-
-    def serial_for_url(port: str, **kwargs: object) -> NoTogglePort:
+    def serial_for_url(port: str, **kwargs: object) -> _LinePort:
         assert kwargs.pop("do_not_open") is True
-        instance = NoTogglePort()
-        events.append(("port", port))
-        return instance
+        return new_port()
+
+    def serial_class(**kwargs: object) -> _LinePort:
+        port = new_port()
+        port.open()
+        return port
 
     fake = SimpleNamespace(
-        serial_for_url=serial_for_url,
-        EIGHTBITS=8,
-        PARITY_NONE="N",
-        STOPBITS_ONE=1,
+        Serial=serial_class, EIGHTBITS=8, PARITY_NONE="N", STOPBITS_ONE=1
     )
+    if url_api:
+        fake.serial_for_url = serial_for_url
     monkeypatch.setitem(sys.modules, "serial", fake)
-    transport = SerialTransport("/dev/radio", auto_open=False)
-    transport.open()
-    assert events == [
-        ("port", "/dev/radio"),
-        ("dtr", False),
-        ("rts", False),
-        ("open", True),
-    ]
+    return logs
+
+
+@pytest.mark.parametrize("url_api", [True, False])
+def test_default_serial_open_never_presents_reset_state(
+    monkeypatch: pytest.MonkeyPatch, url_api: bool
+) -> None:
+    logs = _install_line_serial(monkeypatch, url_api=url_api)
+    SerialTransport("/dev/radio").close()
+    assert logs == [[(True, True), (True, False), (False, False)]]
+
+
+@pytest.mark.parametrize("url_api", [True, False])
+def test_serial_reconnect_never_presents_reset_state(
+    monkeypatch: pytest.MonkeyPatch, url_api: bool
+) -> None:
+    logs = _install_line_serial(monkeypatch, url_api=url_api, first_write_fails=True)
+    transport = SerialTransport("/dev/radio", reconnect_delay=0)
+    assert transport.write(b"x") == 1
     transport.close()
+    assert len(logs) == 2
+    for states in logs:
+        assert states[-1] == (False, False)
+        assert _RESET_STATE not in states
+
+
+@pytest.mark.parametrize("url_api", [True, False])
+@pytest.mark.parametrize("dtr", [False, True])
+@pytest.mark.parametrize("rts", [False, True])
+def test_serial_open_ends_in_requested_line_states(
+    monkeypatch: pytest.MonkeyPatch, url_api: bool, dtr: bool, rts: bool
+) -> None:
+    logs = _install_line_serial(monkeypatch, url_api=url_api)
+    SerialTransport("/dev/radio", dtr=dtr, rts=rts).close()
+    assert logs[0][-1] == (dtr, rts)
+    # Only a caller who asks for the reset state gets it.
+    assert (_RESET_STATE in logs[0]) == ((dtr, rts) == _RESET_STATE)
+
+
+def test_serial_transport_opens_a_port_without_modem_lines() -> None:
+    pytest.importorskip("serial")
+    pty = pytest.importorskip("pty")
+    primary, secondary = pty.openpty()
+    try:
+        with SerialTransport(os.ttyname(secondary)) as transport:
+            assert transport.write(b"x") == 1
+            assert os.read(primary, 1) == b"x"
+    finally:
+        os.close(primary)
+        os.close(secondary)
 
 
 def test_serial_transport_requires_optional_dependency(
