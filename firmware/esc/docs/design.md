@@ -62,6 +62,13 @@ the fault latches. The count clears after one second of running.
 Duty follows throttle between `min_duty` and `max_duty`, limited in rate each
 way. Above `current_limit_ma` the duty ceiling is cut on every measurement.
 
+**Noise on the signal line.** A four bit checksum passes one random frame in
+sixteen. So after a rejected frame a higher throttle is believed only once
+three frames in a row pass (a lower one is taken at once), and when more than
+about two frames in three are rejected the link counts as bad: the throttle
+holds and the signal timeout runs. A single corrupted frame that passes the
+checksum on a clean link cannot be told from a real one.
+
 **Braking.** While braking current exceeds `brake_limit_ma`, or the supply
 exceeds `overvoltage_mv`, the duty stops falling. It may be given back, but
 only while the motor is still losing speed, and never above the duty it was
@@ -97,7 +104,7 @@ fault.
 
 | Condition | Response |
 | --- | --- |
-| No valid frame for `signal_timeout_ms` | off, DISARMED |
+| No valid frame, or a mostly rejected link, for `signal_timeout_ms` | off, DISARMED |
 | Supply below `undervoltage_mv` for `undervoltage_ms` | off, latched |
 | Current at or above `overcurrent_ma` for two samples | off, latched |
 | Braking current or supply over its limit for `brake_fault_ms` | off, latched |
@@ -111,6 +118,40 @@ A latched fault clears only by re-arming with zero throttle. Direction (DShot
 commands 7, 8, 20, 21) and extended telemetry (13, 14) change only with the
 motor stopped, the telemetry bit set and six identical frames.
 
+## Fault injection
+
+`tests/test_faults.c` applies each fault to the four simulated motors at idle,
+half and full throttle, while running, and (for sensor and comparator faults)
+during a start or a throttle change. Throughout, the duty stays at or below
+what was already applied or asked for, the phase current stays under 1.2 times
+`overcurrent_ma`, and a latched fault stays latched once its cause is removed.
+
+| Fault | Bridge off within | Recorded as |
+| --- | --- | --- |
+| Current at or above the trip level | 5 ms | overcurrent |
+| Current stuck negative | 210 ms | braking |
+| Supply reading zero, or supply collapsed | 60 ms | undervoltage |
+| Supply reading high | 210 ms (in RUN) | overvoltage |
+| Measurements stop | 25 ms | sense lost |
+| Crossings lost, comparator stuck, rotor jammed, many false crossings | 50 ms | desync or overcurrent |
+| Comparator inverted | 400 ms | desync |
+| DShot lost or pure noise | 110 ms | signal lost |
+| DShot frames of random bits | 200 ms | signal lost |
+
+The times are for faults that arrive while running; `current held` or `zero`,
+offsets, noise, gaps, load steps, a short prop strike, supply sag,
+regeneration and a half noisy link may leave the motor running, inside the
+bounds above.
+
+What the suite shows that the software does not cover:
+
+- A current reading stuck at a normal value removes the software current limit.
+- With the rotor lost at full throttle the simulated phase current reaches up
+  to 1.1 times `overcurrent_ma` before the bridge is off. A measurement sees
+  only the driven legs.
+- Overvoltage and braking are acted on in RUN, not during alignment or start.
+- Random frames can set any throttle until the link is declared bad.
+
 ## DShot
 
 Frames arrive as 32 edge timestamps, so signal polarity does not matter.
@@ -122,7 +163,8 @@ telemetry. Above 65 ms per revolution it reads as stopped.
 
 ## Timing budget
 
-Arithmetic from the settings, not measurements on any MCU.
+Arithmetic from the settings, not measurements on any MCU. Instruction counts,
+load estimates and memory are in [budget.md](budget.md).
 
 | Electrical speed | One sector | 30° | Comment |
 | --- | --- | --- | --- |
@@ -139,9 +181,6 @@ Arithmetic from the settings, not measurements on any MCU.
   under 2 µs.
 - DShot600 frame: 27 µs, and the reply starts about 30 µs after it, so decode
   and reply encoding must finish inside that gap.
-- Code size for Cortex-M0+ (`make size`, `-Os`): about 4.1 KB of text, no static
-  data; one `ak_esc_t` is 292 bytes of RAM. Cycle counts are unknown
-  until there is a target.
 
 ## What the MCU and power stage must provide
 

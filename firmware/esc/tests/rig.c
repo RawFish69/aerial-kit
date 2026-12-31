@@ -13,6 +13,7 @@
 
 #define PI 3.14159265358979323846
 #define DT 1e-6
+#define HALF_ROOT3 0.86602540378443864676
 
 static const double phase_offset[3] = {0.0, 2.0 * PI / 3.0, 4.0 * PI / 3.0};
 
@@ -80,6 +81,9 @@ static void hal_set_bridge(void *ctx, const ak_esc_bridge_t *bridge)
         r->bridge_bad++;
     }
     r->bridge = *bridge;
+    if (driven && bridge->duty > r->peak_duty) {
+        r->peak_duty = bridge->duty;
+    }
 }
 
 static void hal_bemf_select(void *ctx, unsigned phase, int rising)
@@ -184,9 +188,14 @@ static double plant_step(rig_t *r)
     const double ke = 60.0 / (2.0 * PI * r->m.kv) / sqrt(3.0);
     double shape[3], e[3], v[3], vn = 0.0, torque = 0.0, sum = 0.0;
     int on[3], driven[3], count = 0;
+    /* The three phases from one sine and cosine: this loop is the slow part. */
+    const double sine = sin(r->theta), cosine = cos(r->theta);
+
+    shape[0] = sine;
+    shape[1] = -0.5 * sine - HALF_ROOT3 * cosine;
+    shape[2] = -0.5 * sine + HALF_ROOT3 * cosine;
 
     for (unsigned k = 0u; k < 3u; k++) {
-        shape[k] = sin(r->theta - phase_offset[k]);
         e[k] = ke * r->w * shape[k];
         driven[k] = r->bridge.leg[k] != AK_ESC_LEG_FLOAT;
         on[k] = driven[k] || r->i[k] != 0.0;
@@ -265,6 +274,9 @@ static void send_frame(rig_t *r)
         word ^= 0x000Fu; /* the inverted checksum */
     }
     rig_frame_edges(word, 600u, r->now * 40u, edges);
+    if (r->frame_hook != NULL && !r->frame_hook(r, edges)) {
+        return;
+    }
     ak_esc_on_edges(&r->esc, r->now, edges, RIG_CAPTURE_HZ);
 }
 
@@ -287,6 +299,9 @@ static void send_sense(rig_t *r)
     s.phase_ma = r->force_ma != RIG_TRUE_MA ? r->force_ma
                                             : (int32_t)(amps * 1000.0);
     s.temp_c = r->temp_c;
+    if (r->sense_hook != NULL && !r->sense_hook(r, &s)) {
+        return;
+    }
     ak_esc_on_sense(&r->esc, r->now, &s);
 }
 
@@ -301,8 +316,14 @@ void rig_run_ms(rig_t *r, unsigned ms)
             ak_esc_on_timer(&r->esc, r->now);
         }
         if (r->now % r->bemf_every == 0u) {
-            ak_esc_on_bemf(&r->esc, r->now,
-                           diff + (r->noise_v > 0.0 ? noise(r) : 0.0) > 0.0);
+            int above = diff + (r->noise_v > 0.0 ? noise(r) : 0.0) > 0.0;
+
+            if (r->bemf_hook != NULL) {
+                above = r->bemf_hook(r, above);
+            }
+            if (above >= 0) {
+                ak_esc_on_bemf(&r->esc, r->now, above);
+            }
         }
         if (r->sense_on && r->now % 50u == 0u) {
             send_sense(r);
