@@ -1,0 +1,158 @@
+# 434 mm single 2205 pusher wing: RawFish69's original 2205 wings with the
+# restyled body (being printed; not flown).
+#
+# What is known and what is not. The outline comes from the CAD. The mass is
+# NOT known: the printed aircraft has not been weighed, so every mass, inertia,
+# aerodynamic and propulsion number below is a placeholder estimate. A flight
+# of this model shows the software flying *a* wing of this shape; it does not
+# predict how the real aircraft will fly.
+#
+# Frame: body FRD (x forward, y right, z down), origin at the reference CG.
+
+schema_version: 1
+name: aerial_kit_single_2205
+
+mass_properties:
+  total_mass_kg: 0.60                         # estimate; real mass unknown
+  inertia_kg_m2: [3.8e-3, 4.3e-3, 7.5e-3]     # estimate
+  cg_m: [0.0, 0.0, 0.0]                       # estimate, about 8 % MAC static margin
+
+aero_reference:
+  wing_area_m2: 0.060                         # from the CAD outline
+  wingspan_m: 0.434                           # CAD, across the winglets
+  mean_chord_m: 0.138                         # area / span
+
+wing:
+  root_chord_m: 0.18
+  tip_chord_m: 0.096
+  le_sweep_deg: 36.0
+  root_le_x_m: 0.06
+  dihedral_deg: 0.0
+  washout_deg: 0.0
+  airfoil:
+    root_thickness: 0.10
+    tip_thickness: 0.08
+    max_camber: 0.015
+    reflex_start: 0.62
+    spanwise_sections: 6
+
+center_body:
+  nose_x_m: 0.18
+  tail_x_m: -0.065
+  max_width_m: 0.04
+  max_height_m: 0.052
+  camera_window_x_m: 0.178
+
+fins:
+  root_chord_m: 0.09
+  tip_chord_m: 0.05
+  height_m: 0.05
+  le_sweep_deg: 40.0
+  thickness: 0.06
+  root_le_offset_x_m: 0.0
+
+elevons:
+  inboard_y_m: 0.071
+  outboard_y_m: 0.205
+  chord_fraction: 0.22
+  hinge_points_m: [[-0.0893, 0.071, 0.004], [-0.1536, 0.205, 0.004]]     # CAD
+  hinge_gap_m: 0.001
+  mass_kg_each: 0.010                         # estimate
+  travel_deg: 20.0
+  mechanical_limit_deg: 24.0
+
+aero_coefficients:                            # all estimates
+  cl0: 0.06
+  cl_alpha_per_rad: 3.6
+  alpha_stall_deg: 14.0                       # stall near 14 m/s at the estimated mass
+  stall_blend_rate: 25.0
+  cd0: 0.045
+  induced_drag_k: 0.11
+  cm0: 0.026                                  # reflex: trims hands-off near 19 m/s
+  cm_alpha: -0.29
+  cm_q: -3.5
+  cm_delta_e: 0.45
+  cl_beta: -0.05
+  cl_p: -0.30
+  cl_delta_a: 0.09
+  cn_beta: 0.05
+  cn_r: -0.05
+  air_density_kg_m3: 1.225
+  gravity_mps2: 9.81
+
+propulsion:
+  max_thrust_n: 7.0                           # estimate, 2205 with a 5 inch prop
+  thrust_tau_s: 0.05
+  motor:
+    position_m: [-0.091, 0.0, -0.0084]        # CAD motor mount
+    thrust_axis: [1.0, 0.0, 0.0]
+    spin: 1
+    reaction_torque_nm_per_n: 0.010
+    rotor_inertia_kg_m2: 6.0e-6
+  propeller:
+    diameter_m: 0.127                         # assumed 5 inch, not confirmed
+    blades: 2
+    inertia_kg_m2: 6.0e-6
+  prop_wash:
+    authority_gain: 0.05
+
+features:
+  motor_reaction_torque: true
+  thrust_lag: true
+  prop_wash: true
+  thrust_offset_moment: true
+
+materials:
+  wing_top: [0.66, 0.69, 0.74, 1.0]
+  wing_bottom: [0.4, 0.43, 0.48, 1.0]
+  body: [0.06, 0.075, 0.11, 1.0]
+  elevon: [0.93, 0.32, 0.08, 1.0]
+  fin: [0.075, 0.085, 0.12, 1.0]
+  prop: [0.08, 0.56, 0.72, 1.0]
+
+collision:
+  center_box_half_m: [0.12, 0.022, 0.022]
+  wing_capsule_radius_m: 0.006
+
+flight_envelope:
+  cruise_airspeed_mps: 19.0
+  min_airspeed_mps: 14.0
+  max_airspeed_mps: 30.0
+  max_climb_rate_mps: 4.0
+  max_bank_deg: 50.0
+
+articulation:
+  elevon_servo:
+    kp_nm_per_rad: 1.2
+    kv_nms_per_rad: 0.016
+    max_rate_rad_s: 9.0
+    force_limit_nm: 0.16
+    joint_damping_nms: 0.002
+    armature_kg_m2: 5.0e-5
+  rotor:
+    mass_kg: 0.012                            # estimate
+    physical_max_speed_rad_s: 2400.0
+    visual_max_speed_rad_s: 150.0
+    bearing_damping_nms: 2.0e-7
+  prop_visual:
+    root_pitch_deg: 32.0
+    tip_pitch_deg: 13.0
+    max_chord_m: 0.016
+    tip_chord_m: 0.008
+    thickness_m: 0.0022
+    hub_radius_m: 0.006
+    spinner_radius_m: 0.008
+    spinner_length_m: 0.014
+  motor_pod:
+    radius_m: 0.012
+    length_m: 0.03
+  visual_materials:
+    hatch: [0.03, 0.03, 0.035, 1.0]
+    camera_window: [0.03, 0.03, 0.04, 1.0]
+    hinge: [0.6, 0.62, 0.64, 1.0]
+    nacelle: [0.06, 0.075, 0.11, 1.0]
+    motor_bell: [0.55, 0.57, 0.6, 1.0]
+    prop_tip: [0.08, 0.56, 0.72, 1.0]
+    spinner: [0.55, 0.57, 0.6, 1.0]
+    nav_left: [0.9, 0.1, 0.1, 1.0]
+    nav_right: [0.1, 0.8, 0.25, 1.0]
