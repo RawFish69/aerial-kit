@@ -16,7 +16,7 @@ CORE := src/ak_esc.c src/ak_esc_dshot.c
 FCSRC := $(addprefix $(FC)/,ak_dshot_gcr.c ak_dshot_edt.c ak_dshot_timing.c \
            ak_dshot_capture.c ak_output.c)
 HEADERS := $(wildcard include/*.h tests/*.h)
-TESTS := test_dshot test_safety test_motor
+TESTS := test_dshot test_safety test_braking test_motor
 
 .PHONY: all test test-sanitize size clean
 all: test

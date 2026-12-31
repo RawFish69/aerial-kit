@@ -61,8 +61,34 @@ the fault latches. The count clears after one second of running.
 
 Duty follows throttle between `min_duty` and `max_duty`, limited in rate each
 way. Above `current_limit_ma` the duty ceiling is cut on every measurement.
-Braking current above `brake_limit_ma` raises the duty again, so a fast throttle
-cut cannot push unbounded current back into the supply.
+
+**Braking.** While braking current exceeds `brake_limit_ma`, or the supply
+exceeds `overvoltage_mv`, the duty stops falling. It may be given back, but
+only while the motor is still losing speed, and never above the duty it was
+last settled at, scaled down by the speed lost since. A commanded increase is
+still followed. If the condition lasts `brake_fault_ms` without a break, the
+bridge turns off and the fault latches: by then the reading is wrong, or
+something outside is turning the motor. Turning off means no more braking, but
+also no drive, including when a windmilling propeller is the cause.
+
+This limits braking; it does not absorb energy. A supply that cannot take
+current back can still rise, so the power stage needs its own margin.
+
+## A stuck measurement
+
+No single stuck reading can raise the duty above what the throttle asks for, or
+above what the motor was already running at.
+
+| Stuck reading | Effect |
+| --- | --- |
+| Current at zero, or any value inside both limits | **The software current limit and overcurrent trip are lost.** Only the hardware trip covers this. |
+| Current high | Duty is cut, or the fault trips |
+| Current negative beyond `brake_limit_ma` | Duty held within the bound above, then fault |
+| Supply high | The same, then overvoltage fault; no arming |
+| Supply low | Undervoltage fault; no arming |
+| Supply at a normal value | Undervoltage and overvoltage protection are lost |
+| Temperature high | Overtemperature fault |
+| Temperature normal | Overtemperature protection is lost |
 
 ## Safety behaviour
 
@@ -74,6 +100,7 @@ fault.
 | No valid frame for `signal_timeout_ms` | off, DISARMED |
 | Supply below `undervoltage_mv` for `undervoltage_ms` | off, latched |
 | Current at or above `overcurrent_ma` for two samples | off, latched |
+| Braking current or supply over its limit for `brake_fault_ms` | off, latched |
 | Temperature at or above `overtemp_c` | off, latched until below `overtemp_clear_c` |
 | No measurements for `sense_timeout_ms` | off, latched |
 | Port's hardware trip | off, latched |
@@ -112,8 +139,8 @@ Arithmetic from the settings, not measurements on any MCU.
   under 2 µs.
 - DShot600 frame: 27 µs, and the reply starts about 30 µs after it, so decode
   and reply encoding must finish inside that gap.
-- Code size for Cortex-M0+ (`make size`, `-Os`): under 4 KiB of text, no static
-  data; one `ak_esc_t` is 268 bytes of RAM. Cycle counts are unknown
+- Code size for Cortex-M0+ (`make size`, `-Os`): about 4.1 KB of text, no static
+  data; one `ak_esc_t` is 292 bytes of RAM. Cycle counts are unknown
   until there is a target.
 
 ## What the MCU and power stage must provide
@@ -130,7 +157,7 @@ Arithmetic from the settings, not measurements on any MCU.
   timed output for replies.
 - Signed current sense (both directions), supply voltage and temperature.
 - A hardware overcurrent trip. The software limits are too slow for a shorted
-  winding.
+  winding, and they do nothing if the current reading sticks.
 
 ## Known gaps
 
@@ -138,6 +165,10 @@ Arithmetic from the settings, not measurements on any MCU.
   brakes it. There is no catch-spinning.
 - No demagnetisation-time adaptation, variable PWM frequency, braking mode or
   stored configuration.
+- A duty falling much faster than the default can lose the rotor in the
+  simulation; the retry logic then restarts it.
+- The default `overvoltage_mv` (29 V) suits packs up to 6S. A lower voltage
+  design needs its own value.
 - The simulation has no switching effects, so blanking and filtering figures
   must be revisited on hardware.
 

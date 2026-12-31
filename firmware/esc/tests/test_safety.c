@@ -173,7 +173,7 @@ static void protections(void)
     CHECK(r.esc.state == AK_ESC_RUN, "tripped on one sample");
     ak_esc_on_sense(&r.esc, r.now, &spike);
     expect_fault(&r, AK_ESC_FAULT_OVERCURRENT);
-    r.force_ma = -1;
+    r.force_ma = RIG_TRUE_MA;
     expect_rearm(&r);
 
     /* Between the limit and the trip the duty is pulled back. */

@@ -54,7 +54,8 @@ typedef struct {
     int telemetry_bit;
     int sense_on;
     int16_t temp_c;
-    int32_t force_ma;    /* if >= 0, reported instead of the true current */
+    int32_t force_ma;    /* reported instead of the true current, */
+    uint32_t force_mv;   /* and of the supply voltage, unless not forced */
     unsigned bemf_every; /* comparator sample period, us */
 
     /* what came back over DShot, decoded by the flight controller's code */
@@ -71,6 +72,8 @@ typedef struct {
     unsigned angle_count;
     int last_state;
 } rig_t;
+
+#define RIG_TRUE_MA INT32_MIN /* force_ma: report the real current */
 
 void rig_init(rig_t *r, const motor_t *m, const ak_esc_config_t *cfg);
 void rig_run_ms(rig_t *r, unsigned ms);
