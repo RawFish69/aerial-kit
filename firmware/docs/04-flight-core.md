@@ -436,6 +436,13 @@ disarmed, which is how somebody who has not touched the switch finds out.
   state estimator with the wind in it - see [14-navigation.md](
   14-navigation.md) for the nudge a quadrotor uses to earn one, and
   [ak_estimator.h](../src/core/flight/ak_estimator.h) for the interface.
+- **Armed, the accelerometer only nudges the attitude.** Lift and thrust
+  dominate it for seconds at a time, so in flight it corrects with a 10 s time
+  constant and learns the gyro bias, through gates on specific force, rotation
+  and turn rate (a wing has its turns subtracted, and waits 15 s after its
+  motors come up). A biased gyro stays bounded instead of integrating without
+  limit, but the bound is degrees, not tenths, and yaw bias is not observable.
+  Numbers: [evidence/estimator-gyro-drift.md](evidence/estimator-gyro-drift.md).
 - **The gains are not tuned**, and no sign in a mixer table has been checked
   against a real airframe. Every one of them is provisional until a bench test.
 - **Failsafe is a stop unless a navigator is flying.** Motors to zero, servos to

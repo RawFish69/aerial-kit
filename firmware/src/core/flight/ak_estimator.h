@@ -23,6 +23,11 @@
  * rigour and tests like arithmetic.
  */
 
+/* How long a wing goes on gaining speed after its motor comes up. The flight
+ * core holds the in-flight correction off for this long: thrust along the body
+ * reads as nose-up, and there is no measurement here to take it out with. */
+#define AK_ESTIMATOR_LAUNCH_HOLD_S 15.0f
+
 typedef struct {
     /*
      * The attitude, carried as a quaternion (w, x, y, z), because body rates
@@ -43,14 +48,29 @@ typedef struct {
     float yaw;       /* rad, derived from q's yaw plus however many turns it has made */
     float tau;       /* filter time constant, s */
     /*
-     * Whether this sample's accelerometer direction is allowed to correct
-     * attitude. The flight core leaves it on for pre-arm convergence and turns
-     * it off in powered flight, where lift and thrust dominate the measured
-     * specific force. This includes gentle multirotor translation below seven
-     * degrees: thrust there still reads as a false gravity direction and biases
-     * the attitude loop toward flying more tilt than commanded.
+     * 0 on the ground (disarmed): the accelerometer levels the estimate with
+     * `tau`. 1 in powered flight: lift and thrust dominate the measured
+     * specific force over seconds, so it is only allowed to correct slowly,
+     * through the gates and limits in ak_estimator.c. Over minutes the mean
+     * acceleration of an aircraft at bounded speed is zero, which is what
+     * makes a slow correction right where a fast one is wrong.
      */
-    int   accel_enabled;
+    int   in_flight;
+    /* Set by the flight core for an aircraft that flies along its body x
+     * axis: the centripetal acceleration of a turn is then subtracted, using
+     * the air speed from ak_estimator_aid_heading(), or a nominal one. */
+    int   fixed_wing;
+    float speed_m_s;
+    float speed_age_s;
+    /* Seconds of in-flight correction still to be skipped. */
+    float hold_s;
+    /* Learned gyro bias, body axes, rad/s, subtracted before integrating.
+     * Roll and pitch are observable; yaw is not while level. */
+    float bias[3];
+    /* Low-passed specific force and rate, for the in-flight gates. */
+    float accel_lp[3];
+    float rate_lp[3];
+    int   lp_primed;
     int   converged; /* set once the accelerometer has been used enough times */
     int   accel_used;
     /* How long the ground track has been agreeing with the yaw estimate, and
@@ -67,6 +87,11 @@ typedef struct {
 } ak_estimator_t;
 
 void ak_estimator_init(ak_estimator_t *est, float tau);
+
+/* Forget the learned bias. For a caller that has just changed the correction
+ * applied to the gyro upstream (a calibration), which would otherwise be
+ * counted twice. */
+void ak_estimator_reset_bias(ak_estimator_t *est);
 
 /* dt in seconds. An accelerometer vector far from 1 g is ignored, so a
  * manoeuvring airframe does not drag the attitude estimate with it. */

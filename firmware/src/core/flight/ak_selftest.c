@@ -361,8 +361,8 @@ int ak_flight_selftest(ak_printf_fn out)
     synthetic_imu(&imu, t_ms * 1000u, 0.0f, 0.0f);
     rc_frame(&rc, t_ms, 0.0f, 0.0f, 1);
     ak_flight_step(&flight, &imu, &rc, t_ms * 1000u, t_ms);
-    check(&ctx, "an armed quadrotor is gyro-carried even at small tilt",
-          flight.est.accel_enabled == 0, "");
+    check(&ctx, "an armed quadrotor does not level quickly on thrust",
+          flight.est.in_flight == 1, "");
     flight.est.roll = 0.0f;
     flight.est.pitch = 0.0f;
     for (int i = 0; i < 20; i++) {
@@ -447,8 +447,8 @@ int ak_flight_selftest(ak_printf_fn out)
         ak_flight_step(&wing, &imu, &rc, t_ms * 1000u, t_ms);
     }
     check(&ctx, "a wing arms the same way", wing.state == AK_FLIGHT_ARMED, "");
-    check(&ctx, "an armed wing uses gyro-carried attitude",
-          wing.est.accel_enabled == 0, "");
+    check(&ctx, "an armed wing levels only through the flight gates",
+          wing.est.in_flight == 1, "");
 
     for (int i = 0; i < 300; i++) { /* the receiver goes quiet */
         t_ms += 1;

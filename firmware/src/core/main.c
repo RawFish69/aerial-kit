@@ -5492,6 +5492,20 @@ static void task_fast(void *ctx)
          * above, which is why they are adjacent. */
         wire_cal_tick(&imu_sample, now);
         ak_gyro_cal_apply(&gyro_cal, &imu_sample);
+        /* The estimator learns what the calibration leaves behind. When the
+         * calibration itself changes, what it had learned is out of date. */
+        {
+            static float applied[3];
+
+            if (applied[0] != gyro_cal.bias[0] ||
+                applied[1] != gyro_cal.bias[1] ||
+                applied[2] != gyro_cal.bias[2]) {
+                applied[0] = gyro_cal.bias[0];
+                applied[1] = gyro_cal.bias[1];
+                applied[2] = gyro_cal.bias[2];
+                ak_estimator_reset_bias(&flight.est);
+            }
+        }
         ak_accel_cal_apply(&accel_cal, &imu_sample);
     } else {
         imu_sample.valid = 0;
