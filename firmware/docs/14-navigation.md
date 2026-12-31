@@ -791,5 +791,13 @@ The quadrotor vertical loop also carries a fixed 0.20 throttle integral band
 when the requested climb is zero. Without it, `cruise + proportional(error)`
 could not learn the difference between the configured cruise value and the
 aircraft's actual hover throttle, so battery sag or a stale `rth_cruise`
-became a standing climb or sink. A 0.05 m/s deadband keeps barometer
-quantisation out of the integrator.
+became a standing climb or sink.
+
+The integrator takes the whole climb-rate error. It used to ignore errors under
+0.05 m/s to keep barometer quantisation out, and the aircraft then sank just
+inside that band for as long as it was airborne: 6.7 m in 150 s of velocity
+hold in the simulator, as the pack sagged. The band is not needed, because the
+integral of a windowed climb rate is a change of height, so noise and
+quantisation move it by a bounded amount. What it does follow is a barometer
+that drifts: velocity hold now tracks a slow pressure change as height.
+`make check-nav` holds this.
