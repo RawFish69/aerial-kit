@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from typing import Sequence
 
 import numpy as np
@@ -16,9 +17,15 @@ def add_line_collection3d(ax, collection, segments: Sequence[np.ndarray]):
     Python 3.11, so on Python 3.10 every renderer here that mixes a 2-point
     arm with a 13-point rotor ring would raise. Stacking the points instead
     gives the same limits on every version.
+
+    Older releases (3.6 among them) have no ``autolim`` argument and never
+    autoscale the collection themselves, so it is only passed where it exists.
     """
     had_data = ax.has_data()
-    ax.add_collection3d(collection, autolim=False)
+    if "autolim" in inspect.signature(ax.add_collection3d).parameters:
+        ax.add_collection3d(collection, autolim=False)
+    else:
+        ax.add_collection3d(collection)
     points = [np.asarray(s, dtype=float).reshape(-1, 3) for s in segments]
     if points:
         xyz = np.vstack(points)
