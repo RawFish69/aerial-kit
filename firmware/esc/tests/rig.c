@@ -162,7 +162,7 @@ void rig_init(rig_t *r, const motor_t *m, const ak_esc_config_t *cfg)
     r->theta = 1.0;
     r->rng = 0x2545F491u;
     r->temp_c = 25;
-    r->force_ma = -1;
+    r->force_ma = RIG_TRUE_MA;
     r->sense_on = 1;
     r->bemf_every = 2u;
     r->now = 0xFFF00000u; /* so the 32-bit clock wraps during the run */
@@ -282,8 +282,10 @@ static void send_sense(rig_t *r)
             amps = a;
         }
     }
-    s.bus_mv = (uint32_t)(r->supply_v * 1000.0);
-    s.phase_ma = r->force_ma >= 0 ? r->force_ma : (int32_t)(amps * 1000.0);
+    s.bus_mv = r->force_mv != 0u ? r->force_mv
+                                 : (uint32_t)(r->supply_v * 1000.0);
+    s.phase_ma = r->force_ma != RIG_TRUE_MA ? r->force_ma
+                                            : (int32_t)(amps * 1000.0);
     s.temp_c = r->temp_c;
     ak_esc_on_sense(&r->esc, r->now, &s);
 }

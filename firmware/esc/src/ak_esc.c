@@ -20,6 +20,7 @@ static const step_t steps[6] = {
 #define EDGE_LIMIT 6u     /* more comparator changes than this is noise */
 #define TROUBLE_LIMIT 10u
 #define MISS_LIMIT 4u
+#define SETTLE_MS 100u    /* at a duty, before it counts as a running point */
 #define STABLE_MS 1000u   /* running this long forgives earlier restarts */
 
 /* 60 electrical degrees take 10^7 / eRPM microseconds, and vice versa. */
@@ -240,6 +241,11 @@ static void crossing_in_start(ak_esc_t *esc)
     esc->wait_crossing = 0u;
 
     if (esc->good_crossings >= esc->cfg.handover_crossings) {
+        esc->brake_duty = driven_duty(esc);
+        esc->brake_period_us = esc->period_us;
+        esc->slowest_us = esc->period_us;
+        esc->settled_ms = 0u;
+        esc->brake_ms = 0u;
         esc->state = AK_ESC_RUN;
         esc->state_ms = 0u;
         esc->trouble = 0u;
@@ -475,6 +481,7 @@ static void command_frame(ak_esc_t *esc, const ak_esc_frame_t *frame)
 static int conditions_allow_arming(const ak_esc_t *esc)
 {
     return esc->have_sense && esc->sense.bus_mv >= esc->cfg.undervoltage_mv &&
+           esc->sense.bus_mv <= esc->cfg.overvoltage_mv &&
            esc->sense.temp_c < esc->cfg.overtemp_clear_c &&
            magnitude(esc->sense.phase_ma) < esc->cfg.current_limit_ma;
 }
@@ -625,11 +632,18 @@ static void protections(ak_esc_t *esc)
     }
 }
 
+/* The supply is taking back more than it should. */
+static int braking_too_hard(const ak_esc_t *esc)
+{
+    return esc->sense.phase_ma < -esc->cfg.brake_limit_ma ||
+           esc->sense.bus_mv > esc->cfg.overvoltage_mv;
+}
+
 /* Lets the ceiling recover once the current is back inside its limit. */
 static void recover_ceiling(ak_esc_t *esc)
 {
     if (esc->sense.phase_ma <= esc->cfg.current_limit_ma &&
-        esc->duty_ceiling < esc->cfg.max_duty) {
+        !braking_too_hard(esc) && esc->duty_ceiling < esc->cfg.max_duty) {
         const uint32_t up = (uint32_t)esc->duty_ceiling + esc->cfg.duty_up_per_ms;
 
         esc->duty_ceiling =
@@ -637,22 +651,83 @@ static void recover_ceiling(ak_esc_t *esc)
     }
 }
 
+static void mark_running_point(ak_esc_t *esc)
+{
+    esc->brake_duty = driven_duty(esc);
+    esc->brake_period_us = esc->period_us;
+    esc->slowest_us = esc->period_us;
+}
+
+/*
+ * The most duty that braking relief may ask for: what the motor was running at
+ * before it began to slow, scaled down with the speed it has lost since.
+ */
+static uint16_t relief_limit(const ak_esc_t *esc)
+{
+    if (esc->period_us <= esc->brake_period_us) {
+        return esc->brake_duty;
+    }
+    return (uint16_t)((uint32_t)esc->brake_duty * esc->brake_period_us /
+                      esc->period_us);
+}
+
 static void slew_duty(ak_esc_t *esc)
 {
     const uint16_t target = throttle_duty(esc);
     const uint32_t up = (uint32_t)esc->duty + esc->cfg.duty_up_per_ms;
+    const int braking = braking_too_hard(esc);
+    const int slowing = esc->period_us >= esc->slowest_us;
 
-    if (esc->sense.phase_ma < -esc->cfg.brake_limit_ma) {
-        /* Slowing this fast pushes current back into the supply: give the
-         * motor some duty back until it has lost speed. */
-        esc->duty = up < esc->cfg.max_duty ? (uint16_t)up : esc->cfg.max_duty;
-    } else if (esc->duty < target) {
+    if (slowing) {
+        esc->slowest_us = esc->period_us;
+    }
+
+    if (esc->duty < target) {
         esc->duty = up < target ? (uint16_t)up : target;
+    } else if (braking) {
+        /* Stop lowering the duty. Give some back only while the motor is
+         * still losing speed, so that relief can never speed it up, and never
+         * past the limit, whatever the sensors claim. */
+        const uint16_t limit = relief_limit(esc);
+        const uint32_t more = (uint32_t)esc->duty + esc->cfg.duty_down_per_ms;
+
+        if (slowing && esc->duty < limit) {
+            esc->duty = more < limit ? (uint16_t)more : limit;
+        }
     } else if (esc->duty > target) {
         esc->duty = esc->duty - target > esc->cfg.duty_down_per_ms
                         ? (uint16_t)(esc->duty - esc->cfg.duty_down_per_ms)
                         : target;
     }
+
+    /* A new running point: while speeding up, or once the motor has had time
+     * to come down to a lower duty without braking. */
+    if (braking || esc->duty > target) {
+        esc->settled_ms = 0u;
+    } else if (esc->duty < target) {
+        mark_running_point(esc);
+    } else if (esc->settled_ms < SETTLE_MS) {
+        esc->settled_ms++;
+    } else {
+        mark_running_point(esc);
+    }
+}
+
+/* Braking that outlasts the relief means the relief is not what is needed:
+ * a failed sensor, or something turning the motor. Returns 1 if it tripped. */
+static int brake_watch(ak_esc_t *esc)
+{
+    if (!braking_too_hard(esc)) {
+        esc->brake_ms = 0u;
+        return 0;
+    }
+    if (++esc->brake_ms < esc->cfg.brake_fault_ms) {
+        return 0;
+    }
+    trip(esc, esc->sense.bus_mv > esc->cfg.overvoltage_mv
+                  ? AK_ESC_FAULT_OVERVOLTAGE
+                  : AK_ESC_FAULT_BRAKING);
+    return 1;
 }
 
 void ak_esc_tick(ak_esc_t *esc, uint32_t now_us)
@@ -690,6 +765,9 @@ void ak_esc_tick(ak_esc_t *esc, uint32_t now_us)
         drive_sector(esc);
         break;
     case AK_ESC_RUN:
+        if (brake_watch(esc)) {
+            return;
+        }
         recover_ceiling(esc);
         slew_duty(esc);
         if (esc->state_ms >= STABLE_MS) {
@@ -743,6 +821,8 @@ void ak_esc_default_config(ak_esc_config_t *cfg)
         .undervoltage_ms = 50,
         .current_limit_ma = 40000,
         .brake_limit_ma = 15000,
+        .overvoltage_mv = 29000,
+        .brake_fault_ms = 200,
         .overcurrent_ma = 70000,
         .overtemp_c = 110,
         .overtemp_clear_c = 90,
@@ -763,6 +843,7 @@ static int config_ok(const ak_esc_config_t *c)
            c->min_duty <= c->max_duty && c->max_duty <= AK_ESC_DUTY_ONE &&
            c->duty_up_per_ms > 0u && c->duty_down_per_ms > 0u &&
            c->current_limit_ma > 0 && c->brake_limit_ma > 0 &&
+           c->overvoltage_mv > c->undervoltage_mv && c->brake_fault_ms > 0u &&
            c->overcurrent_ma > c->current_limit_ma &&
            c->overcurrent_ma > c->brake_limit_ma &&
            c->overtemp_clear_c < c->overtemp_c && c->sense_timeout_ms > 0u;

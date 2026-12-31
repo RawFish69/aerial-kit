@@ -37,7 +37,9 @@ typedef enum {
     AK_ESC_FAULT_START,      /* never found the rotor, retries spent */
     AK_ESC_FAULT_SENSE_LOST, /* measurements stopped arriving */
     AK_ESC_FAULT_HARDWARE,   /* the port's own trip */
-    AK_ESC_FAULT_CONFIG      /* rejected configuration; permanent */
+    AK_ESC_FAULT_CONFIG,     /* rejected configuration; permanent */
+    AK_ESC_FAULT_BRAKING,    /* braking current that would not stop */
+    AK_ESC_FAULT_OVERVOLTAGE
 } ak_esc_fault_t;
 
 typedef struct {
@@ -73,6 +75,8 @@ typedef struct {
     uint16_t undervoltage_ms;
     int32_t current_limit_ma;   /* duty is pulled back above this */
     int32_t brake_limit_ma;     /* and held up beyond this much braking */
+    uint32_t overvoltage_mv;    /* or above this supply voltage */
+    uint16_t brake_fault_ms;    /* either one lasting this long is a fault */
     int32_t overcurrent_ma;     /* the bridge is cut beyond this, either way */
     int16_t overtemp_c;
     int16_t overtemp_clear_c;
@@ -136,6 +140,11 @@ typedef struct {
 
     uint16_t duty;         /* slewed demand */
     uint16_t duty_ceiling; /* current limiting */
+    uint16_t brake_duty;   /* what the motor was last running at, */
+    uint32_t brake_period_us; /* and how fast that was */
+    uint32_t slowest_us;   /* longest sector since then */
+    uint16_t settled_ms;   /* time at the demanded duty without braking */
+    uint16_t brake_ms;     /* how long braking has been too hard */
     uint8_t restarts;
 
     uint32_t desync_events;
