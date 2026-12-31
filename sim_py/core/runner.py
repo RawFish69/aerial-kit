@@ -356,6 +356,18 @@ def run_simulation(cfg_norm: NormalizedSimConfig) -> SimulationResult:
 
     state0 = backend.state()
     traj_positions = [state0.position.copy()]
+    # Battery and motor history, when the backend runs a powertrain model.
+    pt_log: dict[str, list] = {}
+
+    def record_powertrain() -> None:
+        if getattr(backend, "powertrain", None) is None:
+            return
+        rotor = backend.rotor_state()
+        pt_log.setdefault("time_s", []).append(backend.state().t)
+        for key in ("battery_v", "battery_a", "battery_soc", "motor_rpm", "motor_current_a"):
+            pt_log.setdefault(key, []).append(np.copy(rotor[key]))
+
+    record_powertrain()
     est_positions: list[np.ndarray] = []
     if estimator is not None:
         est_positions.append(estimator.reset(state0).position.copy())
@@ -521,6 +533,7 @@ def run_simulation(cfg_norm: NormalizedSimConfig) -> SimulationResult:
         new_state = backend.state()
         t = float(new_state.t)
         traj_positions.append(new_state.position.copy())
+        record_powertrain()
         if estimator is not None:
             # The estimate at the same instant as the true sample beside it;
             # the controller sees this one at the top of the next step.
@@ -571,4 +584,5 @@ def run_simulation(cfg_norm: NormalizedSimConfig) -> SimulationResult:
         attitude_quats=attitude_quats,
         backend_name=backend_name,
         estimated_trajectory=np.vstack(est_positions) if estimator is not None else None,
+        powertrain={k: np.array(v) for k, v in pt_log.items()} or None,
     )

@@ -69,3 +69,7 @@ Edit `config.yaml` to customize the run. Useful parameters are:
 
 The script prints the final position, goal error, and collision count and opens
 the 3D trajectory viewer unless `--no-show` is supplied.
+
+`powertrain_fc_sil.py` flies the AK firmware through the MuJoCo multirotor's
+opt-in battery and ESC model (needs `.[sim,mujoco]` and a C compiler); see
+[`docs/MULTIROTOR_MUJOCO.md`](../../docs/MULTIROTOR_MUJOCO.md).
