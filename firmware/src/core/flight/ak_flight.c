@@ -616,6 +616,9 @@ static void go_safe(ak_flight_t *flight, ak_flight_state_t state)
     flight->managed = 0;
 }
 
+/* Motor command above which a wing is under power. */
+#define AK_WING_POWER_ON 0.1f
+
 /* ---------------------------------------------------------------------------
  * The arming hold may not start until the estimate is *right*, and the
  * estimator's own error is what says so. `converged` counts accelerometer
@@ -1472,27 +1475,25 @@ void ak_flight_step(ak_flight_t *flight, const ak_imu_sample_t *imu,
 
         /*
          * A multirotor in the air is supported by thrust, so its accelerometer
-         * measures specific force along the body axis rather than gravity.
-         * Feeding that vector to the attitude filter treats "up" as "wherever
-         * the rotors point": a sustained bank is then pulled back toward level
-         * and angle mode keeps increasing the bank it is told it has not made.
-         * Keep accelerometer levelling while disarmed, where the aircraft
-         * really is resting in gravity and the pre-arm estimate needs it.
-         * Once flying, lift and thrust dominate the accelerometer: a wing at
-         * launch reads thrust along the body and treats a nose-down aircraft
-         * as level. The portable core has no airspeed/GPS acceleration input
-         * to subtract those terms, so flight attitude is gyro-carried.
+         * measures specific force along the body axis rather than gravity, and
+         * a wing at launch reads thrust and treats a nose-down aircraft as
+         * level. Levelling on it quickly is therefore only right while
+         * disarmed, where the aircraft rests in gravity.
          *
-         * This applies at every tilt, including the small angles used for
-         * gentle translation. Measured in the firmware swarm, the old seven
-         * degree multirotor exception read rotor thrust as gravity while
-         * accelerating, so a 4 degree request flew at about 7 degrees and the
-         * velocity loop overshot.
+         * Armed, the estimator corrects slowly and through gates instead (see
+         * ak_estimator.c): carried by the gyro alone, a fraction of a degree a
+         * second of bias flies the aircraft into the ground within minutes.
          */
-        const int fixed_wing = flight->mixer != 0 && flight->mixer->fixed_wing;
-        flight->est.tau =
-            (fixed_wing || flight->state == AK_FLIGHT_DISARMED) ? 0.5f : 0.2f;
-        flight->est.accel_enabled = flight->state == AK_FLIGHT_DISARMED;
+        flight->est.in_flight = flight->state != AK_FLIGHT_DISARMED;
+        flight->est.fixed_wing =
+            flight->mixer != 0 && flight->mixer->fixed_wing;
+        /* A wing with its motors stopped has a launch, or a climb away, to
+         * come. The outputs are the last pass's, which is soon enough. */
+        if (flight->est.fixed_wing &&
+            flight->out.motor[0] < AK_WING_POWER_ON &&
+            flight->out.motor[1] < AK_WING_POWER_ON) {
+            flight->est.hold_s = AK_ESTIMATOR_LAUNCH_HOLD_S;
+        }
 
         /*
          * The pieces are the estimator's, and only the estimator's: each is at
