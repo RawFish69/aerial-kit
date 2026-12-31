@@ -35,7 +35,11 @@ function paramsFor(snapshot: RadioSnapshot | null): Parameter[] {
  * is its own device on its own port, so it has its own connection and page,
  * separate from the flight controller's.
  */
-export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
+export function RadioApp({ serialAvailable, onConnectedChange }: {
+  serialAvailable: boolean;
+  /** Told while a module is connected, so the page is not navigated away by accident. */
+  onConnectedChange?: (connected: boolean) => void;
+}) {
   const [kind, setKind] = useState<RadioKind>(serialAvailable ? 'serial-tx' : 'demo');
   const [session, setSession] = useState<RadioSession | null>(null);
   const [snapshot, setSnapshot] = useState<RadioSnapshot | null>(null);
@@ -55,6 +59,11 @@ export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
   const [benchInject, setBenchInject] = useState(true);
   const transport = useRef<Transport | null>(null);
   const [, tick] = useState(0);
+
+  useEffect(() => {
+    onConnectedChange?.(session !== null);
+    return () => onConnectedChange?.(false);
+  }, [session, onConnectedChange]);
 
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 500);   // link age ticks over while idle

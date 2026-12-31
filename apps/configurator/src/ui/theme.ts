@@ -1,5 +1,5 @@
 /**
- * The three looks: Modern (Blueprint's dark theme), Classic (Windows XP style)
+ * The three looks: Modern (light or dark, following the system), Classic (Windows XP style)
  * and OG (Windows 95/98 style). OG is drawn as Classic's window with its own
  * surfaces, so the page carries both names: `data-theme="classic og"`. The choice is a per-browser convenience, so it lives in
  * localStorage and the page works the same when storage is unavailable.
@@ -24,14 +24,22 @@ export function loadTheme(): Theme {
   }
 }
 
-export function applyTheme(theme: Theme): void {
+const darkQuery = (): MediaQueryList | null =>
+  typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-color-scheme: dark)') : null;
+
+export function applyTheme(theme: Theme): () => void {
   document.documentElement.dataset.theme = theme === 'og' ? 'classic og' : theme;
-  document.documentElement.style.colorScheme = theme === 'modern' ? 'dark' : 'light';
+  document.documentElement.style.colorScheme = theme === 'modern' ? 'light dark' : 'light';
   // Blueprint's dark class on body, so portals (popovers, toasts) follow it.
-  document.body.classList.toggle('bp5-dark', theme === 'modern');
+  // Modern follows the system's scheme; Classic and OG are always light.
+  const query = darkQuery();
+  const paint = () => document.body.classList.toggle('bp5-dark', theme === 'modern' && query?.matches === true);
+  paint();
+  query?.addEventListener('change', paint);
   try {
     localStorage.setItem(KEY, theme);
   } catch {
     // Private windows and blocked storage: the theme still applies for this visit.
   }
+  return () => query?.removeEventListener('change', paint);
 }

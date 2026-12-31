@@ -1,3 +1,4 @@
+import { Notice } from '../panels';
 import { useEffect } from 'react';
 import { RcFlag, flagSet } from '../../protocol/constants';
 import type { LiveView, RcView } from '../../session/types';
@@ -128,7 +129,7 @@ export function OutputsView({
             <strong>{airframe === null ? 'Airframe not read yet' : AIRFRAME_NAMES[airframe] ?? `Airframe ${airframe}`}</strong>
             <span className="muted"> · motor outputs</span>
           </p>
-          <p className="muted small">Motor test is not in the configurator yet. Use the board's console, props off.</p>
+          <Notice intent="warning">Motor test is not in the configurator yet. Use the board's console, <strong>props off</strong>.</Notice>
         </div>
       </section>
     </div>

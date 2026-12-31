@@ -1,6 +1,7 @@
-import { Button, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, Navbar, Tag, type Intent } from '@blueprintjs/core';
+import { Button, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, Navbar, ProgressBar, Tag, type Intent } from '@blueprintjs/core';
 import { Notice } from './panels';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { Loader } from '../firmware/flash';
 import { detectFirmware, type Detection } from '../protocol/detect';
 import { AerialKitSession } from '../session/aerialkit';
 import { MspBoard } from '../session/foreign';
@@ -48,9 +49,25 @@ const KINDS: ReadonlyArray<{ kind: TransportKind; label: string }> = [
   { kind: 'bridge', label: 'Local bridge' },
 ];
 
-export function App() {
+/** Stand-ins for hardware, passed only by the dev-only page in `dev/sim.tsx`. */
+export interface Simulation {
+  readonly flashLoader?: () => Promise<Loader>;
+  readonly demo?: () => Transport;
+  readonly bridge?: () => Transport;
+}
+
+type Device = 'fc' | 'radio' | 'flash';
+
+const DEVICES: ReadonlyArray<{ id: Device; label: string }> = [
+  { id: 'fc', label: 'Flight controller' },
+  { id: 'radio', label: 'Radio module' },
+  { id: 'flash', label: 'Flash firmware' },
+];
+
+export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
   /** Which device this page is for: the flight controller, or a radio module (its own page and port). */
-  const [device, setDevice] = useState<'fc' | 'radio' | 'flash'>('fc');
+  const [device, setDevice] = useState<Device>('fc');
+  const [radioConnected, setRadioConnected] = useState(false);
   const [kind, setKind] = useState<TransportKind>(() => WebSerialTransport.supported() ? 'serial' : 'demo');
   const [reviewEdits, setReviewEdits] = useState(0);
   const [flashing, setFlashing] = useState(false);
@@ -115,8 +132,8 @@ export function App() {
         via === 'serial'
           ? new WebSerialTransport(choosePort)
           : via === 'bridge'
-            ? new BridgeTransport({ url: bridgeUrl })
-            : new DemoTransport();
+            ? simulation?.bridge?.() ?? new BridgeTransport({ url: bridgeUrl })
+            : simulation?.demo?.() ?? new DemoTransport();
     } catch (problem) {
       setError(describe(problem));
       return;
@@ -192,7 +209,7 @@ export function App() {
     } finally {
       setBusy(false);
     }
-  }, [bridgeUrl, disconnect, foreign, kind, mav, session]);
+  }, [bridgeUrl, disconnect, foreign, kind, mav, session, simulation]);
 
   const actions: ParameterActions = useMemo(
     () => ({
@@ -288,17 +305,23 @@ export function App() {
         </Navbar.Group>
 
         {!open && (
-          <HTMLSelect
-            aria-label="Device"
-            className="device-select"
-            value={device}
-            onChange={(event) => setDevice(event.currentTarget.value as 'fc' | 'radio' | 'flash')}
-            disabled={busy || flashing}
-          >
-            <option value="fc">Flight controller</option>
-            <option value="radio">Radio module</option>
-            <option value="flash">Flash firmware</option>
-          </HTMLSelect>
+          <div className="device-nav" role="group" aria-label="Device">
+            {DEVICES.map((entry) => (
+              <Button
+                key={entry.id}
+                minimal
+                active={device === entry.id}
+                aria-current={device === entry.id ? 'page' : undefined}
+                // A write in progress stays on screen, and a connected radio is
+                // left by its own Disconnect rather than by a stray tap here.
+                disabled={(busy || flashing || radioConnected) && device !== entry.id}
+                title={radioConnected && device !== entry.id ? 'Disconnect the radio first' : undefined}
+                onClick={() => setDevice(entry.id)}
+              >
+                {entry.label}
+              </Button>
+            ))}
+          </div>
         )}
         {!open && device === 'fc' && (
           <ConnectBar
@@ -385,6 +408,13 @@ export function App() {
         </nav>}
       </Navbar>
 
+      {phase === 'reading' && snapshot !== null && snapshot.readProgress !== null && snapshot.readProgress.total > 0 && (
+        <div className="reading-progress" role="progressbar" aria-label="Reading the board" aria-valuemin={0}
+          aria-valuemax={snapshot.readProgress.total} aria-valuenow={snapshot.readProgress.done}>
+          <ProgressBar stripes={false} value={snapshot.readProgress.done / snapshot.readProgress.total} />
+        </div>
+      )}
+
       {error !== null && connected && <Notice intent="danger" className="page-notice">{error}</Notice>}
 
       {mav !== null ? (
@@ -396,9 +426,9 @@ export function App() {
           <ForeignWorkspace board={foreign} />
         </main>
       ) : device === 'radio' && !open ? (
-        <RadioApp serialAvailable={serialAvailable} />
+        <RadioApp serialAvailable={serialAvailable} onConnectedChange={setRadioConnected} />
       ) : device === 'flash' && !open ? (
-        <FlashApp serialAvailable={serialAvailable} onBusyChange={setFlashing} />
+        <FlashApp serialAvailable={serialAvailable} onBusyChange={setFlashing} makeLoader={simulation?.flashLoader} />
       ) : session === null || snapshot === null ? (
         <StartPage
           serialAvailable={serialAvailable}
@@ -564,6 +594,7 @@ function StartPage({
     <main className="start">
       <div className="start-body">
         <div className="window-caption" aria-hidden="true">Getting started</div>
+        <header className="section-heading"><h1>Get started</h1></header>
         {error !== null && <Notice intent="danger">{error}</Notice>}
         {!serialAvailable && (
           <Notice intent="warning">
@@ -576,7 +607,7 @@ function StartPage({
           <h2>Connect a flight controller</h2>
           <ol className="start-steps">
             <li>Flash the Aerial Kit firmware to your board. STM32 and ESP32 boards are supported, with more coming soon.</li>
-            <li>Plug the board in over USB. Props off.</li>
+            <li>Plug the board in over USB. <strong className="caution-text">Props off.</strong></li>
             <li>Pick <strong>USB serial</strong> above and press <strong>Connect</strong>, then choose the board's port.</li>
           </ol>
           <p className="muted">
