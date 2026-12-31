@@ -787,6 +787,44 @@ void ak_board_output_set_rate(uint32_t khz)
     ak_output_set_rate(khz);
 }
 
+int ak_board_output_set_bidirectional(int on)
+{
+    ak_output_set_bidirectional(on);
+    return 1;
+}
+
+/* One line a motor pad, from what the replies have said. */
+static void report_replies(ak_printf_fn out)
+{
+    unsigned motors = 0u;
+    unsigned servos = 0u;
+    const uint32_t now = ak_time_ms();
+
+    if (!ak_output_bidirectional()) {
+        out("bidir:     off\n");
+        return;
+    }
+    out("bidir:     on, inverted frames, replies captured on TIM3; "
+        "reporting only\n");
+    out("           reply windows cut short by the next frame: %u\n",
+        ak_output_replies_cut());
+
+    ak_board_output_shape(&motors, &servos);
+    for (unsigned m = 0u; m < motors; m++) {
+        const ak_dshot_telem_t *t = ak_output_telemetry(m);
+        const char *state =
+            ak_dshot_telem_state_name(ak_dshot_telem_state(t, now));
+
+        if (t->have_erpm) {
+            out("motor %u:   %s, last %u eRPM\n", m + 1u, state, t->erpm);
+        } else {
+            out("motor %u:   %s\n", m + 1u, state);
+        }
+        out("           replies good %u, missing %u, bad checksum %u, bad "
+            "frame %u\n", t->good, t->missing, t->bad_checksum, t->bad_frame);
+    }
+}
+
 void ak_board_output_report(ak_printf_fn out)
 {
     out("dshot:     %u kHz, one timer period per bit\n",
@@ -803,6 +841,7 @@ void ak_board_output_report(ak_printf_fn out)
      * bug both ports have already paid for (traps 203). */
     out("servos:    50 Hz, 1000-2000 us, 1 us resolution on %s\n",
         ak_output_servo_timer_name());
+    report_replies(out);
 }
 
 void ak_board_rc_init(void)

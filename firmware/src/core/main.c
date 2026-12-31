@@ -26,6 +26,7 @@
 #include "ak_rc_receiver.h"
 #include "ak_crsf_telemetry.h"
 #include "ak_crsf_tunnel.h"
+#include "ak_dshot_bidir.h"
 #include "ak_imu.h"
 #include "ak_imu_bno055.h"
 #include "ak_baro.h"
@@ -99,6 +100,7 @@ static ak_cli_t    cli;
 static void parameters_changed(void);
 
 static uint32_t    dshot_khz = 300u;
+static uint32_t    dshot_bidir; /* off unless asked for */
 
 /*
  * Phase 1.4's rates: how fast the gyro samples, and how many of its samples one
@@ -3192,6 +3194,28 @@ static void apply_dshot_rate(void)
     }
 }
 
+/* Bidirectional DShot is the board's to do, and the parameter says whether it
+ * is doing it: back to 0 if the board cannot, or if the loop is shorter than a
+ * reply, because the next frame would drive the line while the ESC still has
+ * it. */
+static void apply_dshot_bidir(void)
+{
+    const uint32_t needs_us = ak_dshot_bidir_window_us(dshot_khz);
+
+    if (dshot_bidir != 0u && control_period_us < needs_us) {
+        ak_console_printf("outputs:   bidirectional DShot%u needs a loop of %u "
+                          "us or more and this one is %u us; dshot_bidir is "
+                          "now 0\n", dshot_khz, needs_us, control_period_us);
+        dshot_bidir = 0u;
+    }
+    if (!ak_board_output_set_bidirectional((int)dshot_bidir) &&
+        dshot_bidir != 0u) {
+        ak_console_printf("outputs:   this board cannot do bidirectional "
+                          "DShot; dshot_bidir is now 0\n");
+        dshot_bidir = 0u;
+    }
+}
+
 static void apply_parameters(void)
 {
     ak_align_set(&align, align_roll_deg, align_pitch_deg, align_yaw_deg);
@@ -5082,6 +5106,7 @@ static void parameters_changed(void)
     ak_flight_apply_config(&flight);
     apply_parameters();
     apply_dshot_rate();
+    apply_dshot_bidir();
     /* Both halves of the receiver: the parser, and the board's line settings.
      * They are one setting from the pilot's side and two from the port's. */
     ak_rc_receiver_set_protocol(&receiver, rc_protocol);
@@ -5901,6 +5926,11 @@ int ak_firmware_main(void)
     count = ak_params_add_u32(param_items, count, "dshot_khz",
                               "150, 300 or 600 (applies immediately)",
                               &dshot_khz, 150u, 600u, AK_PARAM_GROUP_OUTPUTS);
+    dshot_bidir = 0u;
+    count = ak_params_add_u32(param_items, count, "dshot_bidir",
+                              "1 = bidirectional DShot: the ESC must match; "
+                              "its speed is reported, not used",
+                              &dshot_bidir, 0u, 1u, AK_PARAM_GROUP_OUTPUTS);
     /* The two rates phase 1.4 is about. Registered here rather than by the
      * flight core because neither is the core's: the gyro's output data rate is
      * the part's, and which pass of the loop it is divided by is the port's.
