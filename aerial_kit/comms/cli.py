@@ -11,6 +11,7 @@ import argparse
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 import json
+import math
 import re
 import sys
 import time
@@ -1406,6 +1407,11 @@ def _mavlink(args: argparse.Namespace) -> None:
         vehicle.close()
 
 
+_BAUD_HELP = "serial baud rate (default depends on the command)"
+_TIMEOUT_HELP = "seconds to wait for a reply (default: 2)"
+_JSON_HELP = "write JSON to this file, or - for stdout"
+
+
 def build_parser(prog: str = "aerial-kit-link") -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog=prog)
     transport = parser.add_mutually_exclusive_group()
@@ -1416,14 +1422,15 @@ def build_parser(prog: str = "aerial-kit-link") -> argparse.ArgumentParser:
         metavar="PORT",
         help="serial port connected to an ELRS transmitter module",
     )
-    parser.add_argument("--baud", type=int, default=None)
-    parser.add_argument("--timeout", type=float, default=2.0)
+    parser.add_argument("--baud", type=int, default=None, help=_BAUD_HELP)
+    parser.add_argument("--timeout", type=float, default=2.0, help=_TIMEOUT_HELP)
     parser.add_argument("--write", action="store_true", help="allow a device mutation")
 
     commands = parser.add_subparsers(dest="command", required=True)
     radio = commands.add_parser("radio", help="query an ELRS/CRSF radio")
     radio.add_argument(
         "radio_action",
+        help="what to do with the radio",
         choices=(
             "status",
             "uid",
@@ -1444,8 +1451,12 @@ def build_parser(prog: str = "aerial-kit-link") -> argparse.ArgumentParser:
             "pair",
         ),
     )
-    radio.add_argument("field", nargs="?")
-    radio.add_argument("value", nargs="?")
+    radio.add_argument(
+        "field",
+        nargs="?",
+        help="parameter number for get/set; UID for set-uid; phrase for bind-phrase",
+    )
+    radio.add_argument("value", nargs="?", help="new parameter value for set")
     radio.add_argument(
         "--write", action="store_true", default=argparse.SUPPRESS,
         help="allow a device mutation",
@@ -1454,16 +1465,27 @@ def build_parser(prog: str = "aerial-kit-link") -> argparse.ArgumentParser:
     radio.add_argument(
         "--host", default=argparse.SUPPRESS, help="tcp://host:port or udp://host:port"
     )
-    radio.add_argument("--timeout", type=float, default=argparse.SUPPRESS)
-    radio.add_argument("--baud", type=int, default=argparse.SUPPRESS)
-    radio.add_argument("--duration", type=float, default=10.0)
-    radio.add_argument("--hz", type=float, default=150.0)
+    radio.add_argument("--timeout", type=float, default=argparse.SUPPRESS, help=_TIMEOUT_HELP)
+    radio.add_argument("--baud", type=int, default=argparse.SUPPRESS, help=_BAUD_HELP)
+    radio.add_argument(
+        "--duration",
+        type=float,
+        default=10.0,
+        help="seconds for diag, monitor, drive, teleop, capture, bench and pair (default: 10)",
+    )
+    radio.add_argument("--hz", type=float, default=150.0, help="frame rate to send (default: 150)")
     radio.add_argument(
         "--pattern",
         choices=("disarmed", "arm-test", "channel-test"),
         default="disarmed",
+        help="what radio drive sends (default: disarmed)",
     )
-    radio.add_argument("--arm-hold", type=float, default=0.75)
+    radio.add_argument(
+        "--arm-hold",
+        type=float,
+        default=0.75,
+        help="seconds of disarmed low throttle before arming (default: 0.75)",
+    )
     radio.add_argument(
         "--stick-step",
         type=float,
@@ -1487,27 +1509,32 @@ def build_parser(prog: str = "aerial-kit-link") -> argparse.ArgumentParser:
         default="aerial-kit",
         help="switch defaults: Aerial Kit arm CH6/mode CH5; Betaflight arm CH5/mode CH7",
     )
-    radio.add_argument("--arm-channel", type=int)
-    radio.add_argument("--mode-channel", type=int)
+    radio.add_argument("--arm-channel", type=int, help="override the profile's arm channel")
+    radio.add_argument("--mode-channel", type=int, help="override the profile's mode channel")
     radio.add_argument(
         "--velocity-channel",
         type=int,
         default=0,
         help="Aerial Kit velocity-hold AUX channel; 0 disables it",
     )
-    radio.add_argument("--role", choices=("auto", "tx", "rx"), default="auto")
-    radio.add_argument("--file")
-    radio.add_argument("--uid")
-    radio.add_argument("--phrase")
+    radio.add_argument(
+        "--role",
+        choices=("auto", "tx", "rx"),
+        default="auto",
+        help="which end of the link is connected (default: auto)",
+    )
+    radio.add_argument("--file", help="CRSF frames to send with radio inject")
+    radio.add_argument("--uid", help="UID for set-uid, instead of the positional value")
+    radio.add_argument("--phrase", help="binding phrase for bind-phrase and pair")
     radio.add_argument(
         "--reboot-wait",
         type=float,
         default=1.0,
         help="seconds to wait before reconnecting after an identity write",
     )
-    radio.add_argument("--tx", metavar="PORT")
-    radio.add_argument("--rx", metavar="PORT")
-    radio.add_argument("--json")
+    radio.add_argument("--tx", metavar="PORT", help="transmitter port for bench and pair")
+    radio.add_argument("--rx", metavar="PORT", help="receiver port for bench and pair")
+    radio.add_argument("--json", help=_JSON_HELP)
     radio.add_argument(
         "--watch-rf",
         action="store_true",
@@ -1528,10 +1555,11 @@ def build_parser(prog: str = "aerial-kit-link") -> argparse.ArgumentParser:
         default=argparse.SUPPRESS,
         help="carry Aerial Kit AKP over an ELRS transmitter module",
     )
-    fc.add_argument("--baud", type=int, default=argparse.SUPPRESS)
-    fc.add_argument("--timeout", type=float, default=argparse.SUPPRESS)
+    fc.add_argument("--baud", type=int, default=argparse.SUPPRESS, help=_BAUD_HELP)
+    fc.add_argument("--timeout", type=float, default=argparse.SUPPRESS, help=_TIMEOUT_HELP)
     fc.add_argument(
         "fc_action",
+        help="what to do with the flight controller",
         choices=(
             "hello",
             "info",
@@ -1552,22 +1580,25 @@ def build_parser(prog: str = "aerial-kit-link") -> argparse.ArgumentParser:
         nargs="?",
         help="parameter index or Betaflight setting name",
     )
-    fc.add_argument("fc_value", nargs="?")
+    fc.add_argument("fc_value", nargs="?", help="new value for set")
     fc.add_argument(
         "--protocol",
         choices=("auto", "akp", "betaflight"),
         default="auto",
+        help="flight-controller protocol (default: auto-detect)",
     )
-    fc.add_argument("--index", type=int)
+    fc.add_argument("--index", type=int, help="AKP parameter index, or log record for logs")
     fc.add_argument(
         "--name",
         action="append",
         help="Betaflight setting name; repeatable for `fc params`",
     )
-    fc.add_argument("--value", type=float)
-    fc.add_argument("--hz", type=float, default=5.0)
-    fc.add_argument("--duration", type=float, default=1.0)
-    fc.add_argument("--json")
+    fc.add_argument("--value", type=float, help="numeric value for set")
+    fc.add_argument("--hz", type=float, default=5.0, help="monitor sample rate (default: 5)")
+    fc.add_argument(
+        "--duration", type=float, default=1.0, help="monitor length in seconds (default: 1)"
+    )
+    fc.add_argument("--json", help=_JSON_HELP)
     fc.add_argument(
         "--write", action="store_true", default=argparse.SUPPRESS,
         help="allow a device mutation",
@@ -1575,17 +1606,34 @@ def build_parser(prog: str = "aerial-kit-link") -> argparse.ArgumentParser:
     fc.set_defaults(handler=_fc_command)
 
     mav = commands.add_parser("mavlink", help="query a PX4 or ArduPilot vehicle")
-    mav.add_argument("mav_action", choices=("status", "params", "mission"))
+    mav.add_argument(
+        "mav_action",
+        choices=("status", "params", "mission"),
+        help="read the vehicle's identity, parameters or mission",
+    )
     mav_transport = mav.add_mutually_exclusive_group()
     mav_transport.add_argument("--port", default=argparse.SUPPRESS, help="serial port")
     mav_transport.add_argument(
         "--host", default=argparse.SUPPRESS, help="tcp://host:port or udp://host:port"
     )
-    mav.add_argument("--baud", type=int, default=argparse.SUPPRESS)
-    mav.add_argument("--timeout", type=float, default=argparse.SUPPRESS)
-    mav.add_argument("--json", help="write JSON to this file, or - for stdout")
+    mav.add_argument("--baud", type=int, default=argparse.SUPPRESS, help=_BAUD_HELP)
+    mav.add_argument("--timeout", type=float, default=argparse.SUPPRESS, help=_TIMEOUT_HELP)
+    mav.add_argument("--json", help=_JSON_HELP)
     mav.set_defaults(handler=_mavlink)
     return parser
+
+
+def _check_numbers(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    """Reject numbers that would hang, overflow or reach a device as nonsense."""
+    if not (math.isfinite(args.timeout) and args.timeout > 0):
+        parser.error("--timeout must be a positive number of seconds")
+    if args.baud is not None and args.baud <= 0:
+        parser.error("--baud must be a positive integer")
+    for name in ("duration", "hz", "arm_hold", "stick_step", "reboot_wait", "value"):
+        number = getattr(args, name, None)
+        # radio keeps a second positional in `value`, which is still text here.
+        if isinstance(number, float) and not math.isfinite(number):
+            parser.error(f"--{name.replace('_', '-')} must be a finite number")
 
 
 def main(argv: list[str] | None = None, *, prog: str = "aerial-kit-link") -> int:
@@ -1598,6 +1646,7 @@ def main(argv: list[str] | None = None, *, prog: str = "aerial-kit-link") -> int
         parser.error(f"choose only one of {', '.join('--' + name for name in given)}")
     if args.command != "fc" and args.radio:
         parser.error("--radio is for the fc command; use --port or --host")
+    _check_numbers(parser, args)
     try:
         result = args.handler(args)
     except KeyboardInterrupt:
