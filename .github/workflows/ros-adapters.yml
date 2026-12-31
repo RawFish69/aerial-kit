@@ -1,0 +1,82 @@
+name: ROS 2 plant adapters
+
+# sim_bridge's nodes fly the MuJoCo plants in sim_py, including the firmware in
+# the loop build of firmware/src/core. apt has no MuJoCo and the tests take about
+# two minutes, so they run apart from python-tests.yml and only when something
+# they read changes.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "ros2_ws/src/sim_bridge/**"
+      - "ros2_ws/src/sim_gazebo/**"
+      - "ros2_ws/src/uav_msgs/**"
+      - "aerial_kit/**"
+      - "sim_py/**"
+      - "firmware/src/core/**"
+      - "pyproject.toml"
+      - ".github/workflows/ros-adapters.yml"
+  pull_request:
+    paths:
+      - "ros2_ws/src/sim_bridge/**"
+      - "ros2_ws/src/sim_gazebo/**"
+      - "ros2_ws/src/uav_msgs/**"
+      - "aerial_kit/**"
+      - "sim_py/**"
+      - "firmware/src/core/**"
+      - "pyproject.toml"
+      - ".github/workflows/ros-adapters.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ros-adapters-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sim-bridge:
+    name: sim_bridge on ROS 2 Jazzy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    container: ros:jazzy
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sed -i 's|http://archive.ubuntu.com/ubuntu|http://azure.archive.ubuntu.com/ubuntu|g' \
+            /etc/apt/sources.list.d/ubuntu.sources
+          timeout 300s apt-get \
+            -o Acquire::Retries=3 \
+            -o Acquire::ForceIPv4=true \
+            -o Acquire::http::Timeout=30 \
+            -o Acquire::https::Timeout=30 \
+            update
+          timeout 300s apt-get install -y --no-install-recommends \
+            python3-numpy python3-scipy python3-yaml python3-pytest python3-venv \
+            ros-jazzy-nav-msgs ros-jazzy-geometry-msgs ros-jazzy-sensor-msgs
+      # The venv keeps the apt numpy that the ROS messages were built against.
+      - name: Install MuJoCo
+        run: |
+          python3 -m venv --system-site-packages /tmp/sim-bridge
+          /tmp/sim-bridge/bin/python -m pip install mujoco
+      - name: Build uav_msgs
+        working-directory: ros2_ws
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          colcon build --packages-select uav_msgs
+      # Without MuJoCo, one module-level skip stops the whole directory from
+      # being collected, so the import is checked first.
+      - name: sim_bridge
+        working-directory: ros2_ws/src/sim_bridge
+        run: |
+          /tmp/sim-bridge/bin/python -c "import mujoco"
+          source /opt/ros/jazzy/setup.bash
+          source ../../install/setup.bash
+          export PYTHONPATH="$GITHUB_WORKSPACE:$PYTHONPATH"
+          /tmp/sim-bridge/bin/python -m pytest test -q -rs

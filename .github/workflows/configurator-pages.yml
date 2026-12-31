@@ -34,6 +34,13 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: python3 tools/check-citations.py && python3 tools/check-table-drift.py
+      - name: Documented tab list matches the app
+        run: python3 tools/check-tabs.py
+      - name: MAVLink definitions match the published dialect
+        run: |
+          python3 -m venv /tmp/pmv
+          /tmp/pmv/bin/python -m pip install pymavlink==2.4.49
+          /tmp/pmv/bin/python tools/check-dialect.py --check
       - run: npm run build
         env:
           AK_BASE: /${{ github.event.repository.name }}/
