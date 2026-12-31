@@ -34,11 +34,13 @@ def teleop_config(airframe: str = "quad") -> SimulationConfig:
     return replace(config, sim_time=0.0)
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> None:
     """Launch a bundled scenario in the interactive viewer."""
     import argparse
 
-    parser = argparse.ArgumentParser(description="Interactive aerial-kit teleoperation.")
+    parser = argparse.ArgumentParser(
+        prog=prog, description="Interactive aerial-kit teleoperation."
+    )
     parser.add_argument(
         "--airframe",
         choices=sorted(TELEOP_SCENARIOS),
@@ -49,9 +51,15 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     logging.basicConfig(level=logging.INFO, format="%(message)s")
 
-    from sim_py.teleop.session import run_teleop_cli
+    try:
+        from sim_py.teleop.session import run_teleop_cli
 
-    run_teleop_cli(teleop_config(args.airframe))
+        config = teleop_config(args.airframe)
+    except (ImportError, RuntimeError) as exc:
+        raise SystemExit(
+            f'{parser.prog}: teleop needs the sim extra, "aerial-kit[sim]": {exc}'
+        ) from None
+    run_teleop_cli(config)
 
 
 if __name__ == "__main__":

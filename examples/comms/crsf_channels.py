@@ -43,10 +43,15 @@ def main() -> int:
     parser.add_argument("--port")
     parser.add_argument("--demo", action="store_true")
     args = parser.parse_args()
+    if not args.demo and not args.port:
+        parser.error("--port is required without --demo")
     channels = demo() if args.demo else live(args.port)
     print(" ".join(map(str, channels)))
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except (ImportError, OSError) as exc:
+        raise SystemExit(f"crsf_channels.py: {exc}") from None

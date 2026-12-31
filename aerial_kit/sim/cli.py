@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+import math
 from dataclasses import replace
 from importlib.resources import as_file, files
 from pathlib import Path
@@ -13,8 +14,8 @@ from aerial_kit.visualization import plot_simulation
 from .api import load_config, run_simulation
 
 
-def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Run an aerial-kit simulation.")
+def _parser(prog: str | None = None) -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog=prog, description="Run an aerial-kit simulation.")
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--config", type=Path, help="Simulation YAML file.")
     source.add_argument(
@@ -40,8 +41,34 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> None:
-    args = _parser().parse_args(argv)
+def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> None:
+    parser = _parser(prog)
+    args = parser.parse_args(argv)
+    if args.dt is not None and not (math.isfinite(args.dt) and args.dt > 0):
+        parser.error("--dt must be a positive number of seconds")
+    if args.sim_time is not None and not (
+        math.isfinite(args.sim_time)
+        # Teleop reads 0 as "until the pilot exits".
+        and (args.sim_time > 0 or (args.teleop and args.sim_time == 0))
+    ):
+        parser.error("--sim-time must be a positive number of seconds")
+    try:
+        _run(args)
+    except _user_errors() as exc:
+        raise SystemExit(f"{parser.prog}: {exc}") from None
+
+
+def _user_errors() -> tuple[type[Exception], ...]:
+    """Failures caused by the arguments, config file or missing extras."""
+    errors: tuple[type[Exception], ...] = (ImportError, OSError, RuntimeError, ValueError)
+    try:
+        import yaml
+    except ImportError:
+        return errors
+    return (*errors, yaml.YAMLError)
+
+
+def _run(args: argparse.Namespace) -> None:
     example_file = "fixed_wing.yaml" if args.example == "fixed-wing" else "quadrotor.yaml"
     default_resource = files("aerial_kit.sim.defaults").joinpath(example_file)
     with as_file(default_resource) as default_path:
