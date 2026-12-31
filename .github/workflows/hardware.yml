@@ -1,0 +1,35 @@
+name: Hardware overlays
+
+# Checksums, pin maps and EAGLE netlist exports under hardware/overlays, and the
+# checker's own tests. Standard library only.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "hardware/**"
+      - ".github/workflows/hardware.yml"
+  pull_request:
+    paths:
+      - "hardware/**"
+      - ".github/workflows/hardware.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hardware-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  overlays:
+    name: Overlay check and its tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check every overlay
+        run: python3 hardware/tools/check_overlays.py
+      - name: Test the checker
+        run: python3 -m unittest discover -s hardware/tools
