@@ -69,5 +69,13 @@ check-estimator:
 	@mkdir -p build/host
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Isrc/core -Isrc/core/flight -Isrc/core/filter -Isrc/core/sensors tools/host/test_estimator_drift.c $(HOST_SRCS) -lm -o build/host/test_estimator_drift
 	build/host/test_estimator_drift
+# Host compiler: bidirectional DShot, this firmware's side against the ESC core
+# in esc/.
+DSHOT_BIDIR_SRCS := $(addprefix src/core/flight/,ak_dshot_bidir.c ak_dshot_capture.c ak_dshot_gcr.c ak_dshot_timing.c ak_output.c ak_math.c) esc/src/ak_esc.c esc/src/ak_esc_dshot.c
+.PHONY: check-dshot-bidir
+check-dshot-bidir:
+	@mkdir -p build/host
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/core -Isrc/core/flight -Iesc/include -Iesc/tests tools/host/test_dshot_bidir.c $(DSHOT_BIDIR_SRCS) -lm -o build/host/test_dshot_bidir
+	build/host/test_dshot_bidir
 clean:
 	@python3 -c 'from pathlib import Path; import shutil; p=Path("$(OUT)").resolve(); root=Path.cwd().resolve(); assert p != root and root in p.parents, "OUT must be a child of firmware/"; shutil.rmtree(p, ignore_errors=True)'
