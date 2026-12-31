@@ -25,14 +25,25 @@ $(BUILD)/%: tests/%.c tests/rig.c $(CORE) $(FCSRC) $(HEADERS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(HOSTFLAGS) $< tests/rig.c $(CORE) $(FCSRC) -lm -o $@
 
-# The fault matrix is the slow one, so it runs as two halves side by side.
+# Each test is its own job, and the fault matrix, the slowest, is two, so that
+# `test` keeps two cores busy without being asked to.
+# Longest first, so that two jobs finish close together.
+RUNS := run-motor run-faults-0 run-faults-1 run-braking run-safety run-dshot
+.PHONY: run $(RUNS)
+
 test: $(addprefix $(BUILD)/,$(TESTS))
-	@for t in $(filter-out %/test_faults,$^); do ./$$t || exit 1; done
-	@./$(BUILD)/test_faults 0/2 & half=$$!; ./$(BUILD)/test_faults 1/2; \
-	    other=$$?; wait $$half && exit $$other
+	@$(MAKE) --no-print-directory -j2 -Otarget run BUILD=$(BUILD)
+
+run: $(RUNS)
+
+run-faults-0 run-faults-1: run-faults-%: $(BUILD)/test_faults
+	@./$< $*/2
+
+run-motor run-braking run-safety run-dshot: run-%: $(BUILD)/test_%
+	@./$<
 
 test-sanitize:
-	$(MAKE) test BUILD=build/sanitize CFLAGS='-O1 -g' \
+	$(MAKE) test BUILD=build/sanitize CFLAGS='-O2 -g' \
 	    SAN='-fsanitize=address,undefined -fno-sanitize-recover=all'
 
 # The core alone, as objects: proof it builds freestanding and a size figure.

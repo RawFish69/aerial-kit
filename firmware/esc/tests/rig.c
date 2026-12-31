@@ -181,9 +181,22 @@ static double noise(rig_t *r)
     return r->noise_v * ((double)r->rng / 2147483648.0 - 1.0);
 }
 
+/*
+ * The motor model is where a sanitizer run spends its time: fixed-size floating
+ * point arithmetic, a million times a simulated second, none of it code that
+ * ships. It alone is left uninstrumented; the core and the rest of the tests
+ * are not.
+ */
+#if defined(__GNUC__)
+#define PLANT_UNCHECKED \
+    __attribute__((no_sanitize_address, no_sanitize("undefined"), noinline))
+#else
+#define PLANT_UNCHECKED
+#endif
+
 /* One microsecond of motor and inverter. Returns the floating-phase voltage
  * relative to the virtual neutral for the sensed phase. */
-static double plant_step(rig_t *r)
+PLANT_UNCHECKED static double plant_step(rig_t *r)
 {
     const double ke = 60.0 / (2.0 * PI * r->m.kv) / sqrt(3.0);
     double shape[3], e[3], v[3], vn = 0.0, torque = 0.0, sum = 0.0;

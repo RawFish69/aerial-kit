@@ -62,9 +62,14 @@ the fault latches. The count clears after one second of running.
 Duty follows throttle between `min_duty` and `max_duty`, limited in rate each
 way. Above `current_limit_ma` the duty ceiling is cut on every measurement.
 
+**Raising the throttle.** After power-up, and after any rejected frame, a
+higher throttle is taken only once three frames in a row have passed; the first
+two are ignored for throttle. A lower throttle, or zero, is taken at once. A
+test or a port that sends a single frame and expects the new throttle will not
+get it.
+
 **Noise on the signal line.** A four bit checksum passes one random frame in
-sixteen. So after a rejected frame a higher throttle is believed only once
-three frames in a row pass (a lower one is taken at once), and when more than
+sixteen, hence the rule above. In addition, when more than
 about two frames in three are rejected the link counts as bad: the throttle
 holds and the signal timeout runs. A single corrupted frame that passes the
 checksum on a clean link cannot be told from a real one.
@@ -124,7 +129,9 @@ motor stopped, the telemetry bit set and six identical frames.
 half and full throttle, while running, and (for sensor and comparator faults)
 during a start or a throttle change. Throughout, the duty stays at or below
 what was already applied or asked for, the phase current stays under 1.2 times
-`overcurrent_ma`, and a latched fault stays latched once its cause is removed.
+`overcurrent_ma` (1.3 for comparator faults), and a latched fault stays latched once its cause is removed.
+`test-sanitize` runs the same matrix; only the simulated motor model is left
+uninstrumented, because it is where the time goes and none of it ships.
 
 | Fault | Bridge off within | Recorded as |
 | --- | --- | --- |
@@ -146,9 +153,11 @@ bounds above.
 What the suite shows that the software does not cover:
 
 - A current reading stuck at a normal value removes the software current limit.
-- With the rotor lost at full throttle the simulated phase current reaches up
-  to 1.1 times `overcurrent_ma` before the bridge is off. A measurement sees
-  only the driven legs.
+- False or missing crossings at full throttle commutate against the back-EMF.
+  The simulated phase current then reaches up to 1.24 times `overcurrent_ma`
+  (100 noise sequences per motor) before the overcurrent trip, which needs two
+  measurements, turns the bridge off. Faster measurement or the hardware trip
+  narrows this.
 - Overvoltage and braking are acted on in RUN, not during alignment or start.
 - Random frames can set any throttle until the link is declared bad.
 
