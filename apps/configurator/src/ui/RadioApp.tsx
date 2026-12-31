@@ -184,11 +184,11 @@ export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
           </p>
           <p className="bp5-text-muted">
             The Aerial Kit ELRS USB TX Rev A3 uses its native USB-CDC endpoint: logical {RADIO_BAUD} baud for
-            a TX image and {RADIO_RX_BAUD} for an RX image. USB CDC may ignore the requested rate. GPIO4 is
-            sampled at boot: low selects TX and high selects RX. Verify the electrical switch position; do not
-            rely on the printed label or change it while powered.
+            the TX role and {RADIO_RX_BAUD} for the RX role. USB CDC may ignore the requested rate. The SW2
+            switch picks the role and is read at power-up (GPIO4 high is TX, low is RX): after moving it,
+            unplug the board and plug it in again. TX shows blue and RX shows green.
           </p>
-          {error !== null && <Callout intent="danger">{error}</Callout>}
+          {error !== null && <Callout intent="danger" role="alert">{error}</Callout>}
           <div className="connectbar">
             <HTMLSelect aria-label="Radio connection" value={kind} disabled={busy}
               onChange={(e) => setKind(e.currentTarget.value as RadioKind)}>
@@ -293,11 +293,11 @@ export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
 
   return (
     <main className="page radio-page">
-      {error !== null && <Callout intent="danger">{error}</Callout>}
+      {error !== null && <Callout intent="danger" role="alert">{error}</Callout>}
       <Panel title={s?.device?.name ?? 'Radio module'}
         note={s?.device ? `firmware ${version(s.device.softwareVersion)} · ${s.device.parameterCount} settings` : 'identifying…'}
         actions={<Button icon="offline" onClick={() => void disconnect()}>Disconnect</Button>}>
-        <div className="radio-link" aria-label="Link">
+        <div className="radio-link" role="group" aria-label="Link">
           {fresh && s?.link ? (
             <>
               <Tag intent={s.link.uplinkLinkQuality > 70 ? 'success' : 'warning'}>LQ {s.link.uplinkLinkQuality}%</Tag>
@@ -312,7 +312,7 @@ export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
         </div>
       </Panel>
       <Panel title="Binding and Wi-Fi" note={`${roleName} · these actions change the radio identity or stop the current link`}>
-        {bindingMessage !== null && <Callout intent="warning">{bindingMessage}</Callout>}
+        {bindingMessage !== null && <Callout intent="warning" role="status">{bindingMessage}</Callout>}
         <div className="radio-row binding-row">
           <span>Current module UID</span>
           <span><code>{currentUid}</code></span>
@@ -437,7 +437,12 @@ export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
       </Panel>
       <Panel title="Settings" note="read from the module"
         actions={<Switch checked={allow} label="Allow changes" onChange={(e) => setAllow(e.currentTarget.checked)} />}>
-        {s?.loading && <ProgressBar value={s.loading.total ? s.loading.done / s.loading.total : 0} />}
+        {s?.loading && (
+          <div role="progressbar" aria-label="Reading settings" aria-valuemin={0} aria-valuemax={s.loading.total}
+            aria-valuenow={s.loading.done}>
+            <ProgressBar value={s.loading.total ? s.loading.done / s.loading.total : 0} />
+          </div>
+        )}
         {!allow && <p className="bp5-text-muted">Read-only. Turn on “Allow changes” to set values or run Bind.</p>}
         <div className="radio-menu">{top.map(row)}</div>
       </Panel>
@@ -522,7 +527,7 @@ export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
         )}
         {s?.role === 'unknown' && <p className="bp5-text-muted">Identify the radio before starting a Bench operation.</p>}
         {s?.bench && (
-          <div className="bench-evidence" aria-label="Bench evidence">
+          <div className="bench-evidence" role="group" aria-label="Bench evidence">
             <div className="bench-buttons">
               <Tag intent={s.bench.result === 'PASS' ? 'success' : s.bench.result === 'FAIL' ? 'danger' : 'none'}>
                 {s.bench.result}
@@ -552,7 +557,7 @@ export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
               <span>injected {s.bench.telemetryInjected}</span>
             </div>
             {s.bench.channels !== null && (
-              <div className="bench-channels" aria-label="Captured channels">
+              <div className="bench-channels" role="group" aria-label="Captured channels">
                 {s.bench.channels.map((value, index) => <span key={index}>CH{index + 1} {value}</span>)}
               </div>
             )}
@@ -562,7 +567,7 @@ export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
               </div>
             )}
             {Object.keys(s.telemetry).length > 0 && (
-              <div className="bench-telemetry" aria-label="Bench telemetry">
+              <div className="bench-telemetry" role="group" aria-label="Bench telemetry">
                 {Object.entries(s.telemetry).map(([kind, value]) => (
                   <code key={kind}>{kind}: {JSON.stringify(value)}</code>
                 ))}

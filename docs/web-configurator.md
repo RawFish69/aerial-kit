@@ -19,6 +19,32 @@ For a physical board:
 
 The page requests a device only after you click Connect. It does not flash firmware automatically. A board in ROM DFU mode must first be flashed and booted into the firmware's USB console. Safari and Firefox users can explore the demo or use a supported browser for USB.
 
+## Flash the Rev A3 radio
+
+One file, `aerialkit-rev-a3-elrs-dual-role.bin`, holds both the transmitter and the receiver. The page does
+not include or download it. Build it with `firmware/elrs-usb-tx-rev-a3/scripts/build.sh` (output in that
+folder's `dist/`), or use a copy you were given.
+
+1. Note your binding phrase. Flashing erases it.
+2. Fit a 2.4 GHz antenna or a 50 Ω load. On a new board, flash the **Board diagnostic** first, antenna
+   disconnected.
+3. In Chrome, Edge or Opera on a desktop, select **Device → Flash firmware** and choose the `.bin` file. The
+   page checks its size and SHA-256 against the released manifest (release `9b48f01f`, ExpressLRS 4.1.0).
+   For your own build, also give its `.json` manifest under **Advanced**.
+4. Read the warning, tick the box, press **Flash the TX and RX image** and choose the board. Keep it plugged
+   in and the page open.
+
+The write starts at `0x0` and replaces the partition table, binding, saved settings, Wi-Fi details, updates
+installed over Wi-Fi and the file system. Only the last 56 KiB (crash dumps) is left alone.
+
+**Choosing TX or RX:** set SW2, then unplug the board and plug it in again. The switch is only read at
+power-up; no reflash is needed. TX shows a blue light and blinks once at start, RX a green one and blinks
+twice. If the light disagrees with the switch label, trust the light.
+
+**If flashing stops partway:** the board may not start, but the ESP32-S3's built-in bootloader cannot be
+overwritten. Unplug it, hold **BOOT** (SW1) while plugging it in, let go, and flash the same file again. If it
+stops again, try another data cable or USB port and close other serial programs.
+
 ## Radio module Bench
 
 Select **Device → Radio module**, connect the native USB-CDC endpoint, and use the **Bench** panel below

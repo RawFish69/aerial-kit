@@ -53,6 +53,7 @@ export function App() {
   const [device, setDevice] = useState<'fc' | 'radio' | 'flash'>('fc');
   const [kind, setKind] = useState<TransportKind>(() => WebSerialTransport.supported() ? 'serial' : 'demo');
   const [reviewEdits, setReviewEdits] = useState(0);
+  const [flashing, setFlashing] = useState(false);
   const [bridgeUrl, setBridgeUrl] = useState(DEFAULT_BRIDGE_URL);
   const [session, setSession] = useState<Session | null>(null);
   /** A board that is not ours. Mutually exclusive with `session`. */
@@ -292,7 +293,7 @@ export function App() {
             className="device-select"
             value={device}
             onChange={(event) => setDevice(event.currentTarget.value as 'fc' | 'radio' | 'flash')}
-            disabled={busy}
+            disabled={busy || flashing}
           >
             <option value="fc">Flight controller</option>
             <option value="radio">Radio module</option>
@@ -397,7 +398,7 @@ export function App() {
       ) : device === 'radio' && !open ? (
         <RadioApp serialAvailable={serialAvailable} />
       ) : device === 'flash' && !open ? (
-        <FlashApp serialAvailable={serialAvailable} />
+        <FlashApp serialAvailable={serialAvailable} onBusyChange={setFlashing} />
       ) : session === null || snapshot === null ? (
         <StartPage
           serialAvailable={serialAvailable}

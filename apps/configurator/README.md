@@ -231,19 +231,25 @@ still separate.
 ## Flashing firmware
 
 **Device → Flash firmware** chooses what a board runs and writes it over Web Serial with Espressif's
-`esptool-js` (pinned, Apache-2.0, loaded only when flashing). Targets today are ESP32-S3: the Aerial Kit
-ELRS USB TX Rev A3 as an **ExpressLRS transmitter**, an **ExpressLRS receiver**, or its **RF-off
-diagnostic** image. The images are the build's own files (`.pio/build/<env>/`: bootloader.bin,
-partitions.bin, boot_app0.bin, firmware.bin) and before anything is written (`src/firmware/flash.ts`):
+`esptool-js` (pinned, Apache-2.0, loaded only when flashing). The one board today is the Aerial Kit ELRS USB
+TX Rev A3 (ESP32-S3). See [the flashing guide](../../docs/web-configurator.md#flash-the-rev-a3-radio).
 
-- each file is placed where **its own partition table** says (app and otadata offsets are read, not assumed);
-- bootloader and app must be ESP images (magic 0xE9) **built for ESP32-S3** (chip id 9), and the app must fit;
-- the board must report itself as ESP32-S3 before a byte is written;
-- the target's safety note (antenna fitted for TX, SW2 checked for RX, diagnostic first on a new board)
-  must be acknowledged.
+**TX + RX, one image** (the default) writes `aerialkit-rev-a3-elrs-dual-role.bin` once at `0x0`
+(`src/firmware/dual-role.ts`). The page carries a copy of the released manifest
+(`src/firmware/rev-a3-release.json`; a test keeps it identical to the file in `firmware/`), not the image.
+Before anything is written:
 
-Checked against the repository's real build outputs (RX and diagnostic plan to 0x0/0x8000/0xE000/0x10000,
-as PlatformIO's upload writes them) and a simulated loader; *not yet run against a board from this page*.
+- the file's size and SHA-256 match the manifest (the release's, or one you give for your own build);
+- its bootloader, TX and RX parts are ESP32-S3 images and hash as the manifest says;
+- the board reports itself as an ESP32-S3 with 8 MB of flash;
+- the erase warning is acknowledged.
+
+The **RF-off diagnostic** and the advanced **single-role TX or RX** development images use the build's own
+files (`.pio/build/<env>/`: bootloader.bin, partitions.bin, boot_app0.bin, firmware.bin), placed by their own
+partition table (`src/firmware/flash.ts`).
+
+Every write is read back as an MD5 by `esptool-js`. Tested with a simulated device and a mocked
+`esptool-js`; *not yet run against a board from this page*.
 STM32 flight controllers (DFU) are not here yet.
 
 ## Transports

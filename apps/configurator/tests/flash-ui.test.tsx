@@ -3,6 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { CHIP_ID, type FlashSegment, type Loader } from '../src/firmware/flash';
 import { FlashApp } from '../src/ui/FlashApp';
+import { RELEASE } from '../src/firmware/dual-role';
+import { FakeDevice, fixture } from './dual-role-fixtures';
 
 function image(size: number, chip: number = CHIP_ID.ESP32_S3): Uint8Array {
   const b = new Uint8Array(size);
@@ -45,7 +47,7 @@ describe('the flash firmware page', () => {
     expect(go).toBeDisabled();                                       // the note first
     await user.click(screen.getByLabelText('I have read this and the board is ready'));
     await user.click(go);
-    await screen.findByText(/written and the board reset/);
+    await screen.findByText(/written and verified; the board was reset/);
     expect(written[0]?.map((s) => s.offset)).toEqual([0x0, 0x8000, 0xe000, 0x10000]);
   });
 
@@ -53,11 +55,81 @@ describe('the flash firmware page', () => {
     const user = userEvent.setup();
     const loader: Loader = { connect: vi.fn(async () => 'ESP32-S3'), write: vi.fn(), finish: vi.fn(async () => {}) };
     render(<FlashApp serialAvailable makeLoader={async () => loader} />);
+    await user.selectOptions(screen.getByLabelText('Firmware'), 'radio-diagnostic');
     await user.upload(screen.getByLabelText('Image files'), [
       file('bootloader.bin', image(4096, CHIP_ID.ESP32)), file('partitions.bin', table()), file('firmware.bin', image(1000))]);
     await screen.findByText(/built for ESP32, not ESP32-S3/);
     await user.click(screen.getByLabelText('I have read this and the board is ready'));
     expect(screen.getByRole('button', { name: /Flash Board diagnostic/ })).toBeDisabled();
     await waitFor(() => expect(loader.connect).not.toHaveBeenCalled());
+  });
+});
+
+describe('the dual-role image', () => {
+  const setup = (device = new FakeDevice(), onBusyChange = vi.fn()) => {
+    const user = userEvent.setup();
+    render(<FlashApp serialAvailable makeLoader={async () => device} onBusyChange={onBusyChange} />);
+    return { user, device, onBusyChange };
+  };
+  const manifestFile = (m: unknown) => new File([JSON.stringify(m)], 'build.json', { type: 'application/json' });
+  const go = () => screen.getByRole('button', { name: /Flash the TX and RX image/ });
+
+  it('is the default, shows the release, and explains SW2', () => {
+    setup();
+    expect(screen.getByLabelText('Firmware')).toHaveValue('radio-dual');
+    expect(screen.getByText('AK USB ELRS Rev A3, ExpressLRS 4.1.0')).toBeInTheDocument();
+    expect(screen.getByText(RELEASE.manifest.sha256)).toBeInTheDocument();
+    expect(screen.getByRole('table', { name: 'Image layout' }).textContent).toContain('0x450000');
+    expect(screen.getByText(/The switch is only read at power-up/)).toBeInTheDocument();
+  });
+
+  it('refuses a file that is not the released image', async () => {
+    const { user, device } = setup();
+    await user.upload(screen.getByLabelText('Dual-role image file'), file('x.bin', fixture().bytes));
+    expect(await screen.findByRole('alert')).toHaveTextContent('does not match the manifest');
+    expect(go()).toBeDisabled();
+    expect(device.log).toEqual([]);
+  });
+
+  it('flashes one image at 0x0 after the erase warning is accepted', async () => {
+    const { user, device, onBusyChange } = setup();
+    const f = fixture();
+    await user.upload(screen.getByLabelText('Manifest file'), manifestFile(f.manifest));
+    await user.upload(screen.getByLabelText('Dual-role image file'), file('x.bin', f.bytes));
+    await screen.findByText(/File verified/);
+    expect(screen.getByText(/It erases/)).toBeInTheDocument();
+    expect(go()).toBeDisabled();
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(go());
+    await screen.findByText(/TX and RX written and verified/);
+    expect(device.writes.map((w) => w.map((s) => s.offset))).toEqual([[0]]);
+    expect(onBusyChange).toHaveBeenCalledWith(true);
+    expect(onBusyChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it('gives recovery steps after a failure midway and can try again', async () => {
+    const { user, device } = setup();
+    const f = fixture();
+    device.failAt = 4096;
+    await user.upload(screen.getByLabelText('Manifest file'), manifestFile(f.manifest));
+    await user.upload(screen.getByLabelText('Dual-role image file'), file('x.bin', f.bytes));
+    await screen.findByText(/File verified/);
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(go());
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Flashing failed partway');
+    expect(alert).toHaveTextContent('Hold BOOT (SW1)');
+    device.failAt = null;
+    await user.click(go());
+    await screen.findByText(/TX and RX written and verified/);
+  });
+
+  it('will not check a file against a manifest it rejected', async () => {
+    const { user } = setup();
+    await user.upload(screen.getByLabelText('Dual-role image file'), file('x.bin', fixture().bytes));
+    await user.upload(screen.getByLabelText('Manifest file'),
+      manifestFile({ ...fixture().manifest, roles: { gpio4_low: 'tx', gpio4_high: 'rx' } }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('GPIO4 high for TX');
+    expect(screen.queryByRole('button', { name: /Flash the TX and RX image/ })).not.toBeInTheDocument();
   });
 });

@@ -1,3 +1,4 @@
+import { md5 } from '../protocol/elrs-binding';
 import type { FlashSegment, Loader } from './flash';
 
 /**
@@ -20,16 +21,24 @@ export async function esptoolLoader(baudrate = 921600): Promise<Loader> {
     for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
     return s;
   };
+  const bytesOf = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+  const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
   return {
     async connect() {
       await loader.main();
       return loader.chip.CHIP_NAME;
+    },
+    async flashBytes() {
+      const kib: number | undefined = await loader.getFlashSize();
+      return kib === undefined ? undefined : kib * 1024;
     },
     async write(segments: readonly FlashSegment[], progress) {
       await loader.writeFlash({
         fileArray: segments.map((s) => ({ data: binary(s.bytes), address: s.offset })),
         flashSize: 'keep', flashMode: 'keep', flashFreq: 'keep',
         eraseAll: false, compress: true, reportProgress: progress,
+        // esptool-js reads each region back as an MD5 and fails on a mismatch.
+        calculateMD5Hash: (image: string) => hex(md5(bytesOf(image))),
       });
     },
     async finish() {
@@ -38,6 +47,9 @@ export async function esptoolLoader(baudrate = 921600): Promise<Loader> {
       } finally {
         await transport.disconnect();
       }
+    },
+    async abort() {
+      await transport.disconnect();
     },
   };
 }
