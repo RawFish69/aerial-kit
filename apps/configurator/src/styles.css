@@ -2348,7 +2348,7 @@ html[data-theme~="og"] .xp-notepad-text { box-shadow: var(--og-sunken); border: 
 .radio-page .radio-folder { border: 1px solid var(--pt-divider-black, rgba(17, 20, 24, 0.15)); border-radius: 4px; padding: 6px 10px; display: grid; gap: 6px; }
 .radio-page .radio-folder legend { padding: 0 4px; font-weight: 600; }
 .radio-page .bench-controls { display: grid; gap: 10px; max-width: 760px; margin: 12px 0; }
-.radio-page .bench-controls > label { display: grid; grid-template-columns: minmax(11rem, 0.35fr) minmax(0, 1fr); gap: 12px; align-items: center; }
+.radio-page .bench-controls > label:not(.bp5-control) { display: grid; grid-template-columns: minmax(11rem, 0.35fr) minmax(0, 1fr); gap: 12px; align-items: center; }
 .radio-page .bench-buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .radio-page .bench-evidence { display: grid; gap: 10px; margin-top: 14px; }
 .radio-page .bench-counters, .radio-page .bench-requirements, .radio-page .bench-channels { display: flex; flex-wrap: wrap; gap: 6px 14px; font-variant-numeric: tabular-nums; }
@@ -2382,7 +2382,7 @@ html[data-theme~="og"] .xp-notepad-text { box-shadow: var(--og-sunken); border: 
 @media (max-width: 620px) {
   .flash-page .flash-facts { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .flash-page .flash-facts dd { margin-bottom: 6px; }
-  .radio-page .bench-controls > label { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .radio-page .bench-controls > label:not(.bp5-control) { grid-template-columns: minmax(0, 1fr); gap: 4px; }
   .radio-page .radio-row { flex-wrap: wrap; }
   .radio-page .bench-controls .bp5-switch { margin-bottom: 0; }
 }
