@@ -1,0 +1,39 @@
+# AK ESC
+
+Six-step sensorless firmware core for a brushless ESC, in C11.
+
+**This is simulated only. It has never driven a motor and has no board
+target.** No microcontroller or power stage has been chosen, there is no
+register code, and nothing here can be flashed. Passing tests say the logic
+behaves against the model in `tests/rig.c`, not that it is safe on hardware or
+ready to fly.
+
+```sh
+make -C firmware/esc test            # host tests, warnings are errors
+make -C firmware/esc test-sanitize   # the same under ASan and UBSan
+make -C firmware/esc size            # object-only Cortex-M0+ and M4 build
+```
+
+`size` needs `arm-none-eabi-gcc` on PATH, or `CROSS=/path/to/arm-none-eabi-`.
+
+## What is here
+
+- `include/ak_esc_hal.h`: what a port must provide. A half bridge can be off,
+  PWM or low; there is no value that turns both of its transistors on.
+- `src/ak_esc.c`: arming, alignment, start, sensorless commutation, duty ramps,
+  current limiting, desync and stall handling, protections.
+- `src/ak_esc_dshot.c`: DShot150/300/600 decoding and bidirectional replies
+  (eRPM and extended telemetry), checked against the flight controller's own
+  decoder in `../src/core/flight/`.
+- `tests/`: a three-phase motor and inverter model that runs the real core.
+- [`docs/design.md`](docs/design.md): state machine, timing, safety behaviour,
+  MCU requirements and what comes later.
+
+## Limits of the simulation
+
+The inverter is an average-voltage model: no switching ripple, dead time,
+comparator offset, ringing or supply sag. The four motors are illustrative
+parameter sets, not measured products, and each needs its own start settings
+(`tests/motors.h`). The defaults are not safe for an arbitrary motor.
+
+GPL-3.0-or-later, like the rest of `firmware/`.

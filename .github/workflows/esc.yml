@@ -1,0 +1,49 @@
+name: ESC firmware
+
+# Host tests for firmware/esc. The bidirectional DShot replies are checked
+# against the flight controller's decoder, so changes there run this too.
+# Nothing here flashes or talks to hardware.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "firmware/esc/**"
+      - "firmware/src/core/flight/ak_dshot_*"
+      - "firmware/src/core/flight/ak_output.*"
+      - "firmware/src/core/flight/ak_types.h"
+      - ".github/workflows/esc.yml"
+  pull_request:
+    paths:
+      - "firmware/esc/**"
+      - "firmware/src/core/flight/ak_dshot_*"
+      - "firmware/src/core/flight/ak_output.*"
+      - "firmware/src/core/flight/ak_types.h"
+      - ".github/workflows/esc.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: esc-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    name: Host tests and size check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test
+        run: make -C firmware/esc -j2 test
+
+      - name: Test with address and undefined-behaviour sanitizers
+        run: make -C firmware/esc -j2 test-sanitize
+
+      - name: Install the Arm toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi
+
+      - name: Compile the core for Cortex-M0+ and M4
+        run: make -C firmware/esc size
