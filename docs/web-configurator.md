@@ -37,9 +37,9 @@ folder's `dist/`), or use a copy you were given.
 The write starts at `0x0` and replaces the partition table, binding, saved settings, Wi-Fi details, updates
 installed over Wi-Fi and the file system. Only the last 56 KiB (crash dumps) is left alone.
 
-**Choosing TX or RX:** set SW2, then unplug the board and plug it in again. The switch is only read at
+**Choosing TX or RX:** move SW2, then unplug the board and plug it in again. The switch is only read at
 power-up; no reflash is needed. TX shows a blue light and blinks once at start, RX a green one and blinks
-twice. If the light disagrees with the switch label, trust the light.
+twice. The board marks the switch only "TX/RX", not which position is which, so go by the light.
 
 **If flashing stops partway:** the board may not start, but the ESP32-S3's built-in bootloader cannot be
 overwritten. Unplug it, hold **BOOT** (SW1) while plugging it in, let go, and flash the same file again. If it
@@ -73,7 +73,7 @@ nothing from another server.
 | Topic | Choice |
 |---|---|
 | Layout | Compact (under 600 px): one column, tabs as a four-column grid. Medium (600–839 px): icon-and-label rail. Expanded (840 px and up): sidebar. Forms are one centred column. |
-| Navigation | Flight controller, Radio module and Flash firmware are a segmented switcher in the top bar. It locks during a write and while a radio is connected. |
+| Navigation | Flight controller, Radio module and Flash firmware are a segmented switcher in the top bar. It locks during a write and while a radio is connected. On a phone the top row holds the board and its armed state, then Save to flash, Disconnect and a More menu (re-read, theme, links). |
 | Type | System font. 24 px page title, 17 px group title, 15 px body, 13 px secondary; nothing essential smaller. |
 | Colour | Named roles (surface, ink, accent, danger, warning, success), each fill with its own content colour. Light and dark follow the system. |
 | Spacing | 4 px grid; 8 px radius on controls, 12 px on groups; 44 px targets on touch screens. |

@@ -20,6 +20,8 @@ describe('the radio module page', () => {
     expect(screen.getByText('TX Power')).toBeInTheDocument();       // a folder
     expect(screen.getByText('4.1.0 AK-A3')).toBeInTheDocument();    // an info field
     expect(screen.getByText('Binding and Wi-Fi')).toBeInTheDocument();
+    expect(screen.queryByText(/UIDs match/)).toBeNull();
+    expect(screen.getByText(/Not verified yet/)).toBeInTheDocument();
     // A connected module is left by its own Disconnect, not by a stray tap on the switcher.
     expect(screen.getByRole('button', { name: 'Flight controller' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Flash firmware' })).toBeDisabled();

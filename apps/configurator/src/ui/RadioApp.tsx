@@ -6,6 +6,7 @@ import { RadioSession, type BenchRequirementStatus, type RadioSnapshot } from '.
 import { DemoRadioTransport } from '../transport/demo-radio';
 import type { Transport } from '../transport/types';
 import { WebSerialTransport } from '../transport/webserial';
+import { PairStatus } from './PairStatus';
 import { Panel } from './panels';
 
 /** Logical native-USB CRSF rates for the Aerial Kit Rev A3 endpoints. */
@@ -234,10 +235,6 @@ export function RadioApp({ serialAvailable, onConnectedChange }: {
     : isUnboundUid(s.uid) ? 'unbound (all zero UID)' : uidText(s.uid);
   const phrasePreview = phrase === '' ? 'unbound (all zero UID)' : uidText(bindingUid(phrase));
   const roleName = s?.role === 'rx' ? 'RX receiver' : s?.role === 'tx' ? 'TX transmitter' : 'radio module';
-  const phrasePairReady =
-    phraseEvidence?.tx !== null &&
-    phraseEvidence?.rx !== null &&
-    phraseEvidence?.tx === phraseEvidence?.rx;
 
   const row = (p: Parameter) => {
     switch (p.kind) {
@@ -368,12 +365,7 @@ export function RadioApp({ serialAvailable, onConnectedChange }: {
             {' · '}RX <code>{phraseEvidence?.rx ?? 'not verified'}</code>
           </span>
         </div>
-        {phrasePairReady && (
-          <Callout intent="success">
-            TX and RX phrase-derived UIDs match. Reconnect both boards, confirm both UIDs again, then run the
-            two-board RF test.
-          </Callout>
-        )}
+        <PairStatus tx={phraseEvidence?.tx ?? null} rx={phraseEvidence?.rx ?? null} />
         <div className="radio-row binding-row">
           <label htmlFor="binding-uid">Direct UID</label>
           <InputGroup id="binding-uid" value={uidInput} disabled={!allow || busy}

@@ -1391,3 +1391,7 @@ hr.rule {
   .params td.value { grid-area: 3 / 1; }
   .params td.actions { grid-area: 3 / 2; }
 }
+
+/* The drag hint has the bottom line to itself; the view's buttons sit above it. */
+.viewport-tools { bottom: 40px; max-width: calc(100% - 20px); flex-wrap: wrap; justify-content: flex-end; }
+.viewport-hint { right: 12px; bottom: 12px; }

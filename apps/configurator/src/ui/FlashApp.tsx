@@ -137,12 +137,13 @@ function DualRoleFlash(props: StepProps) {
       <Panel title="One image, both roles" note={released ? `release ${RELEASE.id}` : 'not the released build'}>
         <p>
           This file puts both the transmitter and the receiver on the board. The <strong>SW2</strong> switch
-          picks which one starts: set it to <strong>TX</strong> or <strong>RX</strong>, then unplug the board
-          and plug it in again. The switch is only read at power-up, and changing role needs no reflash.
+          picks which one starts: move it, then unplug the board and plug it in again. The switch is only read at
+          power-up, and changing role needs no reflash.
         </p>
         <p>
           The light tells you which one is running: <strong>TX is blue</strong> and blinks once at start,{' '}
-          <strong>RX is green</strong> and blinks twice. Trust the light if it disagrees with the switch label.
+          <strong>RX is green</strong> and blinks twice. The board marks the switch only “TX/RX”, not which position
+          is which, so go by the light.
         </p>
         <dl className="flash-facts">
           <dt>Version</dt>

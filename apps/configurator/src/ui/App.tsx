@@ -1,4 +1,4 @@
-import { Button, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, Navbar, ProgressBar, Tag, type Intent } from '@blueprintjs/core';
+import { Button, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, Navbar, Popover, ProgressBar, Tag, type Intent } from '@blueprintjs/core';
 import { Notice } from './panels';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Loader } from '../firmware/flash';
@@ -18,6 +18,7 @@ import { ForeignWorkspace } from './foreign';
 import { MavWorkspace } from './mavlink';
 import { TabRail } from './TabRail';
 import { useAging, useMavAging, useSession } from './useSession';
+import { useMediaQuery } from './useMediaQuery';
 import { applyTheme, loadTheme, THEMES, type Theme } from './theme';
 import { Desktop, Notepad, Taskbar, TitleBar, useWindowDrag, type WindowState } from './xp';
 
@@ -58,8 +59,8 @@ export interface Simulation {
 
 type Device = 'fc' | 'radio' | 'flash';
 
-const DEVICES: ReadonlyArray<{ id: Device; label: string }> = [
-  { id: 'fc', label: 'Flight controller' },
+const DEVICES: ReadonlyArray<{ id: Device; label: string; short?: string }> = [
+  { id: 'fc', label: 'Flight controller', short: 'Controller' },
   { id: 'radio', label: 'Radio module' },
   { id: 'flash', label: 'Flash firmware' },
 ];
@@ -88,6 +89,10 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
   const [win, setWin] = useState<WindowState>('maximized');
   const [balloon, setBalloon] = useState<{ title: string; text: string } | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const compactBar = useMediaQuery('(max-width: 1279.98px)');
+  const narrow = useMediaQuery('(max-width: 599.98px)');
+  /** Modern on a phone: the less used controls fold into one menu. */
+  const phone = narrow && theme === 'modern';
   // A restored window can be moved by its title bar; maximised, it cannot.
   const move = useWindowDrag(win === 'restored');
   const openAbout = useCallback(() => setAboutOpen(true), []);
@@ -259,6 +264,51 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
   const classic = theme !== 'modern';
   const links = LINKS;
 
+  // Theme and links. Placed by width in the document, not with CSS order, so
+  // the keyboard meets them where the eye does.
+  const utilities = theme === 'modern' && !phone && (
+    <div className="top-utilities">
+      <HTMLSelect
+        className="theme-picker"
+        minimal
+        aria-label="Theme"
+        value={theme}
+        onChange={(event) => setTheme(event.currentTarget.value as Theme)}
+      >
+        {THEMES.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+      </HTMLSelect>
+      <nav className="resource-links" aria-label="Project resources">
+        <a href={LINKS.guide} target="_blank" rel="noreferrer">Docs</a>
+        <a href={LINKS.source} target="_blank" rel="noreferrer">GitHub</a>
+      </nav>
+    </div>
+  );
+
+  // Never holds the armed state, Disconnect or Save to flash: those stay on the page.
+  const more = phone && (
+    <Popover
+      placement="bottom-end"
+      content={
+        <Menu>
+          {session !== null && (
+            <MenuItem icon="refresh" text="Re-read table" onClick={() => void session.refresh()} disabled={busy || phase === 'failed'} />
+          )}
+          {session !== null && <MenuDivider />}
+          <MenuDivider title="Theme" />
+          {THEMES.map((entry) => (
+            <MenuItem key={entry.id} icon={entry.id === theme ? 'tick' : 'blank'} text={entry.label}
+              onClick={() => setTheme(entry.id)} />
+          ))}
+          <MenuDivider />
+          <MenuItem icon="book" text="Docs" href={LINKS.guide} target="_blank" rel="noreferrer" />
+          <MenuItem icon="git-repo" text="GitHub" href={LINKS.source} target="_blank" rel="noreferrer" />
+        </Menu>
+      }
+    >
+      <Button className="more-button" minimal icon="more" aria-label="More" />
+    </Popover>
+  );
+
   return (
     <>
     {classic && <Desktop win={win} onOpen={() => setWin('maximized')} onAbout={openAbout} />}
@@ -304,6 +354,10 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
           <Navbar.Heading>Aerial Kit <span className="brand-product">Configurator</span></Navbar.Heading>
         </Navbar.Group>
 
+        {!open && more}
+
+        {compactBar && utilities}
+
         {!open && (
           <div className="device-nav" role="group" aria-label="Device">
             {DEVICES.map((entry) => (
@@ -312,13 +366,14 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
                 minimal
                 active={device === entry.id}
                 aria-current={device === entry.id ? 'page' : undefined}
+                aria-label={phone && entry.short !== undefined ? entry.label : undefined}
                 // A write in progress stays on screen, and a connected radio is
                 // left by its own Disconnect rather than by a stray tap here.
                 disabled={(busy || flashing || radioConnected) && device !== entry.id}
                 title={radioConnected && device !== entry.id ? 'Disconnect the radio first' : undefined}
                 onClick={() => setDevice(entry.id)}
               >
-                {entry.label}
+                {phone ? entry.short ?? entry.label : entry.label}
               </Button>
             ))}
           </div>
@@ -349,9 +404,11 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
                   Review edits ({staged})
                 </Button>
               )}
-              <Button minimal icon="refresh" onClick={() => void session.refresh()} disabled={busy || phase === 'failed'}>
-                Re-read table
-              </Button>
+              {!phone && (
+                <Button minimal icon="refresh" onClick={() => void session.refresh()} disabled={busy || phase === 'failed'}>
+                  Re-read table
+                </Button>
+              )}
               <Button
                 icon="floppy-disk"
                 intent={unsaved !== null && unsaved > 0 ? 'primary' : 'none'}
@@ -362,6 +419,7 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
                 Save to flash{unsaved !== null && unsaved > 0 ? ` (${unsaved})` : ''}
               </Button>
               <Button icon="offline" onClick={() => void disconnect()}>Disconnect</Button>
+              {more}
             </div>
           </>
         )}
@@ -377,6 +435,7 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
                 Read parameters
               </Button>
               <Button icon="offline" onClick={() => void disconnect()}>Disconnect</Button>
+              {more}
             </div>
           </>
         )}
@@ -390,22 +449,11 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
             <div className="actions">
               <Button onClick={() => void foreign.poll()}>Re-read</Button>
               <Button icon="offline" onClick={() => void disconnect()}>Disconnect</Button>
+              {more}
             </div>
           </>
         )}
-        {theme === 'modern' && <HTMLSelect
-          className="theme-picker"
-          minimal
-          aria-label="Theme"
-          value={theme}
-          onChange={(event) => setTheme(event.currentTarget.value as Theme)}
-        >
-          {THEMES.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
-        </HTMLSelect>}
-        {theme === 'modern' && <nav className="resource-links" aria-label="Project resources">
-          <a href={LINKS.guide} target="_blank" rel="noreferrer">Docs</a>
-          <a href={LINKS.source} target="_blank" rel="noreferrer">GitHub</a>
-        </nav>}
+        {!compactBar && utilities}
       </Navbar>
 
       {phase === 'reading' && snapshot !== null && snapshot.readProgress !== null && snapshot.readProgress.total > 0 && (
