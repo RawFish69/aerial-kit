@@ -1,6 +1,6 @@
 # AK Firmware
 
-The custom C flight controller for the **Feather F405**, the **AERIALKIT_F405** board and the **ESP32** devkits. This directory contains the runtime source and board build files. Older radio/link projects are in [legacy/](legacy/README.md).
+The custom C flight controller for the **Feather F405**, the **AERIALKIT_F405** and **AERIALKIT_GHF435** boards and the **ESP32** devkits. This directory contains the runtime source and board build files. Older radio/link projects are in [legacy/](legacy/README.md).
 
 Custom radio hardware has its own board-specific firmware projects. The
 first is [ELRS USB TX Rev A3](elrs-usb-tx-rev-a3/README.md), with an RF-off
@@ -31,6 +31,17 @@ make BOARD=AERIALKIT_F405 all check
 
 The image is `build/f405/aerialkit-f405.bin`. Barometer and pack divider are compiled out unless `EXTRA_CFLAGS="-DAK_BOARD_BARO_FITTED=1 -DAK_BOARD_VBAT_FITTED=1"` says they are fitted. Pins are in [board.h](src/boards/AERIALKIT_F405/board.h). The firmware has not been flown.
 
+## AERIALKIT_GHF435
+
+The JHEMCU GHF435 AIO V2, an AT32F435 board:
+
+```sh
+cd firmware
+make BOARD=AERIALKIT_GHF435 all check
+```
+
+The image is `build/ghf435/aerialkit-ghf435.bin`. Read the [bring-up notes](docs/26-ghf435-bringup.md) before putting it on a board, and the [board header](src/boards/AERIALKIT_GHF435/board.h) for which pins have been verified. The firmware has not been flown.
+
 ## ESP32DEV
 
 Install ESP-IDF and source its `export.sh`, then:
@@ -57,12 +68,12 @@ See [current runtime and protocol notes](docs/35-public-runtime-sync.md) and the
 
 - [Web configurator](../apps/configurator/README.md)
 - [Firmware guide and target status](../docs/flight-controller-firmware.md)
-- [Source](src/) - portable core, STM32F405/ESP32 ports and six board profiles
+- [Source](src/) - portable core, STM32F405/AT32F435/ESP32 ports and seven board profiles
 - [Historical design/evidence](docs/) - records from the full verification tree
 
 Run the C unit tests with `make -C firmware/tests -j2` from the repository root; they need only a host C compiler. Python protocol clients are under `tools/`; the simulator-based ones run against the simulated firmware, which `make -C firmware host` builds. Some quadrotor simulator sessions are still marked as known failures.
 
-Supported boards are the Feather F405, the AERIALKIT_F405 and the ESP32, ESP32-C3 and ESP32-S3 devkits.
+Supported boards are the Feather F405, the AERIALKIT_F405, the AERIALKIT_GHF435 and the ESP32, ESP32-C3 and ESP32-S3 devkits.
 
 ## Licence
 
