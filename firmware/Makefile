@@ -31,7 +31,7 @@ CFLAGS := -std=c11 -O2 -g3 \
           -ffreestanding -fno-common -ffunction-sections -fdata-sections \
           -fstack-usage -Wall -Wextra -Wshadow -Wundef -Wdouble-promotion -Wconversion \
           $(addprefix -I,$(INCLUDES)) \
-          -DAK_BOARD=$(BOARD) -DAK_PRODUCT=$(PRODUCT) -DAK_REV=$(REV) $(EXTRA_CFLAGS)
+          -DAK_BOARD=$(BOARD) -DAK_PRODUCT=$(PRODUCT) -DAK_REV=$(REV) -DAK_PART_HAS_CCM $(EXTRA_CFLAGS)
 CFLAGS_KEYED := $(CFLAGS)
 CFLAGS += -DAK_STAMP_VALUE="$(STAMP)"
 LDFLAGS := -T $(LDSCRIPT) -nostdlib -Wl,--gc-sections -Wl,-Map=$(OUT)/$(PRODUCT).map -Wl,--print-memory-usage
