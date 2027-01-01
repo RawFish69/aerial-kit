@@ -137,6 +137,10 @@ arming path additionally refuses to arm without a converged attitude estimate.
 
 ### Velocity-hold channel
 
+`manual_channel` selects an optional AUX switch that puts the sticks straight on
+the mixer with no gyro loop. It wins if the velocity switch is on too, and it is
+ignored on a channel another switch uses.
+
 `velocity_channel` selects an optional AUX switch for guided multirotor flight.
 While that switch is high, the four sticks carry setpoints instead of angles:
 

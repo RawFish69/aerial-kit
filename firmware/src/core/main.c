@@ -1230,6 +1230,9 @@ static void log_iteration(uint32_t now)
     if (decoded && cmd.angle_mode) {
         record.flags |= AK_LOG_ANGLE_MODE;
     }
+    if (decoded && cmd.manual) {
+        record.flags |= AK_LOG_MANUAL;
+    }
 
     ak_log_push(&blackbox, &record);
     /* Every tenth of the fast log's records: the long one is about what
@@ -5017,7 +5020,8 @@ static void telemetry_input(ak_crsf_telemetry_t *in, uint32_t now_ms)
          * last thing the handset should name is a mode that sounds normal. */
         state == AK_FLIGHT_FAILSAFE || state == AK_FLIGHT_DESCEND,
         state == AK_FLIGHT_RTH, state == AK_FLIGHT_MANAGED,
-        flight.link_live && flight.cmd.angle_mode);
+        flight.link_live && flight.cmd.angle_mode,
+        flight.link_live && flight.cmd.manual);
 }
 
 /* Called from the flight loop, on the telemetry tick. The device ping is a

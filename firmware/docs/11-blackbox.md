@@ -82,7 +82,7 @@ and the motor outputs for the eleven loops before it shook".
 | `stick_*` | per-mille | -1000 to 1000, which is what the mixer sees |
 | `torque_*` | percent | what the control loop asked for, before the authority limit |
 | `motor*` | 0..254 | 255 would mean "no output"; 254 is full throttle |
-| `state`, `flags` | enum, bits | armed/disarmed/failsafe, and whether RC and the IMU were valid |
+| `state`, `flags` | enum, bits | armed/disarmed/failsafe, and whether RC (0x01), the IMU (0x02) and a GPS fix (0x04) were valid, angle mode selected (0x08), the pack reading real (0x10), and the manual switch on (0x20: on those rows the torque is the stick times `manual_rate` and P, I and D read zero, so P + I - D is not the torque) |
 
 Everything is an integer in a fixed unit, which is not only about size: the
 console formatter has no floating point on purpose, so a log of integers dumps

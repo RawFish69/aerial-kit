@@ -378,7 +378,7 @@ unsigned ak_crsf_tlm_device_info(ak_crsf_tlm_t *tlm, const char *name,
 }
 
 const char *ak_crsf_flight_mode(int state_armed, int failsafe, int returning,
-                                int managed, int angle_mode)
+                                int managed, int angle_mode, int manual)
 {
     /* The names a handset has room for: four characters or so, because the
      * field is a short text line on a small screen. They are not this
@@ -393,6 +393,9 @@ const char *ak_crsf_flight_mode(int state_armed, int failsafe, int returning,
     }
     if (!state_armed) {
         return "DISARM";
+    }
+    if (manual) {
+        return "MANU";
     }
     return angle_mode ? "ANGLE" : "ACRO";
 }

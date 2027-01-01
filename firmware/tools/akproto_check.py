@@ -481,8 +481,9 @@ def main():
     # arm on CH5, and the fixed order read CH5 as the mode switch. 43 + 2 = 45.
     # It moved to 46 with `velocity_channel`, the optional AUX selector for
     # firmware-side velocity hold. To 47 with `wing_cruise_mps`, the air speed a
-    # wing without GPS is assumed to fly at.
-    expect("and reports the parameter table", count == 47)
+    # wing without GPS is assumed to fly at. To 49 with the manual switch's
+    # `manual_channel` and `manual_rate`.
+    expect("and reports the parameter table", count == 49)
 
     # ---- the capability word, on the stand-in -----------------------------
     #

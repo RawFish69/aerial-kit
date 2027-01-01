@@ -13,6 +13,7 @@ void ak_rc_default_config(ak_rc_config_t *cfg)
     cfg->arm_channel = (uint32_t)AK_RC_ARM + 1u;
     cfg->mode_channel = (uint32_t)AK_RC_MODE + 1u;
     cfg->velocity_channel = 0;
+    cfg->manual_channel = 0u;
 }
 
 /* A switch channel the configuration names, as an index, or -1 when it names
@@ -134,6 +135,7 @@ int ak_rc_decode(const ak_rc_input_t *input, const ak_rc_config_t *cfg,
     out->throttle = 0.0f;
     out->angle_mode = 0;
     out->velocity_mode = 0;
+    out->manual = 0;
     out->arm_request = 0;
 
     if (!input->valid) {
@@ -178,8 +180,17 @@ int ak_rc_decode(const ak_rc_input_t *input, const ak_rc_config_t *cfg,
                                       cfg->arm_channel);
     out->angle_mode = mode >= 0 && input->channel[mode] > cfg->mode_threshold;
     out->arm_request = arm >= 0 && input->channel[arm] > cfg->arm_threshold;
+    /* The manual switch reads with the mode switch's threshold, and only from
+     * a channel no other switch is on: a manual channel set to the arm channel
+     * would put the aircraft in manual the moment it armed. */
+    const int manual = (cfg->manual_channel == cfg->arm_channel ||
+                        cfg->manual_channel == cfg->mode_channel ||
+                        cfg->manual_channel == cfg->velocity_channel)
+                           ? -1
+                           : switch_index(cfg->manual_channel, 0u);
+    out->manual = manual >= 0 && input->channel[manual] > cfg->mode_threshold;
     out->velocity_mode =
-        velocity >= 0 && velocity != mode &&
+        !out->manual && velocity >= 0 && velocity != mode &&
         input->channel[velocity] > cfg->mode_threshold;
     return 1;
 }

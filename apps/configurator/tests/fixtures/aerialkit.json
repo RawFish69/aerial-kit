@@ -2,11 +2,11 @@
   "captured_from": "aerialkit-sim",
   "protocol_version": 1,
   "product": "aerialkit-f405",
-  "parameter_count": 47,
+  "parameter_count": 49,
   "frames": {
     "hello": {
       "request": "aa550101009dc8",
-      "reply": "aa5501811c0161657269616c6b69742d66343035002f003000c1010000920638cfa5a0",
+      "reply": "aa5501811c0161657269616c6b69742d663430350031003000c1010000920638cf6387",
       "note": "version, product, parameter count"
     },
     "status": {
@@ -20,7 +20,7 @@
       "note": "the first parameter"
     },
     "param_get_past_end": {
-      "request": "aa550102012fa87a",
+      "request": "aa55010201315789",
       "reply": "aa55018201015e84",
       "note": "an index one past the table: status 1, and nothing else"
     },
@@ -305,6 +305,16 @@
       "index": 46,
       "name": "wing_cruise_mps",
       "value": "20.0"
+    },
+    {
+      "index": 47,
+      "name": "manual_channel",
+      "value": "0"
+    },
+    {
+      "index": 48,
+      "name": "manual_rate",
+      "value": "1.00"
     }
   ],
   "anomalies": [

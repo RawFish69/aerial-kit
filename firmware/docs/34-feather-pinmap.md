@@ -96,6 +96,10 @@ interrupt added to the arch layer.
   switch on CH5 (AUX1); this firmware's default arm channel is CH6 and its mode
   switch CH5, so with the defaults either radio's arm switch selects angle mode
   and never arms (`docs/04-flight-core.md`, the arm gates).
+- **`set manual_channel 7`** for the manual switch: sticks
+  straight to the elevons, no gyro loop - see docs/23-first-flight.md. It is
+  off (0) until set, and a channel shared with another switch is
+  refused.
 - **The custom radio's encoder drops bits of the pitch channel.** Its
   `packRcChannels` masks CH2 with `& 0x07` where CRSF needs `& 0x1F` (and CH7
   with `& 0x3` where it needs `& 0x3F`), so pitch arrives with up to 24 counts

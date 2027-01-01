@@ -70,6 +70,8 @@ jobs:
         run: make -C firmware check-estimator
       - name: Accelerometer sign in every IMU driver
         run: make -C firmware check-imu
+      - name: Manual switch
+        run: make -C firmware check-manual
       - name: Velocity hold with a moving hover throttle
         run: make -C firmware check-nav
       - name: Bidirectional DShot against the ESC core
