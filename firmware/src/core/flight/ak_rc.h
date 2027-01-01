@@ -46,6 +46,14 @@ typedef struct {
      * angle/rate meaning depend on receiver endpoint calibration.
      */
     uint32_t velocity_channel;
+    /*
+     * The manual switch: high on this channel and the sticks go straight to
+     * the mixer, no gyro loop - INAV's MANUAL. 0, the default, is no manual
+     * switch at all; otherwise an aux channel 5..AK_RC_CHANNELS that no other
+     * switch is on, and anything else is read as "not manual". It is the way
+     * out of a mode that is flying wrong, so it wins over velocity mode.
+     */
+    uint32_t manual_channel;
 } ak_rc_config_t;
 
 /* The aux channels a switch may be on: the four sticks come first. */
@@ -58,6 +66,7 @@ typedef struct {
     float throttle;   /* 0..1 */
     int   angle_mode; /* 1 = angle/stabilized, 0 = rate */
     int   velocity_mode; /* sticks are normalized velocity setpoints */
+    int   manual;     /* 1 = the manual switch is on: sticks straight to the mix */
     int   arm_request;
 } ak_rc_command_t;
 

@@ -38,7 +38,7 @@ LDFLAGS := -T $(LDSCRIPT) -nostdlib -Wl,--gc-sections -Wl,-Map=$(OUT)/$(PRODUCT)
 LIBS := -lgcc
 
 .DEFAULT_GOAL := all
-.PHONY: all check check-estimator check-nav check-imu size clean FORCE
+.PHONY: all check check-estimator check-nav check-imu check-manual size clean FORCE
 all: $(OUT)/$(PRODUCT).bin $(OUT)/$(PRODUCT).hex size
 -include $(DEPS)
 
@@ -82,6 +82,11 @@ check-nav:
 	@mkdir -p build/host
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Isrc/core -Isrc/core/flight -Isrc/core/filter -Isrc/core/sensors tools/host/test_velocity_hold.c $(HOST_SRCS) -lm -o build/host/test_velocity_hold
 	build/host/test_velocity_hold
+# The manual switch: sticks straight to the mixer.
+check-manual:
+	@mkdir -p build/host
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Isrc/core -Isrc/core/flight -Isrc/core/filter -Isrc/core/sensors tools/host/test_manual_mode.c $(HOST_SRCS) -lm -o build/host/test_manual_mode
+	build/host/test_manual_mode
 # Every IMU driver read with a chip's sign, through alignment and the estimator.
 check-imu:
 	@mkdir -p build/host

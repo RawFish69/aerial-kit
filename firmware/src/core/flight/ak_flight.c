@@ -378,6 +378,7 @@ void ak_flight_default_config(ak_flight_config_t *cfg)
     cfg->rate_kd[2] = 0.0f;
     cfg->rate_i_limit = 0.30f;
     cfg->torque_limit = 0.60f; /* leaves room for yaw inside the mix */
+    cfg->manual_rate = 1.0f;
     /*
      * The gyro chain and the D-term chain, at Betaflight's 5-inch defaults.
      *
@@ -1125,6 +1126,33 @@ static void descend_command(const ak_flight_t *flight, ak_rc_command_t *out)
     out->arm_request = 0; /* a failsafe does not decide whether to be armed */
 }
 
+/*
+ * Manual: the pilot's sticks straight into the mixer, scaled by `manual_rate`, with no gyro in the
+ * loop. It is the way out when the stabilised modes are flying a sign or a
+ * gain that is wrong - nothing the estimator or the PIDs believe can reach the
+ * surfaces here.
+ *
+ * The PIDs are held reset, so the integral a wrong loop wound up is not
+ * waiting when the switch comes back; the rate setpoint reads zero, because no
+ * rate is being asked for; and the torque columns are the sticks, which is
+ * what the log should show. The mixer is the armed one, so a full stick on
+ * both axes is reduced to fit the same way a loop's command is.
+ */
+static void control_manual(ak_flight_t *flight, const ak_rc_command_t *cmd)
+{
+    phase(AK_FLIGHT_PHASE_PID);
+    control_reset(flight);
+    const float k = ak_clampf(flight->cfg.manual_rate, 0.0f, 1.0f);
+    flight->torque[0] = ak_clampf(cmd->roll * k, -1.0f, 1.0f);
+    flight->torque[1] = ak_clampf(cmd->pitch * k, -1.0f, 1.0f);
+    flight->torque[2] = ak_mixer_has_axis(flight->mixer, 2u)
+                            ? ak_clampf(cmd->yaw * k, -1.0f, 1.0f)
+                            : 0.0f;
+    phase(AK_FLIGHT_PHASE_MIXER);
+    ak_mixer_apply_limited(flight->mixer, cmd->throttle, flight->torque,
+                           &flight->out);
+}
+
 /* The gyro this uses is the filtered one (`flight->gyro`), which is why it is
  * not handed the raw sample: the filter is applied once, in the step, before
  * anything reads a rate. */
@@ -1755,6 +1783,10 @@ void ak_flight_step(ak_flight_t *flight, const ak_imu_sample_t *imu,
         flight->state = AK_FLIGHT_ARMED;
     }
 
+    if (cmd.manual) {
+        control_manual(flight, &cmd);
+        return;
+    }
     control_armed(flight, &cmd, dt);
 }
 
@@ -2047,6 +2079,15 @@ unsigned ak_flight_param_table(ak_flight_t *flight, ak_param_t *items,
                   "fixed wing without GPS: assumed air speed, m/s; unverified "
                   "until measured, see docs/06-console.md",
                   &cfg->wing_cruise_mps, 1, 5.0f, 60.0f, AK_PARAM_GROUP_AIRFRAME);
+    /* The manual switch: 0 is none, the default, and the range is the aux
+     * channels; ak_rc_decode refuses one shared with another switch. */
+    n = add_u32(items, n, "manual_channel",
+                "receiver channel for manual: sticks to the mix (0 = none)",
+                &flight->rc_cfg.manual_channel, 0u, AK_RC_CHANNELS,
+                AK_PARAM_GROUP_RECEIVER);
+    n = add_float(items, n, "manual_rate",
+                  "manual: share of the mix a full stick is (INAV manual_rate)",
+                  &cfg->manual_rate, 2, 0.1f, 1.0f, AK_PARAM_GROUP_RATES);
 
     return n;
 }

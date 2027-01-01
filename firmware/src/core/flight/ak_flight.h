@@ -48,6 +48,11 @@ typedef struct {
     float rate_i_limit;     /* clamp on the integral term */
     float torque_limit;     /* clamp on each axis before the mixer */
 
+    /* Manual: how much of the mix a full stick is, roll, pitch and yaw alike
+     * (INAV's manual_rate, as a fraction). The switch itself is
+     * `rc_cfg.manual_channel`. */
+    float    manual_rate;
+
     /*
      * The gyro chain and the D-term chain (roadmap 2.2).
      *
@@ -555,7 +560,7 @@ typedef struct {
 /* How many entries ak_flight_param_table() writes. It is a count the host
  * suite checks against the table itself, so adding a parameter without moving
  * this is a failing test rather than a table that quietly got longer. */
-#define AK_FLIGHT_PARAM_COUNT 47u
+#define AK_FLIGHT_PARAM_COUNT 49u
 
 /*
  * Why an arm request would not be honoured.

@@ -126,6 +126,18 @@ two to select is a question about the *wiring*, not about which one is right.
 
 ### A fixed wing
 
+**Give yourself the manual switch first**. `set
+manual_channel 7` (any spare aux channel that is not the arm, mode or
+velocity switch), `save`, and with that switch high the sticks go straight to the
+elevons through the mixer - no gyro, no PID, `manual_rate` of the throw
+(1.00 by default, INAV's `manual_rate`). It is the way out if the stabilised
+modes turn out to be flying a wrong sign or a wrong gain, and a first flight on
+untuned gains is exactly when that happens. Check it on the ground, props off:
+with the switch high, tilting the wing must not move the elevons, and the
+sticks must move them the same way they do in rate mode. A lost link still
+fails safe in manual - the descent flies its own command, never the last stick.
+The handset's telemetry shows `MANU` and the log's flags carry 0x20.
+
 1. Arm with the throttle down, then raise the throttle to the cruise the
    airframe wants while somebody holds it nose-up: the mixer drives both motors
    and the elevons should be neutral with the sticks centred. The tilt gate

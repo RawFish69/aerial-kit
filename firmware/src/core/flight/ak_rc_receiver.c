@@ -111,6 +111,6 @@ void ak_rc_receiver_report(const ak_rc_receiver_t *rx, const ak_rc_config_t *cfg
             (int)(cmd.roll * 1000.0f), (int)(cmd.pitch * 1000.0f),
             (int)(cmd.yaw * 1000.0f), (int)(cmd.throttle * 1000.0f));
         out("switches:  arm %s, mode %s\n", cmd.arm_request ? "on" : "off",
-            cmd.angle_mode ? "angle" : "rate");
+            cmd.manual ? "manual" : (cmd.angle_mode ? "angle" : "rate"));
     }
 }

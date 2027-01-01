@@ -183,6 +183,10 @@ typedef struct {
  * measurement. */
 #define AK_LOG_ANGLE_MODE 0x08
 #define AK_LOG_VBAT_VALID 0x10
+/* The manual switch was on: the torque columns are the sticks
+ * times manual_rate and P, I and D read zero, so P + I - D is not the torque
+ * on these rows. A reader that predates the bit ignores it. */
+#define AK_LOG_MANUAL     0x20
 
 typedef struct {
     /* The header first, because a ring that outlives a reset has to be

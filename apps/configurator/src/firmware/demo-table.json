@@ -568,6 +568,30 @@
       "group": 5,
       "value": "20.0",
       "default": "20.0"
+    },
+    {
+      "index": 47,
+      "name": "manual_channel",
+      "help": "receiver channel for manual: sticks to the mix (0 = none)",
+      "type": "u32",
+      "decimals": 0,
+      "min": 0,
+      "max": 8,
+      "group": 4,
+      "value": "0",
+      "default": "0"
+    },
+    {
+      "index": 48,
+      "name": "manual_rate",
+      "help": "manual: share of the mix a full stick is (INAV manual_rate)",
+      "type": "float",
+      "decimals": 2,
+      "min": 0.1,
+      "max": 1.0,
+      "group": 1,
+      "value": "1.00",
+      "default": "1.00"
     }
   ]
 }

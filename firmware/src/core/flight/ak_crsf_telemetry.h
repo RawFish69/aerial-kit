@@ -119,10 +119,11 @@ unsigned ak_crsf_tlm_device_info(ak_crsf_tlm_t *tlm, const char *name,
                                  uint8_t *out, unsigned cap);
 
 /* The CRSF flight-mode string for a flight state and whether the pilot's
- * sticks are commanding an angle or a rate. Kept here rather than in the
- * flight core: it is a *wire* format, and the strings a handset shows are not
- * the names this firmware uses for its own states. */
+ * sticks are commanding an angle or a rate, or (`manual`) going straight to
+ * the mix - "MANU", INAV's name for it. Kept here rather than in the flight
+ * core: it is a *wire* format, and the strings a handset shows are not the
+ * names this firmware uses for its own states. */
 const char *ak_crsf_flight_mode(int state_armed, int failsafe, int returning,
-                                int managed, int angle_mode);
+                                int managed, int angle_mode, int manual);
 
 #endif /* AK_FLIGHT_CRSF_TELEMETRY_H */
