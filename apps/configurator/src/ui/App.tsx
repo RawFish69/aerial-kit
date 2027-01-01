@@ -1,6 +1,7 @@
-import { Button, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, Navbar, Tag, type Intent } from '@blueprintjs/core';
+import { Button, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, Navbar, Popover, ProgressBar, Tag, type Intent } from '@blueprintjs/core';
 import { Notice } from './panels';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { Loader } from '../firmware/flash';
 import { detectFirmware, type Detection } from '../protocol/detect';
 import { AerialKitSession } from '../session/aerialkit';
 import { MspBoard } from '../session/foreign';
@@ -17,6 +18,7 @@ import { ForeignWorkspace } from './foreign';
 import { MavWorkspace } from './mavlink';
 import { TabRail } from './TabRail';
 import { useAging, useMavAging, useSession } from './useSession';
+import { useMediaQuery } from './useMediaQuery';
 import { applyTheme, loadTheme, THEMES, type Theme } from './theme';
 import { Desktop, Notepad, Taskbar, TitleBar, useWindowDrag, type WindowState } from './xp';
 
@@ -48,9 +50,25 @@ const KINDS: ReadonlyArray<{ kind: TransportKind; label: string }> = [
   { kind: 'bridge', label: 'Local bridge' },
 ];
 
-export function App() {
+/** Stand-ins for hardware, passed only by the dev-only page in `dev/sim.tsx`. */
+export interface Simulation {
+  readonly flashLoader?: () => Promise<Loader>;
+  readonly demo?: () => Transport;
+  readonly bridge?: () => Transport;
+}
+
+type Device = 'fc' | 'radio' | 'flash';
+
+const DEVICES: ReadonlyArray<{ id: Device; label: string; short?: string }> = [
+  { id: 'fc', label: 'Flight controller', short: 'Controller' },
+  { id: 'radio', label: 'Radio module' },
+  { id: 'flash', label: 'Flash firmware' },
+];
+
+export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
   /** Which device this page is for: the flight controller, or a radio module (its own page and port). */
-  const [device, setDevice] = useState<'fc' | 'radio' | 'flash'>('fc');
+  const [device, setDevice] = useState<Device>('fc');
+  const [radioConnected, setRadioConnected] = useState(false);
   const [kind, setKind] = useState<TransportKind>(() => WebSerialTransport.supported() ? 'serial' : 'demo');
   const [reviewEdits, setReviewEdits] = useState(0);
   const [flashing, setFlashing] = useState(false);
@@ -71,6 +89,10 @@ export function App() {
   const [win, setWin] = useState<WindowState>('maximized');
   const [balloon, setBalloon] = useState<{ title: string; text: string } | null>(null);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const compactBar = useMediaQuery('(max-width: 1279.98px)');
+  const narrow = useMediaQuery('(max-width: 599.98px)');
+  /** Modern on a phone: the less used controls fold into one menu. */
+  const phone = narrow && theme === 'modern';
   // A restored window can be moved by its title bar; maximised, it cannot.
   const move = useWindowDrag(win === 'restored');
   const openAbout = useCallback(() => setAboutOpen(true), []);
@@ -115,8 +137,8 @@ export function App() {
         via === 'serial'
           ? new WebSerialTransport(choosePort)
           : via === 'bridge'
-            ? new BridgeTransport({ url: bridgeUrl })
-            : new DemoTransport();
+            ? simulation?.bridge?.() ?? new BridgeTransport({ url: bridgeUrl })
+            : simulation?.demo?.() ?? new DemoTransport();
     } catch (problem) {
       setError(describe(problem));
       return;
@@ -192,7 +214,7 @@ export function App() {
     } finally {
       setBusy(false);
     }
-  }, [bridgeUrl, disconnect, foreign, kind, mav, session]);
+  }, [bridgeUrl, disconnect, foreign, kind, mav, session, simulation]);
 
   const actions: ParameterActions = useMemo(
     () => ({
@@ -242,6 +264,51 @@ export function App() {
   const classic = theme !== 'modern';
   const links = LINKS;
 
+  // Theme and links. Placed by width in the document, not with CSS order, so
+  // the keyboard meets them where the eye does.
+  const utilities = theme === 'modern' && !phone && (
+    <div className="top-utilities">
+      <HTMLSelect
+        className="theme-picker"
+        minimal
+        aria-label="Theme"
+        value={theme}
+        onChange={(event) => setTheme(event.currentTarget.value as Theme)}
+      >
+        {THEMES.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
+      </HTMLSelect>
+      <nav className="resource-links" aria-label="Project resources">
+        <a href={LINKS.guide} target="_blank" rel="noreferrer">Docs</a>
+        <a href={LINKS.source} target="_blank" rel="noreferrer">GitHub</a>
+      </nav>
+    </div>
+  );
+
+  // Never holds the armed state, Disconnect or Save to flash: those stay on the page.
+  const more = phone && (
+    <Popover
+      placement="bottom-end"
+      content={
+        <Menu>
+          {session !== null && (
+            <MenuItem icon="refresh" text="Re-read table" onClick={() => void session.refresh()} disabled={busy || phase === 'failed'} />
+          )}
+          {session !== null && <MenuDivider />}
+          <MenuDivider title="Theme" />
+          {THEMES.map((entry) => (
+            <MenuItem key={entry.id} icon={entry.id === theme ? 'tick' : 'blank'} text={entry.label}
+              onClick={() => setTheme(entry.id)} />
+          ))}
+          <MenuDivider />
+          <MenuItem icon="book" text="Docs" href={LINKS.guide} target="_blank" rel="noreferrer" />
+          <MenuItem icon="git-repo" text="GitHub" href={LINKS.source} target="_blank" rel="noreferrer" />
+        </Menu>
+      }
+    >
+      <Button className="more-button" minimal icon="more" aria-label="More" />
+    </Popover>
+  );
+
   return (
     <>
     {classic && <Desktop win={win} onOpen={() => setWin('maximized')} onAbout={openAbout} />}
@@ -287,18 +354,29 @@ export function App() {
           <Navbar.Heading>Aerial Kit <span className="brand-product">Configurator</span></Navbar.Heading>
         </Navbar.Group>
 
+        {!open && more}
+
+        {compactBar && utilities}
+
         {!open && (
-          <HTMLSelect
-            aria-label="Device"
-            className="device-select"
-            value={device}
-            onChange={(event) => setDevice(event.currentTarget.value as 'fc' | 'radio' | 'flash')}
-            disabled={busy || flashing}
-          >
-            <option value="fc">Flight controller</option>
-            <option value="radio">Radio module</option>
-            <option value="flash">Flash firmware</option>
-          </HTMLSelect>
+          <div className="device-nav" role="group" aria-label="Device">
+            {DEVICES.map((entry) => (
+              <Button
+                key={entry.id}
+                minimal
+                active={device === entry.id}
+                aria-current={device === entry.id ? 'page' : undefined}
+                aria-label={phone && entry.short !== undefined ? entry.label : undefined}
+                // A write in progress stays on screen, and a connected radio is
+                // left by its own Disconnect rather than by a stray tap here.
+                disabled={(busy || flashing || radioConnected) && device !== entry.id}
+                title={radioConnected && device !== entry.id ? 'Disconnect the radio first' : undefined}
+                onClick={() => setDevice(entry.id)}
+              >
+                {phone ? entry.short ?? entry.label : entry.label}
+              </Button>
+            ))}
+          </div>
         )}
         {!open && device === 'fc' && (
           <ConnectBar
@@ -326,9 +404,11 @@ export function App() {
                   Review edits ({staged})
                 </Button>
               )}
-              <Button minimal icon="refresh" onClick={() => void session.refresh()} disabled={busy || phase === 'failed'}>
-                Re-read table
-              </Button>
+              {!phone && (
+                <Button minimal icon="refresh" onClick={() => void session.refresh()} disabled={busy || phase === 'failed'}>
+                  Re-read table
+                </Button>
+              )}
               <Button
                 icon="floppy-disk"
                 intent={unsaved !== null && unsaved > 0 ? 'primary' : 'none'}
@@ -339,6 +419,7 @@ export function App() {
                 Save to flash{unsaved !== null && unsaved > 0 ? ` (${unsaved})` : ''}
               </Button>
               <Button icon="offline" onClick={() => void disconnect()}>Disconnect</Button>
+              {more}
             </div>
           </>
         )}
@@ -354,6 +435,7 @@ export function App() {
                 Read parameters
               </Button>
               <Button icon="offline" onClick={() => void disconnect()}>Disconnect</Button>
+              {more}
             </div>
           </>
         )}
@@ -367,23 +449,19 @@ export function App() {
             <div className="actions">
               <Button onClick={() => void foreign.poll()}>Re-read</Button>
               <Button icon="offline" onClick={() => void disconnect()}>Disconnect</Button>
+              {more}
             </div>
           </>
         )}
-        {theme === 'modern' && <HTMLSelect
-          className="theme-picker"
-          minimal
-          aria-label="Theme"
-          value={theme}
-          onChange={(event) => setTheme(event.currentTarget.value as Theme)}
-        >
-          {THEMES.map((entry) => <option key={entry.id} value={entry.id}>{entry.label}</option>)}
-        </HTMLSelect>}
-        {theme === 'modern' && <nav className="resource-links" aria-label="Project resources">
-          <a href={LINKS.guide} target="_blank" rel="noreferrer">Docs</a>
-          <a href={LINKS.source} target="_blank" rel="noreferrer">GitHub</a>
-        </nav>}
+        {!compactBar && utilities}
       </Navbar>
+
+      {phase === 'reading' && snapshot !== null && snapshot.readProgress !== null && snapshot.readProgress.total > 0 && (
+        <div className="reading-progress" role="progressbar" aria-label="Reading the board" aria-valuemin={0}
+          aria-valuemax={snapshot.readProgress.total} aria-valuenow={snapshot.readProgress.done}>
+          <ProgressBar stripes={false} value={snapshot.readProgress.done / snapshot.readProgress.total} />
+        </div>
+      )}
 
       {error !== null && connected && <Notice intent="danger" className="page-notice">{error}</Notice>}
 
@@ -396,9 +474,9 @@ export function App() {
           <ForeignWorkspace board={foreign} />
         </main>
       ) : device === 'radio' && !open ? (
-        <RadioApp serialAvailable={serialAvailable} />
+        <RadioApp serialAvailable={serialAvailable} onConnectedChange={setRadioConnected} />
       ) : device === 'flash' && !open ? (
-        <FlashApp serialAvailable={serialAvailable} onBusyChange={setFlashing} />
+        <FlashApp serialAvailable={serialAvailable} onBusyChange={setFlashing} makeLoader={simulation?.flashLoader} />
       ) : session === null || snapshot === null ? (
         <StartPage
           serialAvailable={serialAvailable}
@@ -564,6 +642,7 @@ function StartPage({
     <main className="start">
       <div className="start-body">
         <div className="window-caption" aria-hidden="true">Getting started</div>
+        <header className="section-heading"><h1>Get started</h1></header>
         {error !== null && <Notice intent="danger">{error}</Notice>}
         {!serialAvailable && (
           <Notice intent="warning">
@@ -576,7 +655,7 @@ function StartPage({
           <h2>Connect a flight controller</h2>
           <ol className="start-steps">
             <li>Flash the Aerial Kit firmware to your board. STM32 and ESP32 boards are supported, with more coming soon.</li>
-            <li>Plug the board in over USB. Props off.</li>
+            <li>Plug the board in over USB. <strong className="caution-text">Props off.</strong></li>
             <li>Pick <strong>USB serial</strong> above and press <strong>Connect</strong>, then choose the board's port.</li>
           </ol>
           <p className="muted">

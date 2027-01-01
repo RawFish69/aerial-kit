@@ -28,7 +28,7 @@ folder's `dist/`), or use a copy you were given.
 1. Note your binding phrase. Flashing erases it.
 2. Fit a 2.4 GHz antenna or a 50 Ω load. On a new board, flash the **Board diagnostic** first, antenna
    disconnected.
-3. In Chrome, Edge or Opera on a desktop, select **Device → Flash firmware** and choose the `.bin` file. The
+3. In Chrome, Edge or Opera on a desktop, select **Flash firmware** and choose the `.bin` file. The
    page checks its size and SHA-256 against the released manifest (release `9b48f01f`, ExpressLRS 4.1.0).
    For your own build, also give its `.json` manifest under **Advanced**.
 4. Read the warning, tick the box, press **Flash the TX and RX image** and choose the board. Keep it plugged
@@ -37,9 +37,9 @@ folder's `dist/`), or use a copy you were given.
 The write starts at `0x0` and replaces the partition table, binding, saved settings, Wi-Fi details, updates
 installed over Wi-Fi and the file system. Only the last 56 KiB (crash dumps) is left alone.
 
-**Choosing TX or RX:** set SW2, then unplug the board and plug it in again. The switch is only read at
+**Choosing TX or RX:** move SW2, then unplug the board and plug it in again. The switch is only read at
 power-up; no reflash is needed. TX shows a blue light and blinks once at start, RX a green one and blinks
-twice. If the light disagrees with the switch label, trust the light.
+twice. The board marks the switch only "TX/RX", not which position is which, so go by the light.
 
 **If flashing stops partway:** the board may not start, but the ESP32-S3's built-in bootloader cannot be
 overwritten. Unplug it, hold **BOOT** (SW1) while plugging it in, let go, and flash the same file again. If it
@@ -47,7 +47,7 @@ stops again, try another data cable or USB port and close other serial programs.
 
 ## Radio module Bench
 
-Select **Device → Radio module**, connect the native USB-CDC endpoint, and use the **Bench** panel below
+Select **Radio module**, connect the native USB-CDC endpoint, and use the **Bench** panel below
 the radio configuration pages. TX can stream bounded 150 Hz RC with a disarmed or explicitly confirmed
 arm sequence. RX can capture 16 channels, monitor link statistics and inject representative telemetry.
 The panel shows sent/captured rates, CRC, resync and framing counters and downloads the same values as
@@ -59,6 +59,39 @@ not expose pre-open DTR/RTS control, so a reset during open is possible; the dec
 and resynchronizes on `0xC8`.
 
 **Local bridge:** GitHub Pages serves HTTPS. Browsers can block an insecure `ws://` bridge from that page. Run the app locally with the loopback helper, or configure a trusted secure `wss://` endpoint using the [bridge guide](../apps/configurator/docs/BUILD-AND-DEPLOY.md). GitHub Pages hosts static assets and cannot run the bridge or firmware builds.
+
+## Design
+
+The default **Modern** theme takes one system from two references: Apple's
+[Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines)
+for look and hierarchy, and Material Design 3 for behaviour (window size
+classes as described for [Android](https://developer.android.com/develop/ui/compose/layouts/adaptive/use-window-size-classes),
+colour roles as named in [material-web](https://github.com/material-components/material-web/blob/main/docs/theming/color.md)).
+No Apple or Google fonts, icons, logos or code are used, and the page loads
+nothing from another server.
+
+| Topic | Choice |
+|---|---|
+| Layout | Compact (under 600 px): one column, tabs as a four-column grid. Medium (600–839 px): icon-and-label rail. Expanded (840 px and up): sidebar. Forms are one centred column. |
+| Navigation | Flight controller, Radio module and Flash firmware are a segmented switcher in the top bar. It locks during a write and while a radio is connected. On a phone the top row holds the board and its armed state, then Save to flash, Disconnect and a More menu (re-read, theme, links). |
+| Type | System font. 24 px page title, 17 px group title, 15 px body, 13 px secondary; nothing essential smaller. |
+| Colour | Named roles (surface, ink, accent, danger, warning, success), each fill with its own content colour. Light and dark follow the system. |
+| Spacing | 4 px grid; 8 px radius on controls, 12 px on groups; 44 px targets on touch screens. |
+| Buttons | Filled for the one main action, tonal for the rest, text for quiet ones; red and amber fills keep their meaning. |
+| Forms | Visible labels; parameters and settings are grouped rows with separators. |
+| Progress | Determinate bars for reading the table and writing firmware. |
+| Alerts | Inline, next to what caused them, with an icon and a title; colour is never the only signal. |
+
+Tokens and control skins are in `src/styles/modern.css`; layout shared by all
+themes is in `src/styles/base.css`; **Classic** and **OG** are in
+`src/styles/classic.css`. Icons are Blueprint's (Apache-2.0).
+
+### Looking at states without hardware
+
+`npm run dev`, then open `/dev/sim.html`. It runs the app with simulated
+devices: `?flash=ok|connect|chip|size|fail|reset|slow` for flashing,
+`?device=msp|inav|mavlink` behind **Local bridge**, and `?table=new` for
+parameters this app has never seen. It is not part of the production build.
 
 ## Run locally
 

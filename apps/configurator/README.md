@@ -230,7 +230,7 @@ still separate.
 
 ## Flashing firmware
 
-**Device → Flash firmware** chooses what a board runs and writes it over Web Serial with Espressif's
+**Flash firmware** chooses what a board runs and writes it over Web Serial with Espressif's
 `esptool-js` (pinned, Apache-2.0, loaded only when flashing). The one board today is the Aerial Kit ELRS USB
 TX Rev A3 (ESP32-S3). See [the flashing guide](../../docs/web-configurator.md#flash-the-rev-a3-radio).
 

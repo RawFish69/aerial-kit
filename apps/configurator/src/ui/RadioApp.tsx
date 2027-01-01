@@ -6,6 +6,7 @@ import { RadioSession, type BenchRequirementStatus, type RadioSnapshot } from '.
 import { DemoRadioTransport } from '../transport/demo-radio';
 import type { Transport } from '../transport/types';
 import { WebSerialTransport } from '../transport/webserial';
+import { PairStatus } from './PairStatus';
 import { Panel } from './panels';
 
 /** Logical native-USB CRSF rates for the Aerial Kit Rev A3 endpoints. */
@@ -35,7 +36,11 @@ function paramsFor(snapshot: RadioSnapshot | null): Parameter[] {
  * is its own device on its own port, so it has its own connection and page,
  * separate from the flight controller's.
  */
-export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
+export function RadioApp({ serialAvailable, onConnectedChange }: {
+  serialAvailable: boolean;
+  /** Told while a module is connected, so the page is not navigated away by accident. */
+  onConnectedChange?: (connected: boolean) => void;
+}) {
   const [kind, setKind] = useState<RadioKind>(serialAvailable ? 'serial-tx' : 'demo');
   const [session, setSession] = useState<RadioSession | null>(null);
   const [snapshot, setSnapshot] = useState<RadioSnapshot | null>(null);
@@ -55,6 +60,11 @@ export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
   const [benchInject, setBenchInject] = useState(true);
   const transport = useRef<Transport | null>(null);
   const [, tick] = useState(0);
+
+  useEffect(() => {
+    onConnectedChange?.(session !== null);
+    return () => onConnectedChange?.(false);
+  }, [session, onConnectedChange]);
 
   useEffect(() => {
     const t = setInterval(() => tick((n) => n + 1), 500);   // link age ticks over while idle
@@ -225,10 +235,6 @@ export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
     : isUnboundUid(s.uid) ? 'unbound (all zero UID)' : uidText(s.uid);
   const phrasePreview = phrase === '' ? 'unbound (all zero UID)' : uidText(bindingUid(phrase));
   const roleName = s?.role === 'rx' ? 'RX receiver' : s?.role === 'tx' ? 'TX transmitter' : 'radio module';
-  const phrasePairReady =
-    phraseEvidence?.tx !== null &&
-    phraseEvidence?.rx !== null &&
-    phraseEvidence?.tx === phraseEvidence?.rx;
 
   const row = (p: Parameter) => {
     switch (p.kind) {
@@ -359,12 +365,7 @@ export function RadioApp({ serialAvailable }: { serialAvailable: boolean }) {
             {' · '}RX <code>{phraseEvidence?.rx ?? 'not verified'}</code>
           </span>
         </div>
-        {phrasePairReady && (
-          <Callout intent="success">
-            TX and RX phrase-derived UIDs match. Reconnect both boards, confirm both UIDs again, then run the
-            two-board RF test.
-          </Callout>
-        )}
+        <PairStatus tx={phraseEvidence?.tx ?? null} rx={phraseEvidence?.rx ?? null} />
         <div className="radio-row binding-row">
           <label htmlFor="binding-uid">Direct UID</label>
           <InputGroup id="binding-uid" value={uidInput} disabled={!allow || busy}

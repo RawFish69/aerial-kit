@@ -1309,7 +1309,8 @@ function groupLabel(row: ParameterRow): { key: string; label: string } {
   if (row.meta === null) {
     return { key: 'undescribed', label: 'Not described by the board' };
   }
-  const heading = groupHeading(row.meta.group);
+  // Group 0 is the board saying it put the row in no group.
+  const heading = row.meta.group === 0 ? 'No group' : groupHeading(row.meta.group);
   if (heading === null) {
     return {
       key: `group:${row.meta.group}`,
@@ -1388,7 +1389,7 @@ function ParameterLine({
     <Fragment>
       <tr className={staged ? 'edited' : undefined}>
         <td className="name">
-          <div className="name">{row.name}</div>
+          <div className="name" title={row.name}>{row.name}</div>
         </td>
         <td className="notes">
           {meta !== null && meta.help !== null && (

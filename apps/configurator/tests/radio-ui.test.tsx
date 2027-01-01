@@ -8,7 +8,7 @@ describe('the radio module page', () => {
   it('is its own device: connect the demo radio, read its menu, change a setting only when allowed', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Device' }), 'radio');
+    await user.click(screen.getByRole('button', { name: 'Radio module' }));
     // The flight controller's connection controls are gone; the radio has its own.
     expect(screen.queryByRole('button', { name: /^Connect$/ })).toBeNull();
     await user.selectOptions(screen.getByRole('combobox', { name: 'Radio connection' }), 'demo');
@@ -20,6 +20,11 @@ describe('the radio module page', () => {
     expect(screen.getByText('TX Power')).toBeInTheDocument();       // a folder
     expect(screen.getByText('4.1.0 AK-A3')).toBeInTheDocument();    // an info field
     expect(screen.getByText('Binding and Wi-Fi')).toBeInTheDocument();
+    expect(screen.queryByText(/UIDs match/)).toBeNull();
+    expect(screen.getByText(/Not verified yet/)).toBeInTheDocument();
+    // A connected module is left by its own Disconnect, not by a stray tap on the switcher.
+    expect(screen.getByRole('button', { name: 'Flight controller' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Flash firmware' })).toBeDisabled();
     expect(screen.getByText('Bench')).toBeInTheDocument();
     expect(screen.getByText(/TX transmitter/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Enable module Wi-Fi' })).toBeInTheDocument();
@@ -61,7 +66,7 @@ describe('the radio module page', () => {
   it('drives the TX from the Bench page with explicit arm confirmation and safe stop', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Device' }), 'radio');
+    await user.click(screen.getByRole('button', { name: 'Radio module' }));
     await user.selectOptions(screen.getByRole('combobox', { name: 'Radio connection' }), 'demo');
     await user.click(screen.getByRole('button', { name: /Connect radio/ }));
     await screen.findByText(DEMO_RADIO_NAME, {}, { timeout: 4000 });
@@ -90,7 +95,7 @@ describe('the radio module page', () => {
   it('captures live RX channels and telemetry injection evidence without claiming an RF link', async () => {
     const user = userEvent.setup();
     render(<App />);
-    await user.selectOptions(screen.getByRole('combobox', { name: 'Device' }), 'radio');
+    await user.click(screen.getByRole('button', { name: 'Radio module' }));
     await user.selectOptions(screen.getByRole('combobox', { name: 'Radio connection' }), 'demo-rx');
     await user.click(screen.getByRole('button', { name: /Connect radio/ }));
     await screen.findByText(DEMO_RADIO_RX_NAME, {}, { timeout: 4000 });
