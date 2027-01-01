@@ -291,6 +291,8 @@ idles). `swarm_formation_node` reports on `/swarm/status`. Tests: `sim_py/tests/
 - **Inertia:** the procedural airframes' inertias are research defaults. The
   micro quad's comes from CAD plus an assumed battery.
 - **Drag** is linear; there are no aerodynamic moments.
+- **IMU:** the firmware-in-the-loop IMU is clean unless asked. Noise, bias,
+  drift and motor vibration are opt-in ([`IMU_ERRORS.md`](IMU_ERRORS.md)).
 - **Gyroscopic coupling** is reduced by the display-rate shaft.
 - **Crashes:** there is no damage model. A 40 m/s ground strike bounces and
   tumbles the airframe rather than breaking it. The multirotor models use
