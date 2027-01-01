@@ -366,8 +366,8 @@ static int bno055_read(const ak_bus_t *bus, ak_imu_sample_t *sample)
     for (int axis = 0; axis < 3; axis++) {
         const unsigned a = (unsigned)(axis * 2);
         const unsigned g = (unsigned)(12 + axis * 2);
-        sample->accel[axis] = to_float_signed_le(raw[a], raw[a + 1]) /
-                              BNO055_ACCEL_LSB_PER_G;
+        sample->accel[axis] = -to_float_signed_le(raw[a], raw[a + 1]) /
+                              BNO055_ACCEL_LSB_PER_G; /* the gravity direction, not the specific force the chip measures: see ak_imu.h */
         sample->gyro[axis] = to_float_signed_le(raw[g], raw[g + 1]) /
                              BNO055_GYRO_LSB_PER_RADS;
     }

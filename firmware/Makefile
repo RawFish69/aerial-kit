@@ -38,7 +38,7 @@ LDFLAGS := -T $(LDSCRIPT) -nostdlib -Wl,--gc-sections -Wl,-Map=$(OUT)/$(PRODUCT)
 LIBS := -lgcc
 
 .DEFAULT_GOAL := all
-.PHONY: all check check-estimator size clean FORCE
+.PHONY: all check check-estimator check-imu size clean FORCE
 all: $(OUT)/$(PRODUCT).bin $(OUT)/$(PRODUCT).hex size
 -include $(DEPS)
 
@@ -69,5 +69,10 @@ check-estimator:
 	@mkdir -p build/host
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Isrc/core -Isrc/core/flight -Isrc/core/filter -Isrc/core/sensors tools/host/test_estimator_drift.c $(HOST_SRCS) -lm -o build/host/test_estimator_drift
 	build/host/test_estimator_drift
+# Every IMU driver read with a chip's sign, through alignment and the estimator.
+check-imu:
+	@mkdir -p build/host
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Isrc/core -Isrc/core/flight -Isrc/core/filter -Isrc/core/sensors tools/host/test_imu_sign.c $(HOST_SRCS) -lm -o build/host/test_imu_sign
+	build/host/test_imu_sign
 clean:
 	@python3 -c 'from pathlib import Path; import shutil; p=Path("$(OUT)").resolve(); root=Path.cwd().resolve(); assert p != root and root in p.parents, "OUT must be a child of firmware/"; shutil.rmtree(p, ignore_errors=True)'

@@ -215,7 +215,7 @@ static int mpu_read(const ak_bus_t *bus, ak_imu_sample_t *sample)
         uint16_t a = (uint16_t)((uint16_t)raw[axis * 2] << 8 | raw[axis * 2 + 1]);
         uint16_t g = (uint16_t)((uint16_t)raw[8 + axis * 2] << 8 |
                                 raw[8 + axis * 2 + 1]);
-        sample->accel[axis] = to_float_signed(a) / MPU_ACCEL_LSB_PER_G;
+        sample->accel[axis] = -to_float_signed(a) / MPU_ACCEL_LSB_PER_G; /* the gravity direction, not the specific force the chip measures: see ak_imu.h */
         sample->gyro[axis] = ak_deg2rad(to_float_signed(g) /
                                         MPU_GYRO_LSB_PER_DPS);
     }

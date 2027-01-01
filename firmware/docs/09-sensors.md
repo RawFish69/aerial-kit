@@ -18,6 +18,16 @@ and the board drives the chip select. That is what makes the whole driver
 testable against a register file in a test, and it is why adding a second IMU
 is a table entry plus a register map rather than a new abstraction.
 
+## The accelerometer's sign
+
+A chip reports specific force, +1 g on the axis that points up. The flight core's
+`accel` is the opposite - the gravity direction, z = +1 with the board level - and
+a rotation cannot supply a minus sign, so each driver negates the accelerometer
+when it converts counts to g, and the gyro is left alone. The reasoning is in
+`src/core/sensors/ak_imu.h`, and `make check-imu` tests it. For mounting: with the
+chip's x toward the nose, y to the left and z out of the face, a board lying flat
+face up needs `align_roll_deg 180` (a half turn about x).
+
 ## The parts
 
 Six names, three drivers, one table: a board asks for "an IMU on this bus" and

@@ -338,8 +338,10 @@ static int lsm6dso_read(const ak_bus_t *bus, ak_imu_sample_t *sample)
         uint16_t a = (uint16_t)(6 + axis * 2);
         sample->gyro[axis] = ak_deg2rad(to_float_signed_le(raw[g], raw[g + 1]) *
                                         LSM6DSO_GYRO_DPS_PER_LSB);
+        /* The gravity direction, not the specific force the chip measures:
+         * see ak_imu.h. */
         sample->accel[axis] =
-            to_float_signed_le(raw[a], raw[a + 1]) / LSM6DSO_ACCEL_LSB_PER_G;
+            -to_float_signed_le(raw[a], raw[a + 1]) / LSM6DSO_ACCEL_LSB_PER_G;
     }
     sample->valid = 1;
     return 0;
