@@ -3,10 +3,10 @@
 # The checks that fail when the app and the firmware stop agreeing.
 #
 # Every one of these exists because the two halves drifted and nothing noticed.
-# They are run together because they are the same failure seen from three sides:
+# They are run together because they are the same failure seen from four sides:
 # a claim about the firmware that the firmware no longer supports, a table the
-# board has outgrown, and a message definition that disagrees with the dialect
-# ArduPilot and PX4 actually publish.
+# board has outgrown, and a message definition that disagrees with the
+# dialect ArduPilot and PX4 actually publish.
 #
 # Run from `apps/configurator`:  npm run verify:drift
 #

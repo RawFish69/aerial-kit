@@ -2,16 +2,16 @@
   "captured_from": "aerialkit-sim",
   "protocol_version": 1,
   "product": "aerialkit-f405",
-  "parameter_count": 51,
+  "parameter_count": 84,
   "frames": {
     "hello": {
       "request": "aa550101009dc8",
-      "reply": "aa5501811c0161657269616c6b69742d663430350033003000c1010000920638cf8981",
+      "reply": "aa5501811c0161657269616c6b69742d663430350054003000c10100003afbb0a8e47a",
       "note": "version, product, parameter count"
     },
     "status": {
       "request": "aa550105005904",
-      "reply": "aa550185160101030b7d00d8ff84038768111f3f0ef90228283c3c8598",
+      "reply": "aa5501851e0101030b7d00d8ff84038768111f3f0ef90228283c3c00000000000000007d3d",
       "note": "flight state, link, fix, attitude, position, motors"
     },
     "param_get_0": {
@@ -20,7 +20,7 @@
       "note": "the first parameter"
     },
     "param_get_past_end": {
-      "request": "aa550102013315a9",
+      "request": "aa550102015454b5",
       "reply": "aa55018201015e84",
       "note": "an index one past the table: status 1, and nothing else"
     },
@@ -56,8 +56,8 @@
     },
     "log_get_0": {
       "request": "aa5501070200001084",
-      "reply": "aa5501875800d00700000000c80000000000000000000000000000000000000000000000000000000000000000003c021000000000000000005a00baff0b00d300e90001010101017b093d002efb370208000cde38f909f503817f733eef9f",
-      "note": "one 87-byte record"
+      "reply": "aa5501875c00d00700000000c80000000000000000000000000000000000000000000000000000000000000000003c02d000000000000000005a00baff0b00d300e90001010101017b093d002efb370208000cde38f909f503817f733e1a807febe445",
+      "note": "one 91-byte record"
     },
     "log_source_absent": {
       "request": "aa5501090109fdce",
@@ -298,33 +298,198 @@
     },
     {
       "index": 45,
-      "name": "velocity_channel",
-      "value": "0"
+      "name": "rate_ff_roll",
+      "value": "0.000"
     },
     {
       "index": 46,
-      "name": "wing_cruise_mps",
-      "value": "20.0"
+      "name": "rate_ff_pitch",
+      "value": "0.000"
     },
     {
       "index": 47,
+      "name": "rate_ff_yaw",
+      "value": "0.000"
+    },
+    {
+      "index": 48,
+      "name": "iterm_relax_hz",
+      "value": "0"
+    },
+    {
+      "index": 49,
+      "name": "rate_center_dps",
+      "value": "0"
+    },
+    {
+      "index": 50,
+      "name": "rate_expo",
+      "value": "0.00"
+    },
+    {
+      "index": 51,
+      "name": "tpa_rate",
+      "value": "0"
+    },
+    {
+      "index": 52,
+      "name": "tpa_breakpoint",
+      "value": "0.50"
+    },
+    {
+      "index": 53,
+      "name": "rc_smooth",
+      "value": "0"
+    },
+    {
+      "index": 54,
+      "name": "rc_smooth_hz",
+      "value": "0"
+    },
+    {
+      "index": 55,
+      "name": "rc_smooth_factor",
+      "value": "30"
+    },
+    {
+      "index": 56,
+      "name": "rate_ffd_roll",
+      "value": "0.0000"
+    },
+    {
+      "index": 57,
+      "name": "rate_ffd_pitch",
+      "value": "0.0000"
+    },
+    {
+      "index": 58,
+      "name": "rate_ffd_yaw",
+      "value": "0.0000"
+    },
+    {
+      "index": 59,
+      "name": "ff_smooth_factor",
+      "value": "65"
+    },
+    {
+      "index": 60,
+      "name": "ff_jitter_factor",
+      "value": "7"
+    },
+    {
+      "index": 61,
+      "name": "ff_boost",
+      "value": "15"
+    },
+    {
+      "index": 62,
+      "name": "ff_max_rate_limit",
+      "value": "90"
+    },
+    {
+      "index": 63,
+      "name": "rate_kd_max_roll",
+      "value": "0.0000"
+    },
+    {
+      "index": 64,
+      "name": "rate_kd_max_pitch",
+      "value": "0.0000"
+    },
+    {
+      "index": 65,
+      "name": "rate_kd_max_yaw",
+      "value": "0.0000"
+    },
+    {
+      "index": 66,
+      "name": "d_max_gain",
+      "value": "0"
+    },
+    {
+      "index": 67,
+      "name": "d_max_advance",
+      "value": "35"
+    },
+    {
+      "index": 68,
+      "name": "anti_gravity_gain",
+      "value": "0"
+    },
+    {
+      "index": 69,
+      "name": "anti_gravity_cutoff_hz",
+      "value": "5"
+    },
+    {
+      "index": 70,
+      "name": "anti_gravity_p_gain",
+      "value": "100"
+    },
+    {
+      "index": 71,
       "name": "manual_channel",
       "value": "0"
     },
     {
-      "index": 48,
+      "index": 72,
       "name": "manual_rate",
       "value": "1.00"
     },
     {
-      "index": 49,
+      "index": 73,
       "name": "fs_recover_ms",
       "value": "700"
     },
     {
-      "index": 50,
+      "index": 74,
       "name": "fs_stick_threshold",
       "value": "0.10"
+    },
+    {
+      "index": 75,
+      "name": "ctrl_active",
+      "value": "0"
+    },
+    {
+      "index": 76,
+      "name": "sup_sat_level",
+      "value": "0.95"
+    },
+    {
+      "index": 77,
+      "name": "sup_sat_ms",
+      "value": "500"
+    },
+    {
+      "index": 78,
+      "name": "sup_rate_err_dps",
+      "value": "200"
+    },
+    {
+      "index": 79,
+      "name": "sup_rate_ms",
+      "value": "300"
+    },
+    {
+      "index": 80,
+      "name": "sup_att_err_deg",
+      "value": "45"
+    },
+    {
+      "index": 81,
+      "name": "sup_deadline_us",
+      "value": "500"
+    },
+    {
+      "index": 82,
+      "name": "ctrl_channel",
+      "value": "0"
+    },
+    {
+      "index": 83,
+      "name": "ctrl_shadow",
+      "value": "0"
     }
   ],
   "anomalies": [

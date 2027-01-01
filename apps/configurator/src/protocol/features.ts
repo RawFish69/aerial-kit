@@ -32,6 +32,13 @@ export const enum Feature {
   MISSION = 1 << 11,
   PERF = 1 << 12,
   MOTOR_TELEMETRY = 1 << 13,
+  /**
+   * STATUS and telemetry carry the arming word: why the aircraft would not arm,
+   * every reason at once, as an 8-byte tail (`docs/16-protocol.md`, "The arming
+   * word"). The bit and the tail are written together, so a board that sets
+   * this bit always sends 30 bytes and one that clears it always sends 22.
+   */
+  ARM_FLAGS = 1 << 14,
 }
 
 /**
@@ -73,6 +80,7 @@ export const FEATURE_NAMES: ReadonlyArray<{ readonly bit: Feature; readonly name
    */
   { bit: Feature.PERF, name: 'PERF' },
   { bit: Feature.MOTOR_TELEMETRY, name: 'MOTOR_TELEMETRY' },
+  { bit: Feature.ARM_FLAGS, name: 'ARM_FLAGS' },
 ];
 
 export function featureNames(capabilities: Capabilities): readonly string[] {

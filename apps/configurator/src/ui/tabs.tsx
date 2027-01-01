@@ -1,11 +1,21 @@
 import { Button } from '@blueprintjs/core';
 import type { ReactNode } from 'react';
 import { Feature, reasonFor } from '../protocol/features';
+import type { CalibrateVerb, LogSource, MissionVerb } from '../protocol/constants';
+import type { OutputTestRequest } from '../protocol/messages';
 import type { SessionSnapshot } from '../session/types';
 import { AttitudeView } from './views/Attitude';
-import { OutputsView, Sticks } from './views/Controls';
+import { BlackboxView } from './views/Blackbox';
+import { CalibrationView } from './views/Calibration';
+import { MotorSpeedPanel, OutputTestPanel, OutputsView, Sticks } from './views/Controls';
+import { BackupView } from './views/Backup';
+import { FirmwareView } from './views/Firmware';
+import { BLURBS, GroupView } from './views/Group';
+import { MissionView } from './views/Mission';
 import { ParametersView } from './views/Parameters';
+import { PreflightView } from './views/Preflight';
 import {
+  ArmingPanel,
   DiagnosticsPanel,
   IdentityPanel,
   LivePanel,
@@ -84,9 +94,89 @@ export interface WorkspaceProps {
   readonly onWatchSensors: (on: boolean) => void;
   /** One full round over every sensor topic now. */
   readonly onReadSensors: () => void;
+  /**
+   * Whether the Motors tab should be polling `motor telemetry`. Same contract
+   * as `onWatchRc`, with one addition: on nearly every board this is a watch
+   * that will not start, because the capability bit is clear and the session's
+   * `watchMotors` refuses. The panel says so where the numbers would be.
+   */
+  readonly onWatchMotors: (on: boolean) => void;
+  /** One `motor telemetry` exchange now. */
+  readonly onReadMotors: () => void;
+  /**
+   * The outputs' three acts, and **none of them is a `watch`**.
+   *
+   * The descriptor list is the shape of the aircraft rather than a reading that
+   * goes stale — how many pads, which are servos, which are reversed does not
+   * change while a person watches it — so there is no interval here, the same
+   * way the blackbox has none. What the two one-shot calls below do is *drive*,
+   * and neither is a subscription: a hold is ended by the board's own timeout
+   * or by the stop that follows a released button, not by a timer this page
+   * owns.
+   */
+  readonly onRefreshOutputs: () => void;
+  readonly onOutputTest: (request: OutputTestRequest) => void;
+  readonly onStopOutputs: () => void;
   /** Whether a view is drawing the attitude live (speeds up the status poll).
    *  Memoised by `App`, for the same reason as `onWatchRc`. */
   readonly onWatchAttitude: (on: boolean) => void;
+  /**
+   * Read the board's preflight checklist. A one-shot read, not a watch — see
+   * `PreflightView` for why a checklist is asked for rather than polled.
+   */
+  readonly onReadPreflight: () => void;
+  /**
+   * The mission's two acts, and **the read is a one-shot while the verbs are
+   * not** — but neither is a `watch`. A mission changes when a person asks it
+   * to or when the flight loop acts, and this app offers no subscription to the
+   * second, so there is no interval here for the same reason the checklist has
+   * none: polling would draw a page of counters moving under a person's eyes
+   * while the facts that matter — requested, flying — only move when something
+   * acts.
+   */
+  readonly onReadMission: () => void;
+  readonly onMission: (verb: MissionVerb) => void;
+  /**
+   * The calibration wizard's four acts.
+   *
+   * **The watch is the interesting one and it is not like the others.** The
+   * Receiver's and the Sensors' watches are polls this page runs because the
+   * thing it draws changes; a calibration watch is a session the *board* is
+   * running, and this page follows it because a 500-sample measurement is over
+   * in half a second and a person watching a still screen would reasonably
+   * conclude nothing happened. It stops on its own when the board says the
+   * session ended — the panel is not allowed to own a session, so the interval
+   * lives in `AerialKitSession` and is ended there.
+   *
+   * `onCalibrate` carries the verb and, for the two that take one, a face and a
+   * millivolt reading. It is one prop rather than four because the board has one
+   * opcode: `calibrate gyro`, `calibrate accel 3` and `calibrate vbat 12600` are
+   * the same command with different arguments, and four props would suggest four
+   * routes where there is one.
+   */
+  readonly onCalibrate: (verb: CalibrateVerb, face?: number, mv?: number) => void;
+  readonly onAbortCalibration: () => void;
+  readonly onReadCalibration: () => void;
+  readonly onWatchCalibration: (on: boolean) => void;
+  /**
+   * The blackbox's five acts, and note that none of them is a `watch`.
+   *
+   * Every other view here starts and stops a poll from an effect, because the
+   * thing it draws is changing. A log is a recording that has already stopped
+   * changing, so there is nothing to subscribe to: the tab asks once, on a
+   * click, and the session keeps what came back. Adding a `watchLog` would put
+   * an interval on a page whose whole point is that it does not poll.
+   *
+   * **`onStreamLog` is not a `watch` either, though it is the one that pushes.**
+   * A watch is an interval the view owns and stops when it unmounts; a stream
+   * is a range asked for once and ended by the board's own `DONE` frame. What
+   * the two share is only the direction of the bytes.
+   */
+  readonly onSelectLog: (source: LogSource) => void;
+  readonly onRefreshLogCount: () => void;
+  readonly onReadLog: (count: number) => void;
+  readonly onStreamLog: (count: number) => void;
+  readonly onStopLog: () => void;
 }
 
 /** The board's `airframe` parameter, once the table has been read. */
@@ -103,6 +193,15 @@ export interface Tab {
    *  sentence. Never a bare absence. */
   readonly unavailable?: (snapshot: SessionSnapshot) => string | null;
   readonly families: readonly Family[];
+  /**
+   * Set on the parameter-driven tabs: which `ak_param_group_t` this tab is.
+   *
+   * Here so that the rail and the prose cannot come apart. `BLURBS` is keyed by
+   * these numbers, and a test walks this array rather than a second list of the
+   * same six — a group tab whose paragraph went missing, or a paragraph for a
+   * group with no tab, is a test failure rather than a quiet nothing on screen.
+   */
+  readonly group?: number;
   readonly render: (props: WorkspaceProps) => ReactNode;
 }
 
@@ -182,6 +281,84 @@ export const TABS: readonly Tab[] = [
     families: ['aerialkit'],
     render: ({ snapshot, actions, busy, reviewEdits, onReviewEditsConsumed }) => <ParametersView snapshot={snapshot} actions={actions} busy={busy} reviewEdits={reviewEdits} onReviewEditsConsumed={onReviewEditsConsumed} />,
   },
+
+  // ---- the parameter-driven tabs ----------------------------------------
+  //
+  // One group of the board's own table, drawn as a tab. The same rows
+  // `Parameters` draws, narrowed by the group byte the board sent — not a
+  // second table and not a curated list.
+  //
+  // **In `ak_param_group_t`'s own order, not in order of interest.** The rail
+  // is the same rail on every board, so a person who learns that Arming is the
+  // fourth tab keeps that after swapping boards, and a board whose group has no
+  // rows keeps its tab in place saying so rather than having the rail reshuffle
+  // around it.
+  //
+  // **Written out rather than generated from a list**, so that
+  // `tools/check-tabs.py` — which reads this array for its `id` and `label` —
+  // sees the whole rail. A spread would put six tabs in the app and six fewer
+  // in the table that is supposed to be the same list.
+  //
+  // None of them has an `unavailable`, and that is deliberate: the group byte
+  // arrives in `param info`, and a board that cannot describe its table gets
+  // that sentence *on each of these tabs* rather than a disabled rail. The
+  // missing half is the board's metadata, which is a fact about the table and
+  // not about any one group of it.
+  {
+    id: 'rates',
+    group: 1,
+    label: 'Rates',
+    families: ['aerialkit'],
+    render: ({ snapshot, actions, busy }) => (
+      <GroupView snapshot={snapshot} actions={actions} busy={busy} group={1} blurb={BLURBS[1] ?? null} />
+    ),
+  },
+  {
+    id: 'angle',
+    group: 2,
+    label: 'Angle',
+    families: ['aerialkit'],
+    render: ({ snapshot, actions, busy }) => (
+      <GroupView snapshot={snapshot} actions={actions} busy={busy} group={2} blurb={BLURBS[2] ?? null} />
+    ),
+  },
+  {
+    id: 'arming',
+    group: 3,
+    label: 'Arming',
+    families: ['aerialkit'],
+    render: ({ snapshot, actions, busy }) => (
+      <GroupView snapshot={snapshot} actions={actions} busy={busy} group={3} blurb={BLURBS[3] ?? null} />
+    ),
+  },
+  {
+    id: 'mixer',
+    group: 5,
+    label: 'Airframe & Mixer',
+    families: ['aerialkit'],
+    render: ({ snapshot, actions, busy }) => (
+      <GroupView snapshot={snapshot} actions={actions} busy={busy} group={5} blurb={BLURBS[5] ?? null} />
+    ),
+  },
+  {
+    id: 'power',
+    group: 7,
+    label: 'Power',
+    families: ['aerialkit'],
+    render: ({ snapshot, actions, busy }) => (
+      <GroupView snapshot={snapshot} actions={actions} busy={busy} group={7} blurb={BLURBS[7] ?? null} />
+    ),
+  },
+  {
+    id: 'failsafe',
+    group: 8,
+    label: 'Failsafe',
+    families: ['aerialkit'],
+    render: ({ snapshot, actions, busy }) => (
+      <GroupView snapshot={snapshot} actions={actions} busy={busy} group={8} blurb={BLURBS[8] ?? null} />
+    ),
+  },
+
   {
     id: 'identity',
     label: 'Identity',
@@ -259,50 +436,234 @@ export const TABS: readonly Tab[] = [
   },
   {
     id: 'motors',
-    label: 'Motors',
+    label: 'Motors & Servos',
     families: ['aerialkit'],
-    // The live outputs come from STATUS, which every board answers. Testing a
-    // motor needs `output info` and a motor-test opcode that do not exist yet;
-    // the view says so instead of offering a button.
-    render: ({ snapshot, onWatchAttitude }) => (
-      <OutputsView live={snapshot.live} airframe={airframeOf(snapshot)} onWatch={onWatchAttitude} />
+    // Opens for any board, like the Receiver and the Sensors. The live levels
+    // come from STATUS, which every protocol version answers, so there is
+    // always something true to draw; the descriptor list and the test are
+    // gated *inside* the panel, each with its own sentence naming whichever of
+    // the two opcodes this board does not answer.
+    //
+    // **Not an `unavailable` field, and that is the interesting choice.** This
+    // is the one tab whose missing half is dangerous rather than merely empty —
+    // a person who opened it and found nothing might go looking for another way
+    // to spin a motor. Leaving it open, with the refusal written where the
+    // button would be, is the safer of the two: it names the firmware's gate
+    // and says this app has not sent the opcode.
+    // No `nowMs`: this panel no longer draws a countdown. It printed one
+    // against the page's once-a-second clock and the browser check caught it
+    // claiming "another 1313 ms" about the firmware's 500 ms window — a number
+    // the board never said. It states the window it was given instead.
+    render: ({
+      snapshot,
+      busy,
+      nowMs,
+      onWatchAttitude,
+      onRefreshOutputs,
+      onOutputTest,
+      onStopOutputs,
+      onWatchMotors,
+      onReadMotors,
+    }) => (
+      <div className="stack" style={{ marginTop: 0 }}>
+        <OutputsView live={snapshot.live} airframe={airframeOf(snapshot)} onWatch={onWatchAttitude} />
+        {/* What the ESCs answered, under what the flight core is writing. The
+            reason is computed here rather than inside the panel so that the
+            panel, the session's own refusal and the capability list all read
+            the same word. */}
+        <MotorSpeedPanel
+          motors={snapshot.motors}
+          nowMs={nowMs}
+          busy={busy}
+          reason={reasonFor(
+            snapshot.identity?.features ?? null,
+            Feature.MOTOR_TELEMETRY,
+            'motor telemetry',
+          )}
+          onWatch={onWatchMotors}
+          onRead={onReadMotors}
+        />
+        <OutputTestPanel
+          outputs={snapshot.outputs}
+          busy={busy}
+          reason={
+            reasonFor(snapshot.identity?.features ?? null, Feature.OUTPUT_INFO, 'output info') ??
+            reasonFor(snapshot.identity?.features ?? null, Feature.OUTPUT_TEST, 'output test')
+          }
+          // Unknown is not disarmed. `live.armed` is 'unknown' whenever the
+          // last status is older than the staleness bound, and a board that
+          // armed since would look exactly like one that had not — so the
+          // button stays shut on both.
+          disarmed={snapshot.live.armed === 'disarmed'}
+          onRefresh={onRefreshOutputs}
+          onTest={onOutputTest}
+          onStop={onStopOutputs}
+        />
+      </div>
     ),
   },
   {
     id: 'blackbox',
     label: 'Blackbox',
     families: ['aerialkit'],
-    unavailable: () => 'this app has no log viewer yet — `log get` already carries the records, so this one needs no firmware change',
-    render: () => null,
+    // Opens for any board, like the Receiver and Sensors: `log info`, `log get`
+    // and `log source` are version-1 opcodes with no capability bit, so there is
+    // nothing to wait for. A device with no log reader answers, and the answer is
+    // the interesting part — `log source` returns a refusal the panel shows in
+    // the board's own terms, which is more useful than a rail that guessed.
+    render: ({
+      snapshot,
+      busy,
+      nowMs,
+      onSelectLog,
+      onRefreshLogCount,
+      onReadLog,
+      onStreamLog,
+      onStopLog,
+    }) => (
+      <BlackboxView
+        log={snapshot.log}
+        busy={busy}
+        nowMs={nowMs}
+        // The stream is the one thing on this tab the board has to *claim*: it
+        // is a `0x11` opcode behind a capability bit, unlike `log get`. A board
+        // that does not answer it is not broken — the read still works one
+        // record at a time — so this is a disabled button carrying the reason
+        // rather than a tab that cannot open.
+        streamReason={reasonFor(
+          snapshot.identity?.features ?? null,
+          Feature.LOG_STREAM,
+          'log stream',
+        )}
+        onSelect={onSelectLog}
+        onRefreshCount={onRefreshLogCount}
+        onRead={onReadLog}
+        onStream={onStreamLog}
+        onStop={onStopLog}
+      />
+    ),
   },
   {
     id: 'backup',
     label: 'Backup',
     families: ['aerialkit'],
-    unavailable: () =>
-      'back up and restore of the parameter table are in Parameters (a JSON file); replaying the firmware’s own `name=value` lines is not built yet',
-    render: () => null,
+    // Opens for any board, like the Receiver and Sensors. A board whose table
+    // has not been read has nothing to write, and the tab says that rather than
+    // standing disabled — the same reading the group tabs give.
+    //
+    // **This is the only backup surface in the app.** `Parameters` used to
+    // carry its own export/import in a JSON shape this app invented, and it is
+    // gone: two buttons producing two files, one of which only this page can
+    // open, is how a person ends up holding a backup that outlives nothing. The
+    // firmware's `name=value` format is what the console writes to flash and
+    // what `ak_params_deserialize` reads, and it is what is here now.
+    render: ({ snapshot, actions, busy }) => (
+      <BackupView snapshot={snapshot} actions={actions} busy={busy} />
+    ),
   },
   {
     id: 'preflight',
     label: 'Preflight',
     families: ['aerialkit'],
-    unavailable: notBuilt('preflight', Feature.PREFLIGHT),
-    render: () => null,
+    // Opens for any board, like the Receiver and the Sensors, and for the same
+    // reason: the board is asked and the panel reports its answer in the
+    // board's own terms. A firmware that predates the capability bit answers
+    // `0x7F`, and the panel says *that* — which is the useful sentence, and one
+    // this rail could not produce without guessing on the board's behalf.
+    //
+    // **Opened rather than greyed out, and this is the one tab where the choice
+    // is about what a person would do next.** A disabled Preflight tab with
+    // "your firmware does not answer this" on it tells somebody their aircraft
+    // is unchecked and gives them nowhere to go; the open tab says the same
+    // sentence, then points at the console, which has the command on every
+    // build. Same reasoning as the Motors tab below.
+    render: ({ snapshot, busy, nowMs, onReadPreflight }) => (
+      <div className="stack" style={{ marginTop: 0 }}>
+        {/* The summary first, the checklist underneath. The arming word is
+            STATUS's own sentence and needs no read; the checklist is a walk.
+            A person with a blocked aircraft wants the list of blockers before
+            the evidence for each one. */}
+        <ArmingPanel live={snapshot.live} />
+        <PreflightView
+          preflight={snapshot.preflight}
+          nowMs={nowMs}
+          busy={busy}
+          reason={reasonFor(snapshot.identity?.features ?? null, Feature.PREFLIGHT, 'preflight')}
+          onRead={onReadPreflight}
+        />
+      </div>
+    ),
+  },
+  {
+    id: 'calibration',
+    label: 'Calibration',
+    families: ['aerialkit'],
+    // Opens for any board, like the Receiver and the Sensors, and for a reason
+    // that matters more here: a person with a board that cannot calibrate still
+    // needs to know *how* it calibrates, and `docs/06-console.md` gives every
+    // build the console commands. A disabled tab would leave them with a
+    // sentence about an opcode and nowhere to go.
+    //
+    // **This is the one tab from which a number can end up wrong in a way that
+    // costs an aircraft**, so the board's own refusals — `ARMED`, `IMPLAUSIBLE`,
+    // `NO_SAMPLES` — are drawn as readings rather than as errors, and the write
+    // gate is shown rather than enforced here. The panel states the numbers went
+    // into the parameter table and that `save` is a separate act, because a
+    // calibration that a person believes is permanent and is not is the way this
+    // goes wrong twice.
+    render: ({ snapshot, busy, nowMs, onCalibrate, onAbortCalibration, onReadCalibration, onWatchCalibration }) => (
+      <CalibrationView
+        calibration={snapshot.calibration}
+        nowMs={nowMs}
+        busy={busy}
+        reason={reasonFor(snapshot.identity?.features ?? null, Feature.CALIBRATE, 'calibrate')}
+        // Unknown is not disarmed. Same reading as the Motors tab: a board that
+        // armed since the last status frame would look exactly like one that had
+        // not, so the buttons stay shut on both.
+        disarmed={snapshot.live.armed === 'disarmed'}
+        onCalibrate={onCalibrate}
+        onAbort={onAbortCalibration}
+        onRead={onReadCalibration}
+        onWatch={onWatchCalibration}
+      />
+    ),
   },
   {
     id: 'mission',
     label: 'Mission',
     families: ['aerialkit'],
-    unavailable: notBuilt('mission', Feature.MISSION),
-    render: () => null,
+    // Opens for any board, and for a sharper reason than the neighbouring tabs:
+    // this is the one panel from which something can be *asked to move*. A
+    // disabled tab would leave a person with a button they cannot see and a
+    // sentence about an opcode they cannot act on. Opened, the panel says what
+    // the board is doing — including "not read yet" and "requested but not
+    // flying", which are answers — and names the console's own `mission`
+    // command for a build that predates the bit.
+    render: ({ snapshot, busy, nowMs, onReadMission, onMission }) => (
+      <MissionView
+        mission={snapshot.mission}
+        parameters={snapshot.parameters}
+        status={snapshot.live.status}
+        nowMs={nowMs}
+        busy={busy}
+        reason={reasonFor(snapshot.identity?.features ?? null, Feature.MISSION, 'mission')}
+        onRead={onReadMission}
+        onMission={onMission}
+      />
+    ),
   },
   {
     id: 'firmware',
     label: 'Firmware',
     families: ['aerialkit'],
-    unavailable: () => 'this app has no firmware panel yet — it will show what the board reported and why flashing is refused, and nothing more',
-    render: () => null,
+    // Opens for any board, and it is the one tab where that matters most: a
+    // board that answered nothing is precisely the board whose owner wants to
+    // know what it is running. The refusal is rendered as a paragraph rather
+    // than a disabled control, because a greyed-out "Flash" button is an
+    // invitation to look for the setting that ungrey it.
+    render: ({ snapshot, nowMs }) => (
+      <FirmwareView snapshot={snapshot} transport={snapshot.transport} nowMs={nowMs} />
+    ),
   },
 ];
 

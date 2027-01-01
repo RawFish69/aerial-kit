@@ -369,6 +369,8 @@
   [data-theme='modern'] .rail .tab.bp5-button > .bp5-icon { display: none; }
   [data-theme='modern'] .rail .tab.bp5-button > * { margin: 0; flex: none; text-align: center; }
   [data-theme='modern'] .tabbody { padding: var(--space-3); }
+  /* The two longest labels wrap onto a second line instead of leaving their column. */
+  [data-theme='modern'] .rail .tab.bp5-button > .bp5-button-text { max-width: 100%; white-space: normal; line-height: 1.2; }
 }
 
 @media (max-width: 839.98px) {

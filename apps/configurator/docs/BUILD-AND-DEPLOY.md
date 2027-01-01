@@ -124,35 +124,19 @@ npm run verify:deploy  # does the built artifact work from the subpath it is bui
 npm run verify:browser # real Chrome, the whole connect/disconnect/reconnect workflow
 ```
 
-`verify:drift` is three checks that all exist because the two halves drifted and
+`verify:drift` is four checks that all exist because the two halves drifted and
 nothing noticed: `check-citations.py` resolves every `path:symbol` the app cites
 about the firmware, `check-table-drift.py` compares the stored parameter table
-against `ak_flight.c` and the board, and `check-dialect.py` compares this app's
-hand-written MAVLink definitions against the published dialect.
+against `ak_flight.c` and the board, and `check-dialect.py` compares this app's hand-written MAVLink
+definitions against the published dialect.
 
-**It exits 1 on this machine today, for two named reasons, and is deliberately
-not wired into the CI stage yet.** Reporting either as a pass would be the class
-of lie the rest of this directory exists to prevent:
+CI runs `check-citations.py` and `check-table-drift.py`. `check-dialect.py` needs
+`pymavlink` 2.4.49:
 
-- `check-table-drift.py` fails. As measured on 2026-09-30, the stored table has
-  32 rows against **33** in `ak_flight.c`, and **92** on the board — the check
-  compares against `ak_flight.c`, which is where the file's `captured_from`
-  points and which is the *flight* table only. (The 92 is measured, not
-  assumed: `python3 firmware/tools/akproto_firmware_check.py` prints
-  `and says how many parameters it has 92 parameters` against
-  `aerialkit-fw-sim 0 console`.) Against `ak_flight.c` the file is missing
-  `arm_accel_lpf_hz` at index 13, so every row from there on is displaced by
-  one. Nothing in the app breaks from this, because every
-  consumer joins on `name`, which is exactly why it survived. Milestone 3
-  replaces the file with metadata served by the board over `PARAM_INFO` and
-  demotes it to the demo board's starting state; that is what turns this green.
-  Regenerating the file is *not* the fix and is not a substitute for it.
-- `check-dialect.py` cannot run here: it needs `pymavlink`, and the scratch
-  environment that had it was cleaned up on 2026-09-30. A check that could not
-  run is not a check that passed.
-
-Both belong in the stage once those are true. Until then, running
-`npm run verify:drift` by hand is the way to see the measurement.
+```sh
+python3 -m venv /tmp/pmv && /tmp/pmv/bin/pip install pymavlink==2.4.49
+PATH=/tmp/pmv/bin:$PATH npm run verify:drift
+```
 
 ## Deploy
 
@@ -328,10 +312,12 @@ the reference implementation. Measured, Chrome 152.0.7977.82:
   ok  and which framing is on the wire, not the version field
   ok  the armed state is read from a heartbeat
   ok  and the vehicle is reported disarmed
-  ok  the detection line says it is read-only
-  ok  no button on the page could change the vehicle
-  ok  and every control on it is one of the seven it is meant to have
+  ok  the detection line no longer calls the vehicle read-only
+  ok  and says which of it is writable instead
+  ok  no button on the page could arm, fly, upload or persist anything
+  ok  and every control on it is one of the eight it is meant to have   7 buttons, all expected
   ok  the page states what it cannot do                      MAV_LIMITATIONS
+  ok  and says the armed gate is this app's own rather than the vehicle's
   ok  the live panel is empty before anything is asked for
   ok  a rate button is offered
   ok  the vehicle answered the rate request with an ack      COMMAND_ACK
@@ -344,8 +330,16 @@ the reference implementation. Measured, Chrome 152.0.7977.82:
   ok  a Read parameters button is present
   ok  the whole table came back
   ok  all forty, with the last one closing the list
-  ok  the vehicle armed, and the page followed it
+  ok  the vehicle is still disarmed where the write check begins   the banner reads "Disarmed"
+  ok  a parameter row offers a field to write into
+  ok  the row's Write button is live while the vehicle is disarmed
+  ok  the write went out and is reported unresolved, not done
+  ok  and it is not reported as agreed
+  ok  the vehicle armed, and the page followed it    the banner reads "Armed"
   ok  the change was reported rather than absorbed
+  ok  there are parameter rows to gate                  40 rows
+  ok  every write is disabled while the vehicle is armed   0 still live
+  ok  and each one says why on the control            the vehicle is armed
   ok  a Disconnect button is present
   ok  it is back to the connect form
   ok  Connect is offered again
@@ -358,20 +352,30 @@ the reference implementation. Measured, Chrome 152.0.7977.82:
 Three things about that list are the point of it:
 
 - **The absence checks are a whitelist, not a blacklist.** "No button on the page
-  could change the vehicle" scans for arm/disarm/takeoff/mission/upload/mode/write
-  verbs, and can therefore only fail for a control somebody thought to name. The
-  check after it lists *every* button and requires each to be one of the seven
-  the page is supposed to have, so an "Advanced" or a "Calibrate" added later
-  fails here.
+  could arm, fly, upload or persist anything" scans for arm/disarm/takeoff/
+  mission/upload/mode/save/erase verbs, and can therefore only fail for a control
+  somebody thought to name. `write` was **removed** from that list when the
+  parameter write landed, and that removal is the record of the loosening: the
+  alternative was a scan that could not fail for the thing it was written to
+  catch. The check after it lists *every* button and requires each to be one of
+  the eight the page is supposed to have, so an "Advanced" or a "Calibrate" added
+  later fails here.
 - **The rate request is a real write, all the way through.** The page's frame
   goes over the WebSocket, through the bridge, into pymavlink's decoder, and the
   `COMMAND_ACK` that comes back was encoded by pymavlink. The live panel is
   asserted to be *empty* first, because the stand-in streams nothing until it is
   asked — which is what a real vehicle does.
 - **The armed transition is the only check that needs time**, so the stand-in
-  arms itself at t+10 s and the page has to follow it: the banner flips, and the
+  arms itself at t+25 s and the page has to follow it: the banner flips, and the
   trace has to say *the vehicle is now ARMED* rather than silently re-rendering.
-  It is polled to a deadline, so a slow machine fails rather than passes.
+  It is polled to a deadline, so a slow machine fails rather than passes. The
+  deadline was 10 s until the write checks were added above it, and raising it
+  was not cosmetic: at 10 s the vehicle had already armed by the time the write
+  check ran, so the button under test was **disabled**, `clickButton` clicked it
+  anyway — it does not test `disabled` — and the check *passed* by asserting on a
+  page nothing had happened to. The write check now states its precondition
+  ("the vehicle is still disarmed where the write check begins") and reads the
+  button itself, failing with `disabled: <title>` rather than clicking blind.
 
 **Two defects were found by this run and fixed**, both in the stand-in rather
 than in the app, and both invisible to every test that existed:
@@ -436,14 +440,16 @@ not `hardware`.**
 | **identified** | yes | yes | yes — from a heartbeat, and only from one that checksums |
 | **live telemetry** | yes, streamed | yes, polled | yes, streamed |
 | **parameters listed** | yes, the whole table | **no — by name only** | yes, the whole table |
-| **parameter write** | yes, gated | **no — read-only** | **no — read-only** |
-| **parameter save** | yes, when the board has flash | no such command | **no such message is sent** |
+| **parameter write** | yes, gated twice | **yes — gated by the board's own armed state** | **yes — gated by this app's own rule, not the vehicle's** |
+| **parameter save** | yes, when the board has flash | **yes — `MSP_EEPROM_WRITE` (250), a separate button, disabled until something has been written** | **there is nothing to save — ArduPilot persists on set** |
 | **parameter reset to build defaults** | yes — `param default` (0x0C), refused while armed, and refused on a board that predates the opcode | no such command | no such message is sent |
+| **outputs described / an output test-driven** | yes — `output info` (0x0F) and `output test` (0x10), hold-to-run, one output at a time, refused while armed by the board itself | no such command | no such message is sent |
+| **mission started / stopped / home set** | yes — `mission` (0x14), five verbs, and every answer is the aircraft's whole mission state rather than an acknowledgement. A board with no navigator answers `NO_NAV`, a board with nothing to fly answers `NO_WAYPOINTS`, and both are shown as the board's own verdict. The **waypoints are parameters** (`wp0_lat`…, on the Parameters tab) — there is no `add` or `clear` verb here and no second place to write them | no such command | no such message is sent |
 | **armed state** | yes, 2 s staleness bound | yes, 2 s staleness bound | yes, 2 s staleness bound, from the heartbeat |
-| **telemetry rate change** | yes | n/a | **yes — the one write this page can make** |
+| **telemetry rate change** | yes | n/a | yes — one of the three messages this app sends |
 | **verified against** | firmware's own simulator, over the bridge | captured frames from this repo's Betaflight stand-in — **no physical board** | pymavlink-encoded frames from `firmware/tools/mavlink_fake_vehicle.py`, driven in Chrome over the bridge — **no physical vehicle, and not ArduPilot SITL** |
 
-Six notes the table cannot carry:
+Eight notes the table cannot carry:
 
 - **Every write on an AerialKit board is gated twice, and the two are not
   redundant.** The app refuses locally while its last reading says armed, so the
@@ -455,21 +461,48 @@ Six notes the table cannot carry:
   it, `'it was never sent'` against `'the board refused it'`; a person reading
   "refused" needs to know which side said so, and a test asserts both.
 
-- **The write column is not a policy that could be relaxed.** `MspBoard` has no
-  `write`, `edit`, `save` or `stream` method to call; read-only is a property of
-  the type, and a test asserts the methods are absent. A method added later by
-  someone in a hurry would fail that test rather than silently reach an aircraft.
-- **`MavBoard` is read-only the same way, and its test is stronger.** It asserts
+- **The write column on the two foreign families is no longer a property of the
+  type, and that loosening is deliberate.** `MspBoard` and `MavBoard` each gained
+  exactly one method — `write`/`writeParameter` — and each board's test asserts
   the *complete* list of method names on the prototype, so a method that is
-  neither expected nor forbidden still fails. The one write the page can make —
-  a `MAV_CMD_SET_MESSAGE_INTERVAL` telemetry-rate request — is named as a write
-  in the limitations list, in the code, and on the panel that offers it.
+  neither expected nor forbidden still fails. The diff to those two lists is the
+  record of the decision; `apps/configurator/README.md` carries the reasoning for
+  both families, including why the two are two code paths rather than one.
+- **The MAVLink gate is this app's own rule, and the vehicle does not share it.**
+  Neither ArduPilot 4.7.1 (`GCS_Param.cpp:265`) nor PX4 1.17.0
+  (`mavlink_parameters.cpp:98`) refuses `PARAM_SET` while armed. The page says so,
+  and `MAV_LIMITATIONS[0]` says so, because the earlier wording claimed the
+  vehicle was protecting itself and that was simply false.
 - **MAVLink is never probed.** A vehicle heartbeats unasked, so detection listens
   passively and sends nothing until a heartbeat supplies a target system id. A
   link is called MAVLink only when a frame on it passed a checksum that needs a
   per-message constant not present on the wire — so console noise containing
   `0xfd` stays `unrecognised`, and a checksum-valid stream with no heartbeat is
   reported as exactly that rather than rounded to a vehicle.
+- **The output test is the one control in this app that can make an aircraft
+  move, and it is deliberately the least convenient control here.** It is
+  hold-to-run: the pointer going down on a row sends the hold, and the pointer
+  coming up *anywhere* — off the row, off the panel, or the window losing focus
+  — sends the stop. A toggle can be left on; this cannot. One output at a time,
+  named by kind and index, never "all motors". **A hold is renewed every
+  `OUTPUT_TEST_MAX_MS / 3` while the pointer is down**, because the board ends a
+  hold it has not heard about again 500 ms after the last request that named it
+  — the request *is* the renewal — and a control that sent one frame would be
+  off after half a second with the hand still holding. The level is clamped and
+  the run time is bounded by two constants that live in `ak_proto.h` and are
+  *reported back on every reply*; the panel states that window rather than
+  counting it down, because `remaining_ms` is the whole window on every reply
+  and a countdown of it never reaches zero under a held button. And the stop is
+  answered by the board *before every
+  other check*, including the armed gate — a client that has lost track of the
+  state is exactly who needs to send a stop, so the answer to one must not
+  depend on the client being right about anything. `docs/27-configurator.md`
+  records a refusal of a motor test, and it is not overturned: that refusal is
+  about the **Tk** configurator, where there is no wire and no per-reply status
+  to refuse with. The owner overturned it for this app on 2026-09-30, and the
+  difference is the typed opcode. Milestone 13 must not read this as licence to
+  add a write to a foreign board on the same grounds.
+
 - **MSP has no "list the settings" request.** `MSP2_CLI_SETTING` takes a *name*
   and answers `name = value`; a ground station showing a table ships its own list
   of names per release. So on a foreign board there is a box to type a name into,
@@ -503,17 +536,24 @@ fails on any disagreement.
 | --- | --- | --- |
 | Attitude | yes | — (STATUS is in every protocol version; the 3D view, horizon and trace poll it at 20 Hz while open) |
 | Live | yes | — |
-| Parameters | yes | — (search, not-default and staged filters, back up to and restore from a JSON file; a restore only stages) |
+| Parameters | yes | — (search, and not-default and staged filters; backup and restore live on their own tab) |
+| Rates | yes | — (the board's `rates` group, from the `group` byte in `param info`; a board that cannot describe its table says so here rather than the tab being hidden) |
+| Angle | yes | — (the `angle` group, as above) |
+| Arming | yes | — (the `arming` group: the parameters the arm check reads, not a way to arm) |
+| Airframe & Mixer | yes | — (the `airframe` group, as above) |
+| Power | yes | — (the `power` group, as above; this is where `vbat_ratio` lives, the number a multimeter corrects) |
+| Failsafe | yes | — (the `failsafe` group: `wing_descend_*` and the fence, as above) |
 | Identity | yes | — |
 | Diagnostics | yes | — |
 | Receiver | yes | — (opens for any board: a firmware without `rc channels` (0x0D) answers `0x7F` and the panel says so) |
 | Sensors | yes | — (opens for any board, like the Receiver: a firmware without `sensor info` (0x0E) answers `0x7F` and the panel says so) |
-| Motors | yes | — (live outputs from STATUS; motor test needs `output info` (0x0F) and a test opcode on both sides) |
-| Blackbox | no | needs no firmware change — `log get` already carries the records — so only the viewer is missing |
-| Backup | no | the parameter file lives in Parameters; replaying the firmware's own `name=value` lines is not built |
-| Preflight | no | needs `preflight` (0x12) on both sides |
-| Mission | no | needs `mission` (0x14) on both sides |
-| Firmware | no | the informational panel: what the board reported, and why flashing is refused |
+| Motors & Servos | yes | — (opens for any board: the live levels come from STATUS, which every protocol version answers, and the descriptor list and the hold-to-run test each carry their own sentence naming whichever of `output info` (0x0F) and `output test` (0x10) a firmware does not answer — this is the one tab whose missing half would be dangerous rather than merely empty, so the refusal is written where the button would be rather than the tab being hidden) |
+| Blackbox | yes | — (opens for any board: `log source` (0x09) refuses a ring a device does not have, and the panel says which; a board without `LOG_STREAM` (0x11) still reads one record at a time — the Stream button is disabled and carries that as its reason, and a link that cannot push answers a zero rate and is told so) |
+| Backup | yes | — (opens for any board: a board whose table has not been read has nothing to write and says so. Exports the firmware's own `name=value` lines, one per row, with a comment header naming product, protocol, `config_hash` and time; import stages onto the board's rows like a typed edit, so nothing is sent until *Send all staged*. Rows whose value is the board's `***` mask are omitted on export and refused on import — the wire carries no secret's real value, so a file from here and the saved record in flash are the same format and not the same content) |
+| Preflight | yes | — (opens for any board, like the Receiver: a firmware without `preflight` (0x12) answers `0x7F` and the panel says so, naming the opcode and pointing at the console — which has the command on every build — rather than going grey and leaving a person with nowhere to go. The lines are the board's own console sentences, the three verdicts are counted separately and never summed, and nothing is read until *Read it again* is pressed) |
+| Calibration | yes | — (opens for any board, like the Receiver: a firmware without `calibrate` (0x13) answers `0x7F` and the panel says so, naming the opcode and the console's own `calibrate gyro\|rc\|accel\|vbat` for a build that predates it. The board's refusals — `ARMED`, `IMPLAUSIBLE`, `NO_SAMPLES` — are drawn as readings rather than errors, the six-face flow's count is the board's own `faces` bitmask so it resumes across a reload, the progress bar is drawn from the board's `samples` and not from a timer here, and the panel says the numbers go into the parameter table and that `save` is a separate act) |
+| Mission | yes | — (opens for any board, like the Receiver: a firmware without `mission` (0x14) answers `0x7F` and the panel says so. `requested` and `flying` are drawn as two separate facts and neither is derived from the other, *Start* is two presses while *Stop* is one, and the waypoints are parameters — `wp0_lat`, `wp0_lon`, … on the Parameters tab — so this panel plots them and says where they are written) |
+| Firmware | yes | — (opens for any board, including one that answered nothing: the identity `hello` carried, the capability word decoded to opcode names, and the flashing refusal quoted from `docs/27-configurator.md:42`. A reading — there is no control here that writes flash, and there is nothing to hand off to either configurator) |
 <!-- tabs:end -->
 
 ### By transport
@@ -597,7 +637,7 @@ promising more than it does:
    different mount point is the same code path, but it was not measured.
 8. **No handset has ever been on the other end of `rc channels` (0x0D).** The
    reply is checked three ways — against the firmware's own dispatch in
-   `firmware/tests/test_proto.c`, against the real firmware over its console in
+   the firmware's host tests, against the real firmware over its console in
    `firmware/tools/akproto_firmware_check.py`, and against a stand-in and the
    demo board in this app's suite — and every one of those is a *synthetic*
    transmitter. The firmware's simulator frames a CRSF receiver with a fixed
@@ -612,3 +652,98 @@ promising more than it does:
    the console's own `rc` prints the same numbers for the same instant, so a
    disagreement between a handset and either of them is visible while the stick
    is held over. Needs the owner's word and a board on a cable.
+9. **No log has ever been streamed off a real board over a real cable.** What is
+   established is that the two ends agree: `firmware/tools/akproto_check.py`
+   reassembles a pushed range from `build-host/aerialkit-sim` and compares it
+   record for record against the same range asked for with `log get`, and the
+   app's own suite does the same against the demo board. All of that is one
+   process talking to another on this machine. Two questions are left, and both
+   of them are about a cable:
+   - **Whether the flash ring's 5 040 records come back with the holes
+     *identified* rather than skipped.** The hole path is exercised — a board
+     that will not give up an index is driven in both suites — but on a real ring
+     a hole means a sector that did not survive a power cut, and the thing worth
+     knowing is whether the count the viewer draws matches the count the board
+     holds.
+   - **Whether a 50 Hz stream starves the configuration channel.** The protocol
+     has one parser and one link, and a stream that fills it for thirty-six
+     minutes is the first thing in this project to hold it that long. Nothing
+     here measures it, and the firmware's own `can_stream` gate is a statement
+     about the *console's* link, not about this.
+
+   `firmware/tools/akproto.py --source flash log FILE` is the tool for the
+   first: it pushes the range by default and writes it out, and `--pull` reads
+   the same range a record at a time, so the two files can be compared. The
+   second is a question about the firmware and needs the board's own counters
+   read while a stream runs. Needs the owner's word and a board on a cable.
+
+10. **No output has ever been driven on a real board, and no hold has ever been
+    ended by a link loss.** What is established is that the two ends agree:
+    The firmware's host tests drive every branch of the dispatch against a
+    real table, `firmware/tools/akproto_check.py` drives the same opcodes'
+    refusals against `build-host/aerialkit-sim`, and this app's suite drives them
+    against the demo board — plus a **real pointer press and release** in Chrome,
+    which is the one part jsdom cannot honestly cover. Every one of those is a
+    simulator, and the demo board models the *answering* half of a hold and
+    deliberately not the stopping half: it has no control loop, so it cannot
+    honestly time a hold out. The properties that only a board can establish are
+    the ones that matter most on this opcode, and each needs the owner's word and
+    a board on a cable with **the props off**:
+    - **Whether the hold actually stops on link loss.** The firmware's timeout is
+      the same one the config link already uses, and nothing here has measured it
+      with a hold running.
+    - **Whether a renewal sent from a real cable lands inside the window it is
+      renewing.** The panel renews every `OUTPUT_TEST_MAX_MS / 3` (167 ms) while
+      the pointer is down, which is a claim about a round trip over a 115200
+      UART and about the firmware answering inside it. On the demo board a reply
+      is a function call and the margin is enormous; on a cable it is the first
+      thing here whose correctness depends on latency. The failure is not a
+      wrong number, it is a hold that stutters under a finger that is still
+      holding, and it is invisible in every suite in this repository.
+    - ~~**Whether `remaining_ms` counts down as the board's own control loop
+      advances.**~~ **Answered from the source, 2026-10-01, and struck off
+      rather than left to a bench session**: `main.c:1798` sets
+      `out->remaining_ms = AK_PROTO_OUTPUT_TEST_MAX_MS` — it is the constant
+      reported back every time, because the request *is* the renewal. The panel
+      drew a countdown from it for part of a day and the browser check caught it
+      reading `another 1313 ms` against a 500 ms window; it now states the
+      window instead. Trap 234.
+    - **Whether the level clamp is a fraction of the *output's* range or of full
+      throttle** on a real ESC, which is a question about `ak_output.c` and a
+      tachometer rather than about this app.
+    `firmware/tools/akproto.py output-test` is the tool: it takes a kind, an
+    index and a level and prints the board's reply byte for byte, so a hold can
+    be started and stopped without a browser in the loop.
+
+11. **No mission has ever been flown, started or stopped from this app against a
+    real navigator.** What is established is that the ends agree: the firmware's
+    own dispatch is driven branch by branch in the firmware's host tests,
+    `firmware/tools/akproto.py mission` reads the same seventeen bytes back
+    from `build-host/aerialkit-sim`, and this app's suite drives all five verbs
+    against the demo board and hand-built frames. **Every one of those is a
+    board with no flight loop**, which is the whole difficulty: the demo board
+    answers `active = 0` always, so the state it models is exactly *requested
+    and not flying* — the case the panel is built around — and the transition
+    it cannot model is the one that matters most.
+    - **Whether `requested` ever becomes `active`, and how long it takes.** The
+      two-fact design exists for the gap between them. That gap has never been
+      observed from this app, only reasoned about from the firmware's dispatch.
+    - **Whether `home set` on a real board takes the position the panel is
+      showing.** The demo board answers `OK` from a constant. Whether the
+      aircraft's home is the position reported in the *same* `status` frame the
+      panel drew is a question about `main.c` and a real fix.
+    - **Whether the waypoint plot is usable for a real mission.** The browser
+      check drew the aircraft on an *empty* frame: the demo table carries no
+      `wp*_lat`/`wp*_lon` rows, because `tools/check-table-drift.py` holds it to
+      `ak_flight.c`'s table and the waypoints are registered in `main.c`. The
+      drawing itself — the `cos(latitude)` frame, the in-progress mark, the
+      unplottable slots — is covered in jsdom against hand-built rows
+      (`tests/ui.test.tsx`, "the mission panel"), which is a claim about the
+      projection and not about whether a real four-waypoint mission is legible
+      at the zoom a real geographic spread produces.
+    `firmware/tools/akproto.py mission status|start|stop|home-set|home-clear`
+    is the tool — `mission` with no verb is the `status` read. It prints the
+    board's whole state for each verb, so a start can be sent and the transition
+    watched without a browser in the loop. Needs the owner's word and a board on
+    a cable **with the props off**.
+

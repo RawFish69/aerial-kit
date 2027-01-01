@@ -46,7 +46,7 @@ export const TELEMETRY_MAX_HZ = 50;
  *
  * It is 50 for the same reason telemetry is, and it is worth saying which
  * reason that is, because a log stream and a telemetry stream are not the same
- * traffic. A record is 87 bytes and a status frame is 26, so the log stream
+ * traffic. A record is 91 bytes and a status frame is 26, so the log stream
  * costs about three times what telemetry does at the same rate. What keeps both
  * honest is that they share the link with the config channel: a stream that
  * filled the socket buffer would delay the reply to a `param set`, which is
@@ -590,6 +590,72 @@ export const FLIGHT_STATE_NAMES = [
   'descend',
 ] as const;
 
+/**
+ * Why the aircraft would not arm, by bit.
+ *
+ * The bits are `ak_arm_block_t` from `ak_flight.h`, carried in the arming word
+ * STATUS appends. A bit is *not* the same thing as the enum value it names
+ * (the word is `1 << block`, so `AK_ARM_OUTPUTS` is bit 1), which is why the
+ * names are keyed by bit here rather than copied as the enumeration.
+ *
+ * `AK_ARM_OK` (0) and `AK_ARM_NOT_REQUESTED` (4) are deliberately not in the
+ * table. Neither is a blocker: 0 means there is nothing in the way, and 4
+ * means the switch is off and the request-level gates were therefore never
+ * asked. The protocol's own rule is that 4 is never a bit, so a set bit here
+ * always names something that would stop an arm.
+ *
+ * The wording is short on purpose. The console prints the full sentence — the
+ * throttle's value and its bound, the tilt and its bound, the mix's output
+ * counts — and those numbers are in the tail beside the bit, so the panel
+ * composes the sentence the console would print rather than inventing one.
+ */
+export const ARM_BLOCK_NAMES: Readonly<Record<number, string>> = {
+  1: 'the airframe’s mix needs more outputs than the board drives',
+  2: 'the receiver has not spoken',
+  3: 'a failsafe is latched',
+  5: 'the throttle is up',
+  6: 'the attitude estimate has not seen the accelerometer',
+  7: 'the aircraft is not level',
+  8: 'no inertial sensor is reporting',
+  9: 'the arm switch was already on',
+  10: 'ctrl_active selects a controller this build cannot fly',
+};
+
+/** Bit 4 is `AK_ARM_NOT_REQUESTED`, which the firmware never sets as a bit. A
+ *  board that did would be reporting a blocker that is not one, and the panel
+ *  says so rather than printing a blank line. */
+export const ARM_NOT_REQUESTED_BIT = 1 << 4;
+
+/**
+ * Every reason in a set of arming bits, lowest bit first, each with the bit
+ * that raised it.
+ *
+ * The bit is carried beside the sentence because two of the reasons have a
+ * number on the wire that belongs to them — the throttle's percentage and the
+ * tilt's degrees — and a caller that matched on the sentence to find them
+ * would be re-deriving what it already has.
+ *
+ * A bit with no name is carried through rather than dropped: `AK_ARM_CONTROLLER`
+ * is 10 today, and a firmware that adds reason 11 must not have it silently
+ * vanish from a panel whose whole promise is "every reason at once".
+ */
+export function armBlockReasons(flags: number): readonly { bit: number; text: string }[] {
+  const reasons: { bit: number; text: string }[] = [];
+  for (let bit = 0; bit < 32; bit++) {
+    const value = 1 << bit;
+    if ((flags & value) === 0) continue;
+    if (value === ARM_NOT_REQUESTED_BIT) {
+      reasons.push({
+        bit,
+        text: 'the board set bit 4, which is not a reason this protocol defines',
+      });
+      continue;
+    }
+    reasons.push({ bit, text: ARM_BLOCK_NAMES[bit] ?? `an unnamed reason (bit ${bit})` });
+  }
+  return reasons;
+}
+
 /** The three logs a device may have. Which ones exist is the device's answer. */
 export const enum LogSource {
   FAST = 0,
@@ -611,16 +677,17 @@ export const LOG_SOURCE_DESCRIPTIONS: Record<LogSource, string> = {
   // it. `log info` answers with how many records the ring is *holding*, never
   // with how many it can hold — the capacity is a property of the part's
   // sectors, and the only place it exists is the board file. The figure is
-  // four 128 KB sectors (`src/boards/FEATHER_F405/board.c`) at 1365 slots each
+  // four 128 KB sectors (`src/boards/FEATHER_F405/board.c`) at 1260 slots each
   // after the header (`src/core/ak_flashlog.h`, asserted at
-  // `tests/test_arch.c`), and 5 460 records at 5 Hz is 18 minutes. It said
+  // `tests/test_arch.c`), and 5 040 records at 5 Hz is 17 minutes. It said
   // "about an hour" until 2026-10-01, which was the geometry two record
   // growths ago, 10 920 until 2026-10-03, when the image took a sector, and
   // 8 736 until 2026-10-04, when the record grew to 80 bytes to carry the
   // filtering fields (roadmap 2.4), and 6552 until 2026-10-05, when it grew to
-  // 96 to carry the controller's (roadmap 4.1).
+  // 96 to carry the controller's (roadmap 4.1), and 5 460 until 2026-10-24,
+  // when it grew to 104 to carry the supervisor and the shadow (roadmap 6.3).
   [LogSource.FLASH]:
-    'the log in flash, 5 Hz, survives the battery — the F405’s four 128 KB sectors hold 5 460 records, about 18 minutes; that is the board file’s arithmetic, not something the board reports',
+    'the log in flash, 5 Hz, survives the battery — the F405’s four 128 KB sectors hold 5 460 records (about 18 minutes) in log version 4, or 5 040 (about 17) in version 5; that is the board file’s arithmetic, not something the board reports',
 };
 
 /**

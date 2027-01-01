@@ -119,7 +119,16 @@ export async function detectFirmware(
     const name = theirs.variant.known ? theirs.variant.variant : `${theirs.variant.variant} (unrecognised)`;
     return {
       family: 'msp',
-      detail: `${name} answered MSP ${theirs.api.apiMajor}.${theirs.api.apiMinor} — read-only`,
+      // This said "read-only" until milestone 13 gave this family a write. It
+      // is the first sentence a person reads about a board they have just
+      // plugged in, so leaving it would have been the app's most visible
+      // falsehood — and `tests/foreign.test.ts` was asserting the word was
+      // there, which made it a test that passed because the lie was still on
+      // disk. The gate is the board's own armed state, so that is what the
+      // sentence says now.
+      detail:
+        `${name} answered MSP ${theirs.api.apiMajor}.${theirs.api.apiMinor} — ` +
+        `settings readable, and writable while it reports itself disarmed`,
       firstByte: null,
     };
   }
@@ -145,7 +154,12 @@ export async function detectFirmware(
           `MAVLink v${beat.framing}, ${beat.armed ? 'ARMED' : 'disarmed'}`;
     return {
       family: 'mavlink',
-      detail: `${what} — read-only`,
+      // Same correction as the MSP line above, and for the same reason. Note
+      // what this one does *not* say: the armed gate on a MAVLink parameter
+      // write is this app's own rule rather than the vehicle's — neither
+      // ArduPilot 4.7.1 nor PX4 1.17.0 refuses a `PARAM_SET` while armed — so
+      // the sentence claims nothing about the vehicle protecting itself.
+      detail: `${what} — parameters readable, and one writable while disarmed`,
       firstByte: null,
       mavlink: heard.mavlink,
     };

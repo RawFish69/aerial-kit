@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { detectFirmware } from '../src/protocol/detect';
-import { MavlinkDecoder } from '../src/protocol/mavlink';
+import { MAVLINK_MESSAGES, MavlinkDecoder } from '../src/protocol/mavlink';
 import { MAV_LIMITATIONS, MavBoard } from '../src/session/mavlink';
+import dialect from './fixtures/dialect.json';
 import { FakeClock, ManualLink } from './helpers';
-import { MavFixtureTransport, MavFixtureVehicle } from './mavlink-link';
+import { MavFixtureTransport, MavFixtureVehicle, bytes } from './mavlink-link';
 
 /**
  * The MAVLink board: what it reads, and what it cannot do.
@@ -12,8 +13,11 @@ import { MavFixtureTransport, MavFixtureVehicle } from './mavlink-link';
  * The vehicle on the other end is the captured one — see `mavlink-link.ts` for
  * why the frames are the reference implementation's rather than this test's.
  * What is under test here is the *session*: that opening the link is passive,
- * that a parameter table is read rather than guessed, and that the class has no
- * way to express any of the writes MAVLink would allow it.
+ * that a parameter table is read rather than guessed, and — since milestone 13
+ * — that the one write it has is gated, read back and compared rather than
+ * assumed. It used to say "the class has no way to express any of the writes
+ * MAVLink would allow it", and the tests below that assert what it still cannot
+ * do are the part of that sentence that survives.
  */
 
 /** A board opened against a vehicle that has already announced itself, the way
@@ -28,6 +32,32 @@ function lastAck(board: MavBoard) {
   return acks[acks.length - 1];
 }
 
+/** The newest parameter write, or undefined. Written as an index rather than
+ *  `Array.prototype.at`, which this project's TS target does not carry. */
+function lastWrite(board: MavBoard) {
+  const writes = board.snapshot.writes;
+  return writes[writes.length - 1];
+}
+
+/** A frame from a vehicle *newer* than this app's table.
+ *
+ *  Out of `tools/check-dialect.py`'s newer-peer block, which builds it from
+ *  **PX4 1.17.0's own message definition** — so this is the frame a real
+ *  autopilot sends, not one this test assembled from the layout it is about to
+ *  be checked against. */
+function newerPeer(name: string): { readonly frame_hex: string; readonly full_bytes: number } {
+  const peer = dialect.newer_peer as unknown as {
+    readonly messages: readonly {
+      readonly name: string;
+      readonly frame_hex: string;
+      readonly full_bytes: number;
+    }[];
+  };
+  const entry = peer.messages.find((item) => item.name === name);
+  if (entry === undefined) throw new Error(`no newer-peer frame for ${name}`);
+  return entry;
+}
+
 async function opened(
   transport = new MavFixtureTransport(),
 ): Promise<{ board: MavBoard; vehicle: MavFixtureVehicle; transport: MavFixtureTransport }> {
@@ -39,7 +69,7 @@ async function opened(
 }
 
 describe('recognising a MAVLink vehicle from the port alone', () => {
-  it('names the vehicle, and says it is read-only', async () => {
+  it('names the vehicle, and says which of it is writable', async () => {
     const vehicle = new MavFixtureVehicle();
     // Announcing on its own schedule, starting after detection has begun. A
     // heartbeat handed over before then would prove nothing: noticing a vehicle
@@ -53,7 +83,10 @@ describe('recognising a MAVLink vehicle from the port alone', () => {
       expect(detection.detail).toContain('quadrotor');
       expect(detection.detail).toContain('system 1');
       expect(detection.detail).toContain('MAVLink v2');
-      expect(detection.detail).toContain('read-only');
+      // Same correction as the MSP detection string: this said "read-only",
+      // and milestone 13 is what made that untrue.
+      expect(detection.detail).not.toContain('read-only');
+      expect(detection.detail).toContain('parameters readable, and one writable while disarmed');
       expect(detection.mavlink?.heartbeat?.systemId).toBe(1);
       expect(detection.mavlink?.frames).toBeGreaterThan(0);
     } finally {
@@ -227,6 +260,44 @@ describe('a vehicle, listened to', () => {
     // And the refusal is on the record, once, rather than as a stream of them.
     expect(lastEvent(board)?.level).toBe('warn');
     expect(lastEvent(board)?.text).toContain('no definition for (id 248)');
+  });
+
+  it('reads a newer vehicle’s frame, and says once what it did not read of it', async () => {
+    // The frame is PX4 1.17.0's `SYS_STATUS`, built by `tools/check-dialect.py`
+    // from PX4's own definition: 31 bytes this app models and three
+    // `*_extended` bitmasks it does not. The vehicle is newer than the table,
+    // which MAVLink is designed to allow — and the app must both *read* the
+    // frame and say plainly that it read only part of it.
+    //
+    // Before this, `decode()` threw on a payload longer than the message it
+    // claimed to be, so every one of these frames was dropped on arrival with a
+    // warning, for as long as the link was up.
+    const { board, vehicle } = await opened();
+    const entry = newerPeer('SYS_STATUS');
+    vehicle.sayBytes(bytes(entry.frame_hex));
+    await Promise.resolve();
+    // Twice, because the interesting half of "reported once" is the second one.
+    vehicle.sayBytes(bytes(entry.frame_hex));
+    await Promise.resolve();
+
+    // Read, not refused: the fields this app knows arrived.
+    expect(board.snapshot.counts.unread).toBe(0);
+    expect(board.snapshot.live.sysStatus?.voltageV).toBeCloseTo(0.085);
+    expect(board.snapshot.live.sysStatus?.batteryRemainingPct).toBe(93);
+
+    const said = board.snapshot.events.filter((event) => event.text.includes('past this app'));
+    expect(said).toHaveLength(1);
+    expect(said[0]!.level).toBe('info');
+    expect(said[0]!.text).toContain('SYS_STATUS carries 12 bytes');
+    // And it does not claim to have shown what it did not.
+    expect(said[0]!.text).toContain('will not show what is in the rest');
+  });
+
+  it('says nothing about a vehicle that is not ahead of the table', async () => {
+    // The other half of a measurement: a frame this app describes in full must
+    // produce no line at all, or the message above is noise on every link.
+    const { board } = await opened();
+    expect(board.snapshot.events.some((event) => event.text.includes('past this app'))).toBe(false);
   });
 
   it('lets the armed state go stale rather than reading as disarmed', async () => {
@@ -411,13 +482,26 @@ describe('the answer to a command, which is not always yes', () => {
 });
 
 describe('what this board deliberately cannot do', () => {
-  it('has no method that could arm, fly or write to the vehicle', async () => {
+  it('can write one parameter, and this list is the record of that decision', async () => {
+    // **This test used to assert the opposite**, and the day it changed is the
+    // day the read-only guarantee was deliberately given up for this family
+    // too. It was a list of method names that must not exist, because the type
+    // was the safety property — a class with no `writeParameter` cannot write
+    // one. That is no longer true, so what replaces it is not a weaker promise
+    // but a narrower and more checkable one: the one write that exists is
+    // named, and the ones that must never exist are still asserted absent.
+    //
+    // The MSP half of the same milestone made exactly this trade in
+    // `tests/foreign.test.ts`. Both lists are the decision record.
     const { board } = await opened();
 
-    // The safety property is the type, not a flag: there is nothing to call.
+    expect(typeof (board as unknown as Record<string, unknown>).writeParameter).toBe('function');
+
+    // The forbidden list is the point. It is what stops the next person adding
+    // `arm()` because MAVLink happens to have a command for it.
     for (const forbidden of [
-      'arm', 'disarm', 'setMode', 'setParameter', 'writeParameter', 'save',
-      'uploadMission', 'takeoff', 'setHome', 'send', 'command', 'write',
+      'arm', 'disarm', 'setMode', 'setParameter', 'save', 'uploadMission',
+      'takeoff', 'setHome', 'send', 'command', 'write', 'erase',
     ]) {
       expect(Object.getPrototypeOf(board), forbidden).not.toHaveProperty(forbidden);
     }
@@ -430,18 +514,188 @@ describe('what this board deliberately cannot do', () => {
       .sort();
     expect(everything).toEqual([
       'age', 'close', 'counts', 'log', 'onCommandAck', 'onFrame', 'onHeartbeat',
-      'onIssue', 'open', 'patch', 'readParameters', 'requestStream', 'seenList',
-      'snapshot', 'subscribe',
+      'onIssue', 'onParamValue', 'open', 'patch', 'readParameters',
+      'reportBeyondTable', 'requestStream', 'seenList', 'snapshot', 'subscribe',
+      'writeParameter',
     ]);
   });
 
-  it('states its limits, starting with the one that matters', () => {
+  it('states its limits, starting with the ones that matter', () => {
     const all = MAV_LIMITATIONS.join(' ');
-    expect(MAV_LIMITATIONS[0]).toContain('Read-only');
+    // The first bullet used to read "Read-only", and this assertion is the
+    // place that said so. It now has to say the true thing instead: what this
+    // app sends, and that the armed gate is its own rather than the vehicle's.
+    expect(MAV_LIMITATIONS[0]).toContain('three messages');
+    expect(all).toContain('gated by this app and not by the vehicle');
+    expect(all).toContain('erase_all');
     expect(all).toContain('PARAM_SET');
     expect(all).toContain('no way to arm');
     expect(all).toContain('goes stale after 2 s');
     // Every claim about hardware has to be a confession, not a boast.
     expect(all).toContain('has been run against a physical vehicle');
+
+    // The count in that first bullet is derived from the table rather than
+    // typed, so it cannot rot the way "twelve" did while the table held
+    // fifteen. This asserts the derivation is live rather than that the number
+    // happens to be right today.
+    expect(all).toContain(`definitions for ${MAVLINK_MESSAGES.length} messages`);
+  });
+});
+
+/**
+ * The one write this family has.
+ *
+ * Three properties, and each gets a test that fails if it is removed, because
+ * together they are the whole of what replaced the read-only type:
+ *
+ *  1. the gate is checked *before a frame is spent*, and stale is not disarmed;
+ *  2. a write is not called agreed until the vehicle's own `PARAM_VALUE` carries
+ *     the value that was written — the case a read-only ArduPilot parameter
+ *     actually produces, and the one an app that trusted the mere arrival of a
+ *     reply would report as a success;
+ *  3. there is no separate save, and the command that looks like one is never
+ *     sent, because on ArduPilot that command is `AP_Param::erase_all()`.
+ */
+describe('writing one parameter, and what it takes to call it written', () => {
+  /** A board with a parameter already read, which a write requires. */
+  async function readable(
+    setUp: (vehicle: MavFixtureVehicle) => void = () => {},
+    transport = new MavFixtureTransport(),
+  ): Promise<{ board: MavBoard; vehicle: MavFixtureVehicle; transport: MavFixtureTransport }> {
+    const vehicle = transport.vehicle;
+    setUp(vehicle);
+    vehicle.say('HEARTBEAT');
+    const board = new MavBoard(transport, { linkAlreadyOpen: true });
+    await board.open();
+    await board.readParameters(2000);
+    return { board, vehicle, transport };
+  }
+
+  it('sends the frame, and calls it agreed only when the value comes back', async () => {
+    const { board } = await readable((vehicle) => {
+      vehicle.parameters = [{ id: 'RATE_RLL_P', value: 0.1, type: 9 }];
+    });
+
+    await board.writeParameter('RATE_RLL_P', 0.25, 500);
+
+    const write = lastWrite(board);
+    expect(write?.id).toBe('RATE_RLL_P');
+    expect(write?.outcome).toBe('agreed');
+    expect(write?.before).toBe(Math.fround(0.1));
+  });
+
+  it('reports a vehicle that kept its own value as disagreed, not as written', async () => {
+    // This is the case that matters. `acceptsParamSet = false` is what
+    // ArduPilot does for a read-only parameter: it answers with an ordinary
+    // `PARAM_VALUE` carrying the old value. Nothing about the frame says
+    // "refused", so the *only* way to tell is to compare the number — and an
+    // app that reported "a value came back, so it worked" would be wrong here
+    // in exactly the direction that matters.
+    const { board } = await readable((vehicle) => {
+      vehicle.parameters = [{ id: 'RATE_RLL_P', value: 0.1, type: 9 }];
+      vehicle.acceptsParamSet = false;
+    });
+
+    await board.writeParameter('RATE_RLL_P', 0.25, 500);
+
+    const write = lastWrite(board);
+    expect(write?.outcome).toBe('disagreed');
+    expect(write?.detail).toContain('the vehicle answered with');
+  });
+
+  it('compares at float32 width, because that is what crossed the wire', async () => {
+    // `0.1` typed into a JS number and `0.1` read back are different doubles.
+    // Comparing them as doubles would report a perfectly successful write as
+    // disagreed, so this test fails if the `Math.fround` is dropped.
+    const { board } = await readable((vehicle) => {
+      vehicle.parameters = [{ id: 'RATE_RLL_P', value: 0.1, type: 9 }];
+    });
+
+    await board.writeParameter('RATE_RLL_P', 0.1, 500);
+
+    expect(lastWrite(board)?.outcome).toBe('agreed');
+  });
+
+  it('leaves the write unresolved when the vehicle answers nothing', async () => {
+    const { board } = await readable((vehicle) => {
+      vehicle.parameters = [{ id: 'RATE_RLL_P', value: 0.1, type: 9 }];
+      vehicle.answersParamSet = false;
+    });
+
+    await board.writeParameter('RATE_RLL_P', 0.25, 30);
+
+    // Not `agreed` — silence is not agreement — and not `disagreed` either,
+    // because nothing contradicted it. A third state is the honest answer.
+    expect(lastWrite(board)?.outcome).toBe('pending');
+  });
+
+  it('refuses while the vehicle is armed, before a frame is spent', async () => {
+    const { board, transport } = await readable((vehicle) => {
+      vehicle.parameters = [{ id: 'RATE_RLL_P', value: 0.1, type: 9 }];
+    });
+    transport.vehicle.sayArmed(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    const before = transport.vehicle.written.length;
+    await board.writeParameter('RATE_RLL_P', 0.25, 50);
+
+    const write = lastWrite(board);
+    expect(write?.outcome).toBe('refused');
+    expect(write?.detail).toContain('armed');
+    // The gate is only worth anything if it is *before* the write, so this
+    // counts frames rather than trusting the sentence above it.
+    expect(transport.vehicle.written.length).toBe(before);
+  });
+
+  it('refuses when the armed state is stale, because stale is not disarmed', async () => {
+    const clock = new FakeClock();
+    const transport = new MavFixtureTransport();
+    const vehicle = transport.vehicle;
+    vehicle.parameters = [{ id: 'RATE_RLL_P', value: 0.1, type: 9 }];
+    vehicle.say('HEARTBEAT');
+    const board = new MavBoard(transport, { linkAlreadyOpen: true, now: clock.now });
+    await board.open();
+    await board.readParameters(2000);
+
+    clock.advance(2500);
+    board.age();
+
+    await board.writeParameter('RATE_RLL_P', 0.25, 50);
+
+    const write = lastWrite(board);
+    expect(write?.outcome).toBe('refused');
+    expect(write?.detail).toContain('stale');
+  });
+
+  it('refuses a parameter it has never read, because the write carries its type', async () => {
+    const { board } = await readable();
+
+    await board.writeParameter('NEVER_READ', 1, 50);
+
+    const write = lastWrite(board);
+    expect(write?.outcome).toBe('refused');
+    expect(write?.detail).toContain('read it first');
+  });
+
+  it('never sends the command that looks like a save, because it is a wipe', async () => {
+    // `MAV_CMD_PREFLIGHT_STORAGE` with `param1 == 2` is
+    // `AP_Param::erase_all()` — the pre-flight-storage command that reads like
+    // "save to flash" erases every parameter instead. ArduPilot persists a
+    // parameter as it is set, so there is nothing to save and nothing this app
+    // may send. The `erase` name is also asserted absent from the class in the
+    // surface list above; this is the behavioural half of the same fact.
+    const { board, transport } = await readable((vehicle) => {
+      vehicle.parameters = [{ id: 'RATE_RLL_P', value: 0.1, type: 9 }];
+    });
+
+    await board.writeParameter('RATE_RLL_P', 0.25, 500);
+
+    const sent = transport.vehicle.written.map((frame) => new MavlinkDecoder().push(frame));
+    const ids = sent.flatMap((decoded) => decoded.frames.map((frame) => frame.msgid));
+    // 76 is `COMMAND_LONG`, the only way this app could ask for a storage
+    // operation. It sends none here, and none at any other point on this path.
+    expect(ids).not.toContain(76);
+    expect(ids).toContain(23);
   });
 });

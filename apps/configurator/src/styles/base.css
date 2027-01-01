@@ -1395,3 +1395,191 @@ hr.rule {
 /* The drag hint has the bottom line to itself; the view's buttons sit above it. */
 .viewport-tools { bottom: 40px; max-width: calc(100% - 20px); flex-wrap: wrap; justify-content: flex-end; }
 .viewport-hint { right: 12px; bottom: 12px; }
+
+/* ---- flight controller sections: rows, chips, meter, preflight, mission ---- */
+/*
+ * A `dd` that carries a sentence rather than a number.
+ *
+ * The default `dd` is monospaced, tabular and right-aligned, which is right for
+ * a value and wrong for "no session — this board has not calibrated anything":
+ * a right-aligned proportional sentence reads as a label that lost its number.
+ * The calibration session's state is the case this exists for, and any future
+ * reading that is prose rather than a quantity should use it too.
+ */
+.kv dd.plain {
+  font-family: inherit;
+  text-align: left;
+}
+
+/* A note this app adds about a row, as opposed to the board's own help text.
+   The left rule and the wrapping are the point: it is a sentence about what
+   changing the row does, not a label, and it is set apart because nothing on
+   the wire asked for it — a reader should be able to tell the two apart. */
+.params .rownote {
+  display: block;
+  white-space: normal;
+  color: var(--ink-soft);
+  font-size: 11.5px;
+  line-height: 1.35;
+  border-left: 2px solid var(--rule-strong);
+  padding-left: 6px;
+  margin-bottom: 3px;
+}
+
+/* The capability word, one chip per claimed bit. Wrapped rather than scrolled:
+   twelve names is a short list and a horizontal scrollbar would hide the
+   answer to the question the panel exists to answer. */
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.chips .chip {
+  background: var(--raised);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  padding: 1px 6px;
+  font-size: 12px;
+  color: var(--ink-soft);
+}
+
+/* A quoted sentence, set off from the panel's own prose. The left rule and the
+   indent are the whole styling: it is somebody else's words, and the
+   citation underneath points at where they were said. */
+.quote {
+  margin: 10px 0;
+  padding: 2px 0 2px 14px;
+  border-left: 3px solid var(--rule-strong);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+/* ---- blackbox ----------------------------------------------------------- */
+/*
+ * The read's progress. A bar and a count, never a bar alone: the denominator is
+ * the board's own record count, and the number beside it is what makes the bar
+ * checkable rather than merely reassuring.
+ */
+.meter {
+  height: 8px;
+  background: var(--sunken);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.meter-fill {
+  height: 100%;
+  background: var(--select);
+  transition: width 80ms linear;
+}
+
+
+/* The preflight checklist.
+   Monospace and a fixed marker column, because these are the board's console
+   lines and the whole point of the tab is that they are the same lines. A
+   proportional font would make this a rendering of the checklist rather than
+   the checklist, and the marker would stop lining up with the sentences it
+   labels — which is how the console reads and how the comparison in
+   tools/akproto_firmware_check.py reads it too. */
+.preflight-counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: baseline;
+  margin-bottom: 12px;
+}
+.preflight-count { display: inline-flex; gap: 6px; align-items: baseline; font-size: 13px; }
+.preflight-lines {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 12.5px;
+  line-height: 1.7;
+}
+.preflight-lines li { display: flex; gap: 10px; padding: 1px 0; }
+.preflight-lines .marker { flex: 0 0 auto; white-space: pre; }
+.preflight-lines .sentence { overflow-wrap: anywhere; }
+/* The verdict is carried by the colour of the whole line rather than by the
+   marker alone: a person scanning for something to act on should not have to
+   read three six-character columns to find it. */
+.preflight-lines li.verdict-0 .marker, .preflight-count.verdict-0 { color: var(--danger-ink); font-weight: 600; }
+.preflight-lines li.verdict-1 .marker { color: var(--ok-ink); }
+.preflight-lines li.verdict-2 .sentence, .preflight-count.verdict-2 { color: var(--ink-soft); }
+
+/* The mission.
+   The two facts are the point of the panel, so they get the widest treatment
+   and the on/off is carried by weight and colour rather than by a word a reader
+   has to interpret. They never add up to a status line — they are two
+   independent readings and the layout says so by keeping them side by side and
+   never joining them. */
+.mission-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.mission-fact {
+  flex: 1 1 200px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+}
+.mission-fact .fact-label {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-soft);
+}
+.mission-fact .fact-text { font-size: 13.5px; }
+.mission-fact.on { border-color: var(--ok-ink); }
+.mission-fact.on .fact-text { color: var(--ok-ink); font-weight: 600; }
+.mission-fact.off .fact-text { color: var(--ink-soft); }
+
+/* The counters, as a definition list so the label and the number stay in their
+   own columns however long either gets. */
+.mission-grid {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 2px 16px;
+  margin: 0 0 12px;
+  font-size: 13px;
+}
+.mission-grid dt { color: var(--ink-soft); }
+.mission-grid dd { margin: 0; }
+
+/* The plot. Deliberately plain: a frame, a graticule-free field and two kinds
+   of mark. No tiles and no projection beyond the cos(lat) correction the label
+   underneath names. */
+.mission-plot {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  height: auto;
+  background: var(--sunken);
+}
+.mission-plot .plot-frame {
+  fill: none;
+  stroke: var(--rule);
+  stroke-width: 1;
+}
+.mission-plot .wp { fill: var(--ink-soft); stroke: none; }
+.mission-plot .wp.flying { fill: var(--warn-ink, var(--danger-ink)); }
+.mission-plot .own circle { fill: var(--ok-ink); stroke: none; }
+.mission-plot .wp-label {
+  font-size: 10px;
+  fill: var(--ink-soft);
+}
+
+/* A wide table scrolls inside its panel on a phone instead of widening the page. */
+.table-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}

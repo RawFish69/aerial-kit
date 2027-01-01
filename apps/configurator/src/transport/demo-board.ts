@@ -1,7 +1,22 @@
 import {
+  CALIBRATE_ALL_FACES,
+  CALIBRATE_NO_SESSION,
+  CALIBRATE_NO_STEP,
+  CALIBRATE_RESULT,
+  CalibrateStatus,
+  CalibrateVerb,
   Command,
   InfoStatus,
   MAX_PAYLOAD,
+  LOG_STREAM_MAX_HZ,
+  LogStreamStatus,
+  MISSION_NO_INDEX,
+  MissionStatus,
+  MissionVerb,
+  MOTOR_ENTRY_BYTES,
+  MOTOR_MAX,
+  MotorFlag,
+  MotorStatus,
   ParamType,
   RcFlag,
   RcStatus,
@@ -13,6 +28,15 @@ import {
   SetStatus,
   TELEMETRY_MAX_HZ,
   UNKNOWN_COMMAND,
+  OUTPUT_TEST_MAX_MS,
+  OUTPUT_TEST_MAX_PCT,
+  OutputInfoStatus,
+  OutputKind,
+  OutputTestOp,
+  OutputTestStatus,
+  PreflightStatus,
+  PreflightVerdict,
+  PREFLIGHT_NAME_MAX,
 } from '../protocol/constants';
 import { Feature } from '../protocol/features';
 import { buildFrame, FrameDecoder, isResponse, type Frame } from '../protocol/frame';
@@ -92,6 +116,36 @@ export interface DemoBoardOptions {
    *  reports as a refusal rather than as an empty log — two different answers. */
   readonly logCounts?: readonly (number | null)[];
   /**
+   * How long a record this board's logs hold, in bytes. The default is the
+   * firmware's current record, 91; `87` makes it answer the way a board from
+   * before roadmap 6.3 answers, with nothing after the pack voltage, `66` the
+   * way one from before roadmap 4.1 answers, with nothing after the notch columns, and `51`
+   * the way one from before roadmap 2.4 answers, with nothing after the
+   * longitude.
+   *
+   * **This is deliberately not tied to `features`.** The capability word and
+   * the record's length moved in different changes, and a board exists in
+   * history that carried the word and sent 51-byte records — so making one
+   * option imply the other would be this file asserting something about the
+   * firmware that was never true. A test that wants the old shape asks for the
+   * old shape.
+   *
+   * It exists because "the record has no version of its own, so its length is
+   * the version statement" is a claim the app makes on every read, and a claim
+   * with no peer to be tested against is a claim nobody has checked: with this
+   * set, `parseLogRecord` takes its version-2 path — absent filtering columns,
+   * not zeroed ones — against a real board rather than a mock of one.
+   *
+   * **It changes the record's shape and nothing else.** A board that predates
+   * roadmap 2.4 also held more records, because a shorter record fits more per
+   * sector — so a test that wants the whole old board passes `logCounts` too.
+   * Inferring one from the other here would be this file deciding a pair of
+   * facts that moved independently in the firmware, and it would break the
+   * derivation in a flash-capacity check (not in this repository), which reads `DEFAULT_LOG_COUNTS`
+   * as a statement about the ring this firmware has.
+   */
+  readonly logRecordBytes?: number;
+  /**
    * What this board's receiver input is: `crsf`, `sbus`, or **`null` for a
    * board with no receiver port at all**, which answers `rc channels` with
    * `AK_PROTO_RC_NONE` — one byte, and nothing after it.
@@ -103,6 +157,24 @@ export interface DemoBoardOptions {
    */
   readonly receiver?: 'crsf' | 'sbus' | null;
   /**
+   * Whether this board's *link* can carry pushed frames at all — the
+   * firmware's `can_stream`, which `main.c` sets on the network link and
+   * deliberately not on the console's.
+   *
+   * Default true, because a demo board in a page is the network link's shape: a
+   * socket a client writes requests into. **False is the console's answer**, and
+   * it is worth being able to produce, because the difference between the two
+   * links is the one thing about `LOG_STREAM` a person gets wrong: a subscribe
+   * over a wire somebody is typing at is answered `0, source, 0, 0, 0` — a zero
+   * rate, not an error and not a refusal — and the app has a separate sentence
+   * for it. Without this option that sentence has no peer to be tested against.
+   *
+   * It is not a capability bit and must not be confused with one: the board
+   * still *claims* `LOG_STREAM` and still answers the opcode. What it cannot do
+   * is push.
+   */
+  readonly canStream?: boolean;
+  /**
    * Which sensors this board has fitted, by topic.
    *
    * Omitted means all five are present, which is what `aerialkit-fw-sim` has.
@@ -113,10 +185,175 @@ export interface DemoBoardOptions {
    * person it is the wrong one sends them to update firmware that is current.
    */
   readonly sensors?: Partial<Record<Sensor, boolean>>;
+  /**
+   * The checklist this board serves, instead of the one it builds from its own
+   * state.
+   *
+   * Omitted means `buildChecklist()` — twenty-four lines in `preflight_build`'s
+   * order, which is what the shipped demo board answers and what the app's
+   * tests count on. An override exists for the same reason `sensors` and
+   * `logCounts` do: some boards have shapes this one does not, and a test for
+   * the paging path needs a sentence longer than a frame.
+   *
+   * **A line over `AK_PROTO_MAX_PAYLOAD - 8 - name` bytes is the case worth
+   * driving.** Every sentence the demo board builds fits one page, so without
+   * this the offset walk in both the board and the session would be code no
+   * test in this repository ever executes end to end.
+   */
+  readonly preflight?: readonly DemoPreflightLine[];
+  /**
+   * Whether this board has a navigator at all.
+   *
+   * Default true, which is what `main.c` wires on a board built with navigation.
+   * `false` models `io->mission == 0` and makes the dispatch answer
+   * `AK_PROTO_MISSION_NO_NAV` — **which is a different answer from an empty
+   * mission**, and the difference is the one worth being able to produce: a
+   * board with no navigator and a board whose list happens to be empty both
+   * report a count of zero, and telling a person the wrong one sends them to
+   * write waypoints they cannot fly. The app has a separate sentence for it and
+   * without this option that sentence has no peer to be tested against.
+   */
+  readonly navigator?: boolean;
+  /**
+   * What this board can hear from its ESCs, or **`null` for a board with no
+   * telemetry path at all** — which answers `motor telemetry` with
+   * `AK_PROTO_MOTOR_NONE`: one byte, and nothing after it.
+   *
+   * That second case is the shape of **every firmware board in the tree**, and
+   * it is the reason this option exists rather than a default alone. No board
+   * has a DShot capture port, so `io->motor_telemetry` is null everywhere and
+   * every real board answers the one byte. A simulator that could only produce
+   * a reading would leave the app's most common real answer untestable against
+   * a real peer — the same argument `receiver` and `sensors` make.
+   *
+   * Omitted means the four-motor reading below, which is what the shipped demo
+   * board answers. It is *synthetic* and the panel says so: this board is a
+   * page, not an aircraft, and it has no ESCs to hear.
+   */
+  readonly motors?: readonly DemoMotorReading[] | null;
+  /**
+   * The pole count this board reports, or `0` for a board that does not know
+   * one.
+   *
+   * `0` is the case worth being able to drive, because it is the whole reason
+   * `poles` is on the wire: with no pole count the board cannot turn eRPM into
+   * RPM, so the `RPM` flag stays clear on every motor and the panel says why.
+   * The console refuses to assume the fourteen poles an aircraft motor usually
+   * has, and this option is how the app is held to the same refusal.
+   */
+  readonly motorPoles?: number;
 }
 
-const LOG_RECORD_BYTES = 51;
-const DEFAULT_LOG_COUNTS: readonly (number | null)[] = [512, 4096, 2048];
+/** One motor's entry in this board's synthetic `motor telemetry` reply. */
+export interface DemoMotorReading {
+  /** False models an ESC that has never answered: the `MEASURED` flag clear and
+   *  every number zero, which is *not* the same as an ESC reporting zero. */
+  readonly heard?: boolean;
+  readonly erpm?: number;
+  readonly temperature?: number;
+  readonly maxTemperature?: number;
+  readonly millivolts?: number;
+  readonly milliamps?: number;
+  readonly packets?: number;
+  readonly invalid?: number;
+}
+
+/**
+ * The record's length on the wire: 91 bytes since version 5, which is version
+ * 4's 87 and the supervisor's byte and the shadow's three torques roadmap 6.3
+ * added. Version 4 was version 3's 66 and the controller's tail roadmap 4.1 added — the loop's microsecond
+ * clock, the rate setpoints, the P, I and D terms and the pack voltage. Version
+ * 3 was version 2's 51 and the filtering tail roadmap 2.4 added — the filtered
+ * gyro, the dynamic notch's centres and which axes engaged it.
+ *
+ * The record carries no version of its own. Its *length* is the version
+ * statement, so a client tells them apart by how much the frame held: 91 is
+ * version 5, exactly 87 version 4, exactly 66 version 3, exactly 51 version 2 (whose missing columns
+ * are absent, which is a different claim from zero), and anything else is a
+ * record that was cut short. `apps/configurator/src/protocol/messages.ts` makes that decision, and
+ * so does `firmware/tools/akproto.py`.
+ */
+const LOG_RECORD_BYTES = 91;
+
+/** Version 4's record, which is version 5's first 87 bytes. */
+const LOG_RECORD_V4_BYTES = 87;
+
+/** Version 3's record, which is version 4's first 66 bytes. */
+const LOG_RECORD_V3_BYTES = 66;
+
+/** Version 2's record, which is version 3's first 51 bytes. A board from
+ *  before roadmap 2.4 sends this and nothing after it. */
+const LOG_RECORD_V2_BYTES = 51;
+
+/**
+ * The high-frequency ripple the unfiltered gyro column carries, in the record's
+ * own units, and the notch centre that stands for it.
+ *
+ * This board is synthetic and regular by design (see `logRecord`), but the two
+ * columns roadmap 2.4 added are only meaningful if they differ from the ones
+ * beside them: a demo whose filtered gyro were a copy of its unfiltered gyro
+ * would make the Blackbox tab's new trace look like a decoder that had read the
+ * same bytes twice. So the raw column carries a ripple and the filtered column
+ * does not, and the notch reports the centre it is standing on.
+ *
+ * Which axes: the ripple is on x and y, so those two carry an engaged notch and
+ * z carries `0` with nothing engaged — the two readings the app's notch panel
+ * exists to keep apart. The centre creeps up with the ring's index rather than
+ * sitting at a constant, because a column that never moves is a column nobody
+ * can tell from a stuck one; it starts where this board's synthetic motor
+ * starts and follows it, in the firmware's own `dyn_notch_min_hz` ..
+ * `dyn_notch_max_hz` range (100 .. 500).
+ */
+const DEMO_RIPPLE = 30;
+const DEMO_NOTCH_START_HZ = 200;
+
+/**
+ * How many records each ring holds, in `LogSource` order: fast, long, flash.
+ *
+ * These are the firmware's numbers, not this board's invention. This board is a
+ * stand-in, and the app prints the firmware's geometry in the sentence directly
+ * above the picker these counts answer — "the fast ring in RAM, 250 Hz for about
+ * 1.5 s", "the long ring, 25 Hz for about 15 s, survives a reset", "the F405's
+ * four 128 KB sectors hold 5 040 records" — and again in the Blackbox panel's
+ * own note. Until 2026-10-02 this array said 512, 4096 and 2048 — numbers that
+ * were never a ring this firmware has, and that made the app contradict itself
+ * inside one panel, a line apart.
+ *
+ * Until the same day the durations were wrong by the same factor, which is the
+ * part a person would notice: 512 records at 250 Hz was 2.0 s where the
+ * sentence above said about 1.5 s, so a demo board was not a faithful stand-in
+ * for a board, and a person comparing the two would find that neither of them
+ * matched what they had just read.
+ *
+ * 384 is `AK_LOG_CAPACITY` (`firmware/src/core/flight/ak_log.h`), the ring the
+ * two RAM logs share. 5 040 is the flash ring's derived capacity — four 128 KB
+ * sectors at 104-byte slots. It was 8 736 at 60-byte slots until roadmap 2.4
+ * appended the filtering columns to the record, and 6 552 at 80-byte slots
+ * until roadmap 4.1 appended the controller's, and 5 460 at 96-byte slots until
+ * roadmap 6.3 appended the supervisor and the shadow, which is the same kind of drift
+ * this comment is about and the reason both numbers come from the firmware's
+ * own sources by a flash-capacity check (not in this repository). That check fails when this
+ * array stops agreeing with them, so a slot that grows or a sector that changes
+ * hands fails the drift check instead of quietly turning the demo board into a
+ * different aircraft. Trap 229, one level down.
+ */
+const DEFAULT_LOG_COUNTS: readonly (number | null)[] = [384, 384, 5040];
+
+/**
+ * The interval between one ring's records and the next, in milliseconds, in the
+ * same order — 250 Hz out of a 1 kHz loop (`AK_LOG_EVERY`), every tenth of
+ * those (25 Hz), and every fifth of a second (`AK_FLASH_EVERY`), all three in
+ * `firmware/src/core/main.c`.
+ *
+ * The timestamp is a column a person reads, so the counts were only half the
+ * geometry this board was inventing: one synthetic record shape spaced at 20 ms
+ * put 384 records of the *fast* ring across 7.7 s, in a table sitting under a
+ * sentence that says the ring holds about 1.5 s. Each ring's records now add up
+ * to the duration the app states for it — 384 x 4 ms, 384 x 40 ms, 5 040 x
+ * 200 ms — and the flash-capacity check (not in this repository) derives all three from the loop period
+ * and the decimation, so the arithmetic cannot drift apart from the prose.
+ */
+const LOG_RECORD_STEP_MS: readonly number[] = [4, 40, 200];
 
 /**
  * Where this simulated board is standing: the same numbers `statusBody`
@@ -126,6 +363,12 @@ const DEFAULT_LOG_COUNTS: readonly (number | null)[] = [512, 4096, 2048];
  */
 const DEMO_LAT_E7 = 51.5e7;
 const DEMO_LON_E7 = -0.12e7;
+
+/** The fix type `statusBody` reports — a 3D fix. Named rather than repeated
+ *  because `mission home set` is refused without one, and two copies of the
+ *  number would let the status panel and the mission verb disagree about whether
+ *  this aircraft knows where it is. */
+const DEMO_FIX_TYPE = 3;
 
 /** The BMI270's `WHO_AM_I`, which is what `ak_imu_bmi270.c` checks for. A
  *  plausible part number rather than a zero, because a demo that reported
@@ -148,6 +391,32 @@ const DEMO_BATTERY_CRITICAL_MV = 3300;
  *  divider". */
 const DEMO_BATTERY_RATIO = 11;
 const DEMO_BATTERY_PIN_MV = 1090;
+
+/**
+ * The calibration this board's sessions are shaped like, from `main.c`.
+ *
+ * `AK_ACCEL_FACES` six, and a session that wants five hundred still samples at
+ * the loop's kilohertz — half a second of real time. The receiver's is a frame
+ * count rather than a sample count and arrives at the rate a handset sends
+ * them, which is why it gets its own pair.
+ *
+ * These are the *shapes*, not the measurements: the numbers a finished session
+ * reports are plausible stand-ins below, and the panel shows them as a reading
+ * of the session rather than as a claim about an aircraft.
+ */
+const DEMO_CAL_FACES = 6;
+const DEMO_CAL_SAMPLES = 500;
+const DEMO_CAL_HZ = 1000;
+const DEMO_CAL_RC_FRAMES = 50;
+const DEMO_CAL_RC_HZ = 100;
+
+/** What a finished session reports. Small biases and a scale near one, which is
+ *  what a sensor on a bench actually looks like — a board reporting zeros would
+ *  be showing a calibration that measured nothing. */
+const DEMO_GYRO_BIAS = [1180, -760, 430];
+const DEMO_RC_CENTRE = [1500, 12, -8, 4];
+const DEMO_ACCEL_BIAS = [2100, -1400, 8900];
+const DEMO_ACCEL_SCALE = [999300, 1000400, 998700];
 
 /**
  * What this simulator claims, by default.
@@ -180,7 +449,29 @@ const DEMO_FEATURES =
   Feature.PARAM_DEFAULT |
   Feature.GATES_ON_ARMED |
   Feature.RC_CHANNELS |
-  Feature.SENSOR_INFO;
+  Feature.SENSOR_INFO |
+  Feature.OUTPUT_INFO |
+  Feature.OUTPUT_TEST |
+  Feature.LOG_STREAM |
+  Feature.PREFLIGHT |
+  Feature.CALIBRATE |
+  Feature.MISSION |
+  Feature.ARM_FLAGS |
+  /**
+   * Set **here and nowhere else in the tree**, and the difference is the point
+   * rather than an inconsistency. This board is a simulation: it has no ESCs,
+   * no signal wire and no capture port, so its motor speeds are numbers it
+   * makes up. Every *firmware* board answers `NONE`, because none of them has
+   * the capture half — which is why `docs/16-protocol.md` says no board in the
+   * tree sets bit 13.
+   *
+   * The bit is set here so the one screen that draws a speed can be exercised
+   * end to end, including against a peer that answers. A board claiming a
+   * capability it cannot back would be the exact lie this app exists not to
+   * tell; a demo board making up four numbers and saying so on the panel is
+   * not, and the panel does say so.
+   */
+  Feature.MOTOR_TELEMETRY;
 
 /**
  * A receiver frame every 20 ms, which is what CRSF and SBUS both do at their
@@ -193,6 +484,72 @@ const DEMO_RC_FRAME_MS = 20;
 
 /** The firmware's channel count (`AK_RC_CHANNELS` in `ak_types.h`). */
 const DEMO_RC_CHANNELS = 8;
+
+/**
+ * What this board drives, from `AERIALKIT_F405/board.c`'s
+ * `ak_board_output_shape`: TIM3 channels 1-4 as motors and TIM2 channels 1-2 as
+ * servos. Four of one and two of the other, which is what the board this demo
+ * stands in for has on its headers.
+ *
+ * **The demo table has no servo rows and this shape still says two servos, and
+ * that is not a contradiction.** `output info` describes what the *board* is
+ * doing, not what its parameter table contains: the pads exist, they are driven,
+ * and their linkage sits at `ak_servo_trim_defaults` — nothing has moved it. The
+ * demo table is a capture of a 33-row subset; a real F405 serves 92 rows
+ * including `servo1_trim_us`. The two files disagree about the table for a
+ * reason recorded against the table, and this one is the board's own fact.
+ */
+const DEMO_OUTPUT_MOTORS = 4;
+const DEMO_OUTPUT_SERVOS = 2;
+
+/**
+ * **Fourteen, and this is the one number in the file that is a stand-in for a
+ * fact about somebody's aircraft.** A motor's electrical RPM is its mechanical
+ * RPM times half its pole count, and the pole count is a property of the motor
+ * bolted to the frame — the console's `dshot` command refuses to assume this
+ * number and so does the protocol, which carries `poles` so the *board* states
+ * it rather than the app inventing it.
+ *
+ * The demo board is a page with no aircraft behind it, so it has to pick
+ * something, and it picks the number the console refuses to pick for a real
+ * board. That asymmetry is the whole reason `motorPoles` is an option: with
+ * `motorPoles: 0` this board behaves like a board that has been told nothing,
+ * and every `RPM` flag goes clear.
+ */
+const DEMO_MOTOR_POLES = 14;
+
+/** The speed the demo's motors swing around, in eRPM. Roughly a 1000 KV motor
+ *  on 4S at half throttle, so the numbers look like something a person has
+ *  seen rather than like a round number. */
+const DEMO_MOTOR_ERPM = 180000;
+
+/**
+ * One line of the checklist, in the shape `preflight_build` produces.
+ *
+ * `detail` is the whole sentence **including the name**, because that is what
+ * the wire carries and what the firmware's own console prints: `name` is the
+ * stable key a view joins on and `detail` is what a person reads. Splitting the
+ * two here would let a demo board serve a sentence the firmware's format does
+ * not produce, and `tools/akproto_firmware_check.py` pins that format against
+ * the real thing.
+ */
+export interface DemoPreflightLine {
+  readonly name: string;
+  readonly verdict: PreflightVerdict;
+  readonly detail: string;
+}
+
+/**
+ * `AK_SERVO_DEFAULT_TRAVEL_US`, and the trim and reverse
+ * `ak_servo_trim_defaults` writes: zero and normal.
+ */
+const DEMO_SERVO_TRAVEL_US = 500;
+
+/** `AK_PROTO_OUTPUT_TEST_MAX_MS` and `_MAX_PCT`. Read from the same place the
+ *  app reads them, so the clamp this board applies and the label the app draws
+ *  cannot disagree. */
+const DEMO_OUTPUT_TEST_MAX_MS = OUTPUT_TEST_MAX_MS;
+const DEMO_OUTPUT_TEST_MAX_PCT = OUTPUT_TEST_MAX_PCT;
 
 /** The firmware's default calibration (`ak_rc_default_config`), which is what
  *  the demo board decodes against. A real board's may have been moved by
@@ -220,7 +577,15 @@ export class DemoBoard {
   private readonly defaults: readonly string[];
   private readonly product: string;
   private readonly canSave: boolean;
-  private readonly logCounts: readonly (number | null)[];
+  /** Not `readonly`: a ring goes on recording while a person reads it, and
+   *  `setLogCount` is the only way to model that from a test. */
+  private logCounts: (number | null)[];
+  /** How long this board's records are: 91, or 87, 66 or 51 for a board from
+   *  before the supervisor, the controller or the filtering fields. See `DemoBoardOptions.logRecordBytes`. */
+  private readonly logRecordBytes: number;
+  /** Indices this board will not give up, so `log get`'s refusal path — the one
+   *  that carries no body — is reachable without a broken link. */
+  private readonly logRefusals = new Set<number>();
   /** `null` is a real setting here: it makes this board answer a `hello` that
    *  ends before the capability word, which is what an old board sends. */
   private readonly features: number | null;
@@ -228,8 +593,43 @@ export class DemoBoard {
   private readonly receiver: 'crsf' | 'sbus' | null;
   /** Which topics this board has no sensor for. Absent means fitted. */
   private readonly sensors: Partial<Record<Sensor, boolean>>;
+  /** What the firmware calls `can_stream`: whether this link can be pushed at. */
+  private readonly canStream: boolean;
   /** When this board's receiver stopped framing, or `null` while it is. */
   private rcLostAtMs: number | null = null;
+  /** The checklist the last index-zero request built, or `null` before the
+   *  first walk. Not rebuilt per page: a walk reads one record, and a view that
+   *  saw the count change halfway down would be looking at two checklists. */
+  private preflightBuilt: readonly DemoPreflightLine[] | null = null;
+  /** A test's checklist, in place of the one built from this board's state. */
+  private readonly preflightOverride: readonly DemoPreflightLine[] | null;
+  private readonly navigator: boolean;
+  /** What this board hears from its ESCs, or null for a board with no
+   *  telemetry path — which is every firmware board in the tree. */
+  private readonly motors: readonly DemoMotorReading[] | null;
+  private readonly motorPoles: number;
+  /** Whether a mission has been asked for and not stopped. **Not** whether one
+   *  is flying — this board has no flight loop, which is the point. */
+  private missionRequested = false;
+  private missionsStarted = 0;
+  private readonly missionsCancelled = 0;
+  /**
+   * The calibration session, in `main.c`'s `wire_cal` shape.
+   *
+   * `calVerb` starts at `NO_SESSION` rather than `STATUS`, and that is the whole
+   * point of the sentinel: a fresh board's `status` reads "there is no session
+   * here", not "there is a session and it is the status verb's". `calFaces`
+   * outlives the six commands that fill it, because that is the state a wizard's
+   * whole flow is built on.
+   */
+  private calVerb: number = CALIBRATE_NO_SESSION;
+  private calActive = false;
+  private calFace: number = CALIBRATE_NO_STEP;
+  private calFaces = 0;
+  private calStartedMs = 0;
+  private calSamplesAtEnd = 0;
+  private calOutcome: CalibrateStatus = CalibrateStatus.OK;
+  private calResults: readonly number[] = [0, 0, 0, 0, 0, 0];
   private readonly decoder = new FrameDecoder();
   private readonly started = Date.now();
 
@@ -240,6 +640,36 @@ export class DemoBoard {
   private logSource = 0;
   private changed = 0;
 
+  /**
+   * The running log stream, in the four fields the firmware keeps.
+   *
+   * `logStreamIndex` is the next index to send and `logStreamEnd` is one past
+   * the last, so the two are equal when the range is spent — the same
+   * exclusive-end convention `ak_proto.c` uses, and the reason a range that
+   * ends is a `DONE` frame rather than a silence.
+   *
+   * `logStreamScheduledHz` is not the rate; it is the rate the *clock* was set
+   * for, and the difference between the two is how a new request restarts the
+   * interval. Without it, a client that asked for 50 Hz mid-stream would wait
+   * out the remainder of a 5 Hz interval before its first frame, which reads
+   * as a link that ignored it.
+   */
+  private logStreamSource = 0;
+  private logStreamIndex = 0;
+  private logStreamEnd = 0;
+  private logStreamHz = 0;
+  private logStreamScheduledHz = 0;
+  private nextLogStreamAt = 0;
+
+  /** The wire's output test, as `main.c`'s `wire_test_*` statics hold it: one
+   *  output, one level, or nothing. There is no timer in this simulator — the
+   *  firmware's job is to stop a hold nobody renewed, and a simulator with no
+   *  control loop cannot model the *stopping* half of that honestly. What it
+   *  models is the answering half, which is what the app's panel is built on:
+   *  the gate, the clamp, the range check and the echo. A hold left running in
+   *  a page is a page nobody is flying. */
+  private heldOutput: { kind: number; index: number; levelPct: number } | null = null;
+
   readonly stats = { commands: 0, refused: 0, unknown: 0 };
 
   constructor(options: DemoBoardOptions = {}) {
@@ -247,7 +677,8 @@ export class DemoBoard {
     this.defaults = this.parameters.map((item) => item.default ?? item.value);
     this.product = options.product ?? 'aerialkit-demo';
     this.canSave = options.canSave ?? true;
-    this.logCounts = options.logCounts ?? DEFAULT_LOG_COUNTS;
+    this.logCounts = [...(options.logCounts ?? DEFAULT_LOG_COUNTS)];
+    this.logRecordBytes = options.logRecordBytes ?? LOG_RECORD_BYTES;
     // `=== undefined`, not `??`: `null` means "answer as a board that predates
     // the capability word", and a null-coalescing default would quietly turn
     // that back into a board that reports one.
@@ -255,6 +686,17 @@ export class DemoBoard {
     this.fixedHash = options.configHash ?? null;
     this.receiver = options.receiver === undefined ? 'crsf' : options.receiver;
     this.sensors = options.sensors ?? {};
+    this.canStream = options.canStream ?? true;
+    this.preflightOverride = options.preflight ?? null;
+    this.navigator = options.navigator ?? true;
+    // `undefined` and `null` are different answers here and the distinction is
+    // the point: omitted means "the shipped demo reading", and `null` means
+    // "this board has no telemetry path", which is what every real board says.
+    this.motors =
+      options.motors === undefined
+        ? Array.from({ length: DEMO_OUTPUT_MOTORS }, () => ({}))
+        : options.motors;
+    this.motorPoles = options.motorPoles ?? DEMO_MOTOR_POLES;
   }
 
   /** The hash this board reports. Computed from the *live* table, as the
@@ -270,6 +712,21 @@ export class DemoBoard {
 
   setArmed(armed: boolean): void {
     this.flightState = armed ? 1 : 0;
+    // And it ends any hold, which is the firmware's own behaviour and not a
+    // convenience here: `main.c`'s `proto_output_test` clears `wire_test_active`
+    // on the armed refusal, because a hold that was legal when it started is
+    // not legal if the aircraft armed while it ran. Without this the demo board
+    // would keep driving an output on an armed aircraft — the one state the
+    // whole gate exists to prevent — and no test could catch it, because the
+    // next request would be refused anyway.
+    this.heldOutput = null;
+  }
+
+  /** What the board last accepted a hold on, or `null` when nothing is held.
+   *  Read by tests and by the armed switch above; the wire has no opcode that
+   *  reports "an output is being held", which is why the app tracks it too. */
+  get holding(): { readonly kind: number; readonly index: number; readonly levelPct: number } | null {
+    return this.heldOutput;
   }
 
   /**
@@ -308,12 +765,81 @@ export class DemoBoard {
     return out;
   }
 
-  /** A telemetry frame if one is due. The board decides, and a rate of zero
-   *  means never. */
+  /**
+   * Whatever this board has to push, if anything is due.
+   *
+   * Two streams can be running at once — telemetry and a log range — and both
+   * are due on their own clocks, so the answer is one buffer that may hold
+   * frames of both. `feed` concatenates its replies for the same reason: the
+   * transport hands bytes to a decoder, and a decoder does not care where one
+   * frame ends and the next begins.
+   *
+   * A rate of zero means never, which is the same convention the firmware's
+   * driver loop uses.
+   */
   poll(nowMs: number): Uint8Array | null {
-    if (this.telemetryHz === 0 || nowMs < this.nextTelemetryAt) return null;
-    this.nextTelemetryAt = nowMs + Math.round(1000 / this.telemetryHz);
-    return buildFrame(Command.TELEMETRY, this.telemetryBody_(nowMs - this.started));
+    let out: Uint8Array | null = null;
+
+    if (this.telemetryHz !== 0 && nowMs >= this.nextTelemetryAt) {
+      this.nextTelemetryAt = nowMs + Math.round(1000 / this.telemetryHz);
+      out = buildFrame(Command.TELEMETRY, this.telemetryBody_(nowMs - this.started));
+    }
+
+    if (this.logStreamHz === 0) {
+      this.logStreamScheduledHz = 0;
+      return out;
+    }
+    if (this.logStreamHz !== this.logStreamScheduledHz) {
+      this.nextLogStreamAt = nowMs; // a new rate starts now, not at the old interval
+    }
+    if (nowMs >= this.nextLogStreamAt) {
+      const rate = this.logStreamHz;
+      const frame = this.logStreamFrame_();
+      out = out === null ? frame : concat(out, frame);
+      this.nextLogStreamAt = nowMs + Math.round(1000 / rate);
+      this.logStreamScheduledHz = rate;
+    }
+    return out;
+  }
+
+  /**
+   * One frame of the stream, and it advances the range by one index.
+   *
+   * The command byte carries **no response bit**, which is the whole mechanism
+   * by which a client tells a pushed frame from the answer to something it
+   * asked: nothing requested this. It is the same rule telemetry's frames
+   * follow, and a client that stripped the bit and correlated anyway would wait
+   * for a reply to a command it never sent.
+   *
+   * A range that has run out is a frame carrying `DONE` rather than a silence,
+   * because a stream that stopped without saying so looks exactly like a link
+   * that died. A record this board will not give up is a `HOLE` naming its own
+   * index — never a skipped index, which would silently renumber every record
+   * after it.
+   */
+  private logStreamFrame_(): Uint8Array {
+    const source = this.logStreamSource;
+    const index = this.logStreamIndex;
+    const at = (status: LogStreamStatus, withRecord: boolean): Uint8Array => {
+      const record = withRecord ? this.logRecord(index, source) : new Uint8Array(0);
+      const body = new Uint8Array(4 + record.length);
+      body[0] = status;
+      body[1] = source;
+      body[2] = index & 0xff;
+      body[3] = (index >> 8) & 0xff;
+      body.set(record, 4);
+      return buildFrame(Command.LOG_STREAM, body);
+    };
+
+    if (index >= this.logStreamEnd) {
+      // Emitting this is what ends the stream. The index in the frame is the
+      // one that was *not* sent, which is the range's end rather than a record.
+      this.logStreamHz = 0;
+      return at(LogStreamStatus.DONE, false);
+    }
+    this.logStreamIndex = index + 1;
+    if (this.logRefusals.has(index)) return at(LogStreamStatus.HOLE, false);
+    return at(LogStreamStatus.RECORD, true);
   }
 
   /**
@@ -369,9 +895,30 @@ export class DemoBoard {
       case Command.RC_CHANNELS:
         if (!this.has(Feature.RC_CHANNELS)) break;
         return this.reply(command, this.rcBody());
+      case Command.MOTOR_TELEMETRY:
+        if (!this.has(Feature.MOTOR_TELEMETRY)) break;
+        return this.reply(command, this.motorTelemetryBody());
       case Command.SENSOR_INFO:
         if (!this.has(Feature.SENSOR_INFO)) break;
         return this.reply(command, this.sensorBody(frame.payload));
+      case Command.OUTPUT_INFO:
+        if (!this.has(Feature.OUTPUT_INFO)) break;
+        return this.reply(command, this.outputInfoBody());
+      case Command.OUTPUT_TEST:
+        if (!this.has(Feature.OUTPUT_TEST)) break;
+        return this.reply(command, this.outputTestBody(frame.payload));
+      case Command.LOG_STREAM:
+        if (!this.has(Feature.LOG_STREAM)) break;
+        return this.reply(command, this.logStreamBody(frame.payload));
+      case Command.PREFLIGHT:
+        if (!this.has(Feature.PREFLIGHT)) break;
+        return this.reply(command, this.preflightBody(frame.payload));
+      case Command.CALIBRATE:
+        if (!this.has(Feature.CALIBRATE)) break;
+        return this.reply(command, this.calibrateBody(frame.payload));
+      case Command.MISSION:
+        if (!this.has(Feature.MISSION)) break;
+        return this.reply(command, this.missionBody(frame.payload));
       default:
         break;
     }
@@ -655,6 +1202,90 @@ export class DemoBoard {
    * independent knob. A demo that could show the switch high while reporting
    * disarmed would be modelling a state the firmware does not sit in.
    */
+  /**
+   * What this board can hear from its ESCs.
+   *
+   * **The three answers the wire defines, and this board can produce all
+   * three**, which is the same argument `rcBody`'s two cases make:
+   *
+   *  - `motors: null` → one byte, `NONE`. The shape of *every firmware board in
+   *    this tree*, because none has a capture port.
+   *  - a list with `heard: false` on an entry → the board has the path and has
+   *    never heard that ESC. Its flags byte is zero and every number after it is
+   *    zero too, and the difference between that and a motor at rest is the
+   *    whole reason the `MEASURED` flag exists.
+   *  - a heard motor → a reading, in which a zero is a zero.
+   *
+   * The speeds are synthetic and rise and fall together the way four motors on
+   * one throttle do, with a little stagger so the four numbers are legibly four
+   * numbers rather than one repeated. **Nothing here computes RPM.** The board
+   * states its pole count and the mechanical speed that follows from it, which
+   * is exactly the division the app is not allowed to do — see
+   * `MotorTelemetryState`.
+   */
+  private motorTelemetryBody(): Uint8Array {
+    if (this.motors === null) {
+      return new Uint8Array([MotorStatus.NONE]);
+    }
+
+    const count = Math.min(this.motors.length, MOTOR_MAX);
+    const out = new Uint8Array(3 + count * MOTOR_ENTRY_BYTES);
+    let at = 0;
+    out[at++] = MotorStatus.OK;
+    out[at++] = count;
+    // Zero means "this board does not know its pole count", and then no motor
+    // can carry the RPM flag. Written before the loop rather than inside it,
+    // because it is one fact about the aircraft and not one per ESC.
+    out[at++] = this.motorPoles;
+
+    const since = Date.now() - this.started;
+    for (let index = 0; index < count; index++) {
+      const reading = this.motors[index]!;
+      if (reading.heard === false) {
+        // Flags clear and every field zero, which is what the firmware writes
+        // for an ESC it has never heard: `memset` and nothing else.
+        at += MOTOR_ENTRY_BYTES;
+        continue;
+      }
+
+      // A slow common rise and fall, plus a per-motor offset so the four are
+      // distinguishable at a glance.
+      const phase = since / 2000;
+      const swing = Math.sin(phase + index * 0.35);
+      const erpm = reading.erpm ?? Math.max(0, Math.round(DEMO_MOTOR_ERPM * (0.35 + 0.3 * swing)));
+      const temperature = reading.temperature ?? 31 + index * 3;
+      const maxTemperature = reading.maxTemperature ?? temperature + 4;
+      const millivolts = reading.millivolts ?? 16_400;
+      const milliamps = reading.milliamps ?? Math.round(4_200 + 3_600 * swing);
+      const packets = reading.packets ?? 250 + index;
+      const invalid = reading.invalid ?? (index === 2 ? 3 : 0);
+
+      let flags = MotorFlag.MEASURED | MotorFlag.TEMPERATURE | MotorFlag.VOLTAGE | MotorFlag.CURRENT;
+      flags |= this.motorPoles === 0 ? 0 : MotorFlag.RPM;
+
+      out[at++] = flags;
+      writeU32le(out, at, erpm);
+      at += 4;
+      // `erpm / (poles / 2)`: mechanical RPM from electrical, by the one
+      // arithmetic the board is allowed to do because the board is the only
+      // party that knows the pole count.
+      writeU32le(out, at, this.motorPoles === 0 ? 0 : Math.round((erpm * 2) / this.motorPoles));
+      at += 4;
+      out[at++] = temperature;
+      out[at++] = maxTemperature;
+      out[at++] = millivolts & 0xff;
+      out[at++] = (millivolts >> 8) & 0xff;
+      out[at++] = milliamps & 0xff;
+      out[at++] = (milliamps >> 8) & 0xff;
+      out[at++] = packets & 0xff;
+      out[at++] = (packets >> 8) & 0xff;
+      out[at++] = invalid & 0xff;
+      out[at++] = (invalid >> 8) & 0xff;
+    }
+
+    return out;
+  }
+
   private rcBody(): Uint8Array {
     if (this.receiver === null) {
       // One byte and nothing after it: this board has no receiver port. Every
@@ -808,6 +1439,32 @@ export class DemoBoard {
    */
   setReceiverAlive(alive: boolean): void {
     this.rcLostAtMs = alive ? null : Date.now();
+  }
+
+  /**
+   * How many records one of this board's rings holds — or, with `null`, that it
+   * does not have that ring at all.
+   *
+   * Set rather than fixed, because a ring is still recording while a person
+   * reads it: a reader that took the count once and never asked again would
+   * report a log that had grown as a log that had not. Null and zero are kept
+   * apart here for the same reason they are on the wire.
+   */
+  setLogCount(source: number, count: number | null): void {
+    this.logCounts[source] = count;
+  }
+
+  /**
+   * Refuse these record indices, as a board whose ring has a bad sector does.
+   *
+   * `log get` answers a refusal with a status byte and no body — the reply is
+   * *shorter*, not absent — so this is the only way to exercise the path that
+   * has no record in it. Not a broken link: the board is answering, and the
+   * answer is "no".
+   */
+  setLogRefusals(indices: readonly number[]): void {
+    this.logRefusals.clear();
+    for (const index of indices) this.logRefusals.add(index);
   }
 
   /**
@@ -971,6 +1628,701 @@ export class DemoBoard {
     return concat(new Uint8Array([SensorStatus.OK, topic & 0xff, 1]), body.done());
   }
 
+  /**
+   * The board's output descriptors.
+   *
+   * Four motors then two servos, in the order `main.c`'s `proto_outputs` walks
+   * them — motors first, always, because that ordering is what makes an index
+   * mean something: a client that showed servos first would name a different
+   * pad for every number it sent back.
+   *
+   * The header carries the split as well as the count, and this body computes
+   * the split by *counting the list it is about to write* rather than from the
+   * two constants. That is the firmware's own shape (it walks the returned
+   * array) and it is the one that cannot go wrong: a demo that reported
+   * `4, 2` over a list of five entries would be a contradiction the app has
+   * no way to notice.
+   *
+   * **There is no `NONE` and no `TOO_MANY` here, and that is a fact about this
+   * board rather than a gap.** `NONE` is what a board says when it has no
+   * outputs or is not ready; this one has six pads and is always ready.
+   * `TOO_MANY` needs more than 13 descriptors, which needs a board with more
+   * than thirteen pads. The app's parser handles both — `test_proto.c` drives
+   * them through the real dispatch and the app's own tests drive them through
+   * the parser — but a simulator that manufactured either would be inventing a
+   * board shape to exercise a branch, which is the thing this file's header
+   * forbids.
+   */
+  /**
+   * One page of the checklist, in the firmware's shape.
+   *
+   * **The names and their order are `preflight_build`'s**, copied from
+   * `firmware/src/core/main.c` so that the tab draws the shape a real board
+   * has: twenty-four lines from `console` to `arm`, with `arm` last because it
+   * is the one that sums the rest up. The app's tests count on that order, and
+   * a demo board that served three invented lines would exercise none of it.
+   *
+   * **The sentences are this board's readings in the firmware's words.** A
+   * sentence here is not a copy of one of `main.c`'s — that would be a second
+   * authority on what the firmware says and would drift from it — it is the
+   * same *kind* of sentence about the state this simulator is actually in: no
+   * receiver, no GPS, a run clock that has been going for a few seconds. What
+   * the two share is the format (`<name>: <reading>`), which is what
+   * `tools/akproto_firmware_check.py` pins for the real thing.
+   *
+   * **The rebuild rule is the firmware's, and it is the whole reason this
+   * reads `payload[0]` before anything else.** Index zero rebuilds; every other
+   * index serves what index zero built. So there is one `built` slot, it is
+   * filled on the first request of a walk, and — this is the part worth
+   * noticing — a walk that starts at index 3 without ever asking for index 0
+   * gets the *previous* walk's checklist rather than a fresh one. That is
+   * exactly what a real board does, and modelling it is the only way the app's
+   * "the board had 24 lines and now says 12" check can ever fire.
+   */
+  private preflightBody(payload: Uint8Array): Uint8Array {
+    // A short request is refused rather than defaulted, and 0xFF for both
+    // fields because neither is known — out of range for both, so a client
+    // cannot read "you did not say" as "the board has 255 lines".
+    if (payload.length < 3) {
+      return new Uint8Array([PreflightStatus.NO_INDEX, 0xff, 0xff]);
+    }
+    const index = payload[0]!;
+    const offset = payload[1]! | (payload[2]! << 8);
+
+    if (index === 0 || this.preflightBuilt === null) {
+      this.preflightBuilt = this.buildChecklist();
+    }
+    const lines = this.preflightBuilt;
+    if (lines.length === 0) {
+      return new Uint8Array([PreflightStatus.NONE]);
+    }
+    if (index >= lines.length) {
+      return new Uint8Array([PreflightStatus.NO_INDEX, index, lines.length]);
+    }
+
+    const line = lines[index]!;
+    // The sentence is measured in bytes, not characters, because that is what
+    // `total` counts on the board (`strlen`) and what the app asserts a page
+    // against. Encoding once and slicing the bytes keeps the two the same
+    // number even if a sentence ever carries a multi-byte character.
+    const encoder = new TextEncoder();
+    const detail = encoder.encode(line.detail);
+    const name = encoder.encode(line.name).subarray(0, PREFLIGHT_NAME_MAX);
+    // Clamped rather than refused: an offset past the end is a client that has
+    // walked too far, and its answer is "there is no more of this sentence".
+    const from = Math.min(offset, detail.length);
+    const part = detail.subarray(from);
+
+    // Eight bytes of header, then the name, then as much of the sentence as is
+    // left. The arithmetic is `ak_proto.c`'s dispatch case: it takes the frame
+    // capacity, subtracts the two CRC bytes, and clamps to `5 + 96`; the
+    // response builder has already used five. A page that overran would be
+    // dropped by `finish_response` on the board and by the app's decoder here,
+    // which is a much worse failure than a short page.
+    const room = MAX_PAYLOAD - 8 - name.length;
+    const page = part.subarray(0, Math.min(part.length, room));
+
+    const body = new Body();
+    body.u8(PreflightStatus.OK);
+    body.u8(index);
+    body.u8(lines.length);
+    body.u8(line.verdict);
+    body.u8(name.length);
+    body.raw(name);
+    body.u16(detail.length);
+    body.u8(page.length);
+    body.raw(page);
+    return body.done();
+  }
+
+  /**
+   * The checklist for the state this board is in right now.
+   *
+   * Built as one array rather than assembled page by page, because that is what
+   * the firmware does and because the count in every page has to be the count
+   * of the thing the pages come from.
+   *
+   * The verdicts are the firmware's three: `FAIL` for something to act on,
+   * `PASS` for a check that ran and was happy, `FACT` for a reading that is
+   * neither. **This board has no FAIL line, and that is honest rather than
+   * tidy** — it is a simulator on a bench with no receiver and no GPS, both of
+   * which the firmware reports as readings rather than faults. The FAIL path is
+   * driven from the app's own tests and, against a real board, by whatever is
+   * actually broken.
+   */
+  private buildChecklist(): readonly DemoPreflightLine[] {
+    if (this.preflightOverride !== null) return this.preflightOverride;
+    const since = (Date.now() - this.started) / 1000;
+    const seconds = Math.round(since);
+    const armed = this.flightState !== 0;
+    const fitted = (topic: Sensor) => this.sensors[topic] !== false;
+
+    // The names, in the firmware's order, with the sentences this board's state
+    // gives them. Written as one literal so the order is visible rather than
+    // assembled by a loop that could drop a line.
+    return [
+      { name: 'console', verdict: PreflightVerdict.PASS,
+        detail: "console attached to the board's own port" },
+      { name: 'clock', verdict: PreflightVerdict.PASS,
+        detail: 'clock on the crystal, system 160 MHz, apb1 160 MHz' },
+      { name: 'tick', verdict: PreflightVerdict.PASS,
+        detail: `tick advanced after ${Math.round(since * 250)} spins` },
+      { name: 'outputs', verdict: PreflightVerdict.PASS,
+        detail: `dshot 300 kHz, ARR 279, ccr 98/196, ${Math.round(since * 300)} frames sent` },
+      { name: 'saved configuration', verdict: PreflightVerdict.PASS,
+        detail: this.canSave
+          ? 'saved configuration: present and intact'
+          : 'saved configuration: none stored' },
+      { name: 'fault', verdict: PreflightVerdict.PASS,
+        detail: 'no fault recorded since power on' },
+      { name: 'airframe', verdict: PreflightVerdict.PASS,
+        detail: 'airframe 0: the quad-x mix and a quadrotor return' },
+      { name: 'mix', verdict: PreflightVerdict.PASS,
+        detail: `outputs: ${DEMO_OUTPUT_MOTORS} motors, ${DEMO_OUTPUT_SERVOS} servos on this board, and the mix needs ${DEMO_OUTPUT_MOTORS} and 0` },
+      { name: 'gyro bias', verdict: PreflightVerdict.FACT,
+        detail: 'gyro bias: not measured yet - the stored bias stands' },
+      { name: 'imu', verdict: PreflightVerdict.FACT,
+        detail: fitted(Sensor.IMU) ? 'imu: icm42688p' : 'imu: none fitted - no driver claimed the bus' },
+      { name: 'baro', verdict: PreflightVerdict.FACT,
+        detail: fitted(Sensor.BARO) ? 'baro: bmp388' : 'baro: none fitted - altitude comes from the gps alone' },
+      { name: 'rangefinder', verdict: PreflightVerdict.FACT,
+        detail: fitted(Sensor.RANGE)
+          ? 'rangefinder: tof10120, nothing in range'
+          : 'rangefinder: none fitted - no landing height is measured' },
+      { name: 'altitude', verdict: PreflightVerdict.FACT,
+        detail: fitted(Sensor.BARO) ? 'altitude: barometer, no gps anchor yet' : 'altitude: none - nothing measures it' },
+      { name: 'battery', verdict: PreflightVerdict.FACT,
+        detail: fitted(Sensor.BATTERY) ? 'battery: 3S, 12.0 V, 4.0 V a cell - ok' : 'battery: no reading yet' },
+      { name: 'receiver', verdict: PreflightVerdict.FACT,
+        detail: this.receiver === null
+          ? 'receiver: this board has no receiver port'
+          : `receiver: ${Math.round(since * 26 * 50)} bytes, ${Math.round(since * 50)} frames` },
+      { name: 'gps', verdict: PreflightVerdict.FACT,
+        detail: fitted(Sensor.GPS) ? `gps: ${Math.round(since * 100)} bytes, 0 nav-pvt, 1 configure attempts` : 'gps: none fitted' },
+      { name: 'fix', verdict: PreflightVerdict.FACT,
+        detail: 'fix: none yet' },
+      { name: 'return', verdict: PreflightVerdict.FACT,
+        detail: 'return: off - a lost link stops the aircraft' },
+      { name: 'blackbox', verdict: PreflightVerdict.FACT,
+        detail: `blackbox: ${Math.round(since * 250)} records` },
+      { name: 'long log', verdict: PreflightVerdict.FACT,
+        detail: `long log: ${this.logCounts[1] ?? 0} records in retained RAM` },
+      { name: 'flash log', verdict: PreflightVerdict.FACT,
+        detail: `flash log: ${this.logCounts[2] ?? 0} records` },
+      { name: 'link', verdict: PreflightVerdict.FACT,
+        detail: armed ? 'link up, armed' : 'link up, disarmed' },
+      { name: 'launch', verdict: PreflightVerdict.FACT,
+        detail: 'launch: off - no channel' },
+      { name: 'arm', verdict: armed ? PreflightVerdict.PASS : PreflightVerdict.FACT,
+        detail: armed ? 'arm:       ready' : 'arm:       refused - no receiver has spoken' },
+    ];
+  }
+
+  private outputInfoBody(): Uint8Array {
+    const entries: Uint8Array[] = [];
+
+    for (let i = 0; i < DEMO_OUTPUT_MOTORS; i++) {
+      // A motor has no linkage, so the three fields are zeros rather than
+      // whatever was in the struct. `proto_outputs` writes them explicitly for
+      // this reason: a client reading an uninitialised byte here would draw a
+      // reversed motor with a travel it does not have.
+      const entry = new Body();
+      entry.u8(OutputKind.MOTOR).u8(i).u8(0).i16(0).u16(0);
+      entries.push(entry.done());
+    }
+
+    for (let i = 0; i < DEMO_OUTPUT_SERVOS; i++) {
+      // `ak_servo_trim_defaults`: not reversed, centre at 1500, full stick at
+      // half a millisecond either way. Nothing has moved these on this board,
+      // and the demo table cannot say otherwise because it has no servo rows.
+      const entry = new Body();
+      entry.u8(OutputKind.SERVO).u8(i).u8(0).i16(0).u16(DEMO_SERVO_TRAVEL_US);
+      entries.push(entry.done());
+    }
+
+    const header = new Body();
+    header
+      .u8(OutputInfoStatus.OK)
+      .u8(DEMO_OUTPUT_MOTORS + DEMO_OUTPUT_SERVOS)
+      .u8(DEMO_OUTPUT_MOTORS)
+      .u8(DEMO_OUTPUT_SERVOS)
+      .u8(DEMO_OUTPUT_TEST_MAX_PCT);
+
+    return concat(header.done(), concatAll(entries));
+  }
+
+  /**
+   * The wire's output test, answering the way `main.c`'s `proto_output_test`
+   * answers.
+   *
+   * The order of the checks is the whole of the behaviour and is copied
+   * deliberately, because each one is a sentence a panel shows:
+   *
+   *  1. **A short frame is refused, not defaulted.** A level that named nothing
+   *     must not become a number this simulator chose on a command that spins a
+   *     motor. Every field is echoed anyway, `0xFF` where the request did not
+   *     carry one, so a client can tell "you did not say" from "I did not do".
+   *  2. **A stop is answered before everything.** Not just before the gate —
+   *     before the *kind* check and the range check too. It is the one verb
+   *     whose job is to be reachable, so it has no state in which it can be
+   *     refused.
+   *  3. **Op, then the board, then the board's shape, then the gate, then the
+   *     clamp.** `op` is the wire's value and is checked here in the dispatch;
+   *     `kind` and `index` are facts about the aircraft and are checked against
+   *     this board's own shape. Neither is checked twice — a second opinion
+   *     about the shape would be a second place for it to be wrong.
+   */
+  private outputTestBody(args: Uint8Array): Uint8Array {
+    if (args.length < 4) {
+      // The firmware's own rule for a missing byte: `0xFF` is out of range for
+      // both `kind` and `index`, so it cannot be mistaken for a real one.
+      return new Uint8Array([
+        OutputTestStatus.NO_OP,
+        args.length > 0 ? args[0]! : 0xff,
+        args.length > 1 ? args[1]! : 0xff,
+        args.length > 2 ? args[2]! : 0xff,
+        0,
+        0,
+        0,
+      ]);
+    }
+
+    const op = args[0]!;
+    const kind = args[1]!;
+    const index = args[2]!;
+    let levelPct = args[3]!;
+
+    let status: OutputTestStatus;
+    let remainingMs = 0;
+
+    if (op === OutputTestOp.STOP) {
+      this.heldOutput = null;
+      levelPct = 0;
+      status = OutputTestStatus.STOPPED;
+    } else if (op !== OutputTestOp.HOLD) {
+      status = OutputTestStatus.NO_OP;
+    } else if (kind !== OutputKind.MOTOR && kind !== OutputKind.SERVO) {
+      status = OutputTestStatus.NO_OUTPUT;
+    } else if (index >= (kind === OutputKind.MOTOR ? DEMO_OUTPUT_MOTORS : DEMO_OUTPUT_SERVOS)) {
+      status = OutputTestStatus.NO_OUTPUT;
+    } else if (this.has(Feature.GATES_ON_ARMED) && this.isArmed) {
+      // The same conditional the write gate uses, and conditional for the same
+      // reason: a simulated board asked to model a build without the gate has
+      // to model a board that does not close it, or the app's "this firmware
+      // does not guard its writes" path has no peer. It stops anything running,
+      // because a hold that was legal when it started is not legal if the
+      // aircraft armed while it ran.
+      this.heldOutput = null;
+      this.stats.refused++;
+      status = OutputTestStatus.ARMED;
+    } else {
+      this.applyHold(kind, index, levelPct);
+      status = OutputTestStatus.OK;
+      remainingMs = DEMO_OUTPUT_TEST_MAX_MS;
+    }
+
+    if (status === OutputTestStatus.OK) {
+      // Clamped and *reported*, never refused: the client learns the number the
+      // board is driving from this byte, which is what lets a button be
+      // labelled with what is happening rather than with what was asked for.
+      levelPct = Math.min(levelPct, DEMO_OUTPUT_TEST_MAX_PCT);
+    } else {
+      levelPct = 0;
+    }
+
+    return new Uint8Array([
+      status,
+      op,
+      kind,
+      index,
+      levelPct,
+      remainingMs & 0xff,
+      (remainingMs >> 8) & 0xff,
+    ]);
+  }
+
+  /** Records a hold after it has passed every check, clamping the level the way
+   *  the firmware does. Split out so the two branches that accept a hold cannot
+   *  drift about what accepting means. */
+  private applyHold(kind: number, index: number, levelPct: number): void {
+    this.heldOutput = {
+      kind,
+      index,
+      levelPct: Math.min(levelPct, DEMO_OUTPUT_TEST_MAX_PCT),
+    };
+  }
+
+  /**
+   * The wire's calibration verb, answering the way `ak_proto.c`'s dispatch and
+   * `main.c`'s `proto_calibrate` answer between them.
+   *
+   * **A session on this board runs on the wall clock, because that is what the
+   * firmware's runs on.** `main.c` advances a calibration a sample at a time
+   * from the flight loop at the IMU rate, so a gyro calibration of five hundred
+   * samples takes half a second of real time and a client watches it by polling
+   * `status`. Modelling that with a per-poll counter would be a board that
+   * converged in eight requests rather than in time — and the property the
+   * wizard exists to show, that the session is still running while the page
+   * draws it, would be the one thing the simulator could not produce. Tests
+   * drive it with fake timers, exactly as they drive the receiver's counters.
+   *
+   * **The six faces accumulate and the seventh command is not one.** Each
+   * `accel` command samples one face into an accumulator that survives the
+   * command, so the whole flow is `status`'s `faces` byte plus the face being
+   * sampled — see `AK_PROTO_CALIBRATE_NO_STEP`. Each face's own result is
+   * discarded when it is banked, as the firmware's is: three biases and three
+   * scales only exist once all six are in.
+   *
+   * **It never writes a parameter.** The firmware's calibration ends by setting
+   * `gyro_bias_dps` and its siblings; this board's table is a 33-row subset of
+   * `ak_flight.c`'s ninety-two and may not carry them, so a write would be a
+   * no-op that silently disagreed with the firmware. The results are reported
+   * and stop there, and the panel says so rather than implying the numbers went
+   * anywhere.
+   */
+  private calibrateBody(args: Uint8Array): Uint8Array {
+    // The dispatch's argument handling, copied deliberately. A frame that names
+    // no complete verb keeps its echo so a client can tell "you did not say"
+    // (`0xFF`) from "this build has no such verb"; and VBAT's missing number is
+    // answered the same way rather than letting a zero reach a division.
+    if (args.length < 1) return this.calibrationReply(CalibrateStatus.NO_VERB, 0xff);
+
+    const verb = args[0]!;
+    if (verb > CalibrateVerb.ABORT) return this.calibrationReply(CalibrateStatus.NO_VERB, verb);
+    if (verb === CalibrateVerb.VBAT && args.length < 5) {
+      return this.calibrationReply(CalibrateStatus.NO_VERB, 0xff);
+    }
+
+    // The session is advanced to *now* before anything is decided, so a poll
+    // that arrives after the last sample sees a finished session rather than a
+    // running one with a stale count.
+    this.advanceCalibration();
+
+    if (verb === CalibrateVerb.STATUS) {
+      // Ungated on purpose, the firmware's rule: the two verbs that cannot
+      // start anything must answer on an armed aircraft too, or a client
+      // holding an answer has no way to re-read it.
+      return this.calibrationReply(this.calOutcome, this.calVerb);
+    }
+
+    if (verb === CalibrateVerb.ABORT) {
+      if (!this.calActive) return this.calibrationReply(CalibrateStatus.IDLE, this.calVerb);
+      if (this.calVerb === CalibrateVerb.ACCEL) this.calFaces = 0;
+      this.endCalibration(CalibrateStatus.OK);
+      return this.calibrationReply(CalibrateStatus.OK, this.calVerb);
+    }
+
+    // The gate, conditional on the feature bit for the same reason
+    // `armedRefusal` is: a board asked to model a build without the gate has to
+    // model a board that does not close it.
+    if (
+      this.has(Feature.GATES_ON_ARMED) &&
+      this.isArmed &&
+      verb !== CalibrateVerb.STATUS &&
+      verb !== CalibrateVerb.ABORT
+    ) {
+      this.stats.refused++;
+      // **The request's verb, not the session's, and this is the one refusal
+      // where the two differ.** `ak_proto.c` checks the gate in its own
+      // dispatch, *before* the callback runs, so the reply's verb byte is still
+      // the one the client sent — the same echo a `NO_VERB` keeps. Every
+      // refusal inside the callback (`BUSY`, `NO_FACE`, `IDLE`) is filled from
+      // the session instead, because there the reading is owed to a client
+      // holding a session it cannot re-read.
+      return this.calibrationReply(CalibrateStatus.ARMED, verb);
+    }
+
+    if (this.calActive) return this.calibrationReply(CalibrateStatus.BUSY, this.calVerb);
+
+    switch (verb) {
+      case CalibrateVerb.GYRO:
+      case CalibrateVerb.RC:
+        this.beginCalibration(verb, CALIBRATE_NO_STEP);
+        break;
+
+      case CalibrateVerb.ACCEL: {
+        const face = args.length > 1 ? args[1]! : 0;
+        if (face >= DEMO_CAL_FACES) {
+          this.stats.refused++;
+          return this.calibrationReply(CalibrateStatus.NO_FACE, this.calVerb);
+        }
+        if ((this.calFaces & (1 << face)) !== 0) {
+          // A face already banked is not a face this board can sample again
+          // without the accumulator disagreeing with itself. The firmware
+          // refuses through `ak_accel_cal_begin`; the answer is the same one.
+          this.stats.refused++;
+          return this.calibrationReply(CalibrateStatus.NO_FACE, this.calVerb);
+        }
+        this.beginCalibration(CalibrateVerb.ACCEL, face);
+        break;
+      }
+
+      case CalibrateVerb.VBAT: {
+        // The one verb that finishes inside the request: there is nothing to
+        // sample, so the reply is the reading of a session that has already
+        // ended and should carry the ratio rather than the state from before.
+        //
+        // **The status is the one `finishVbat` decided, not a fixed `OK`**, the
+        // way `main.c` returns `wire_cal_vbat`'s own answer: a pack outside the
+        // bounds is `BAD_VALUE` and a divider with no pack on it is `NOTHING`,
+        // and both are answers the panel shows in the board's words. Reporting
+        // `OK` over a refusal is how a client ends up drawing a ratio computed
+        // from a number the board rejected.
+        const vbat = this.finishVbat(args);
+        return this.calibrationReply(vbat.status, CalibrateVerb.VBAT, vbat.results);
+      }
+
+      default:
+        return this.calibrationReply(CalibrateStatus.NO_VERB, verb);
+    }
+
+    return this.calibrationReply(CalibrateStatus.OK, verb);
+  }
+
+  /** The same thirty-seven bytes whatever the verb, laid out in `ak_proto.c`'s
+   *  order so the parser under test has one shape to be wrong about.
+   *
+   *  `results` defaults to the session's own, and is replaced for `vbat` — the
+   *  one verb whose numbers are filled after the measurement rather than left
+   *  where a previous session put them. */
+  private calibrationReply(
+    status: CalibrateStatus,
+    verb: number,
+    results: readonly number[] | null = null,
+  ): Uint8Array {
+    const out = new Uint8Array(37);
+    const view = new DataView(out.buffer);
+    out[0] = status;
+    out[1] = verb;
+    out[2] = this.calActive ? 1 : 0;
+    out[3] = this.calActive ? this.calFace : CALIBRATE_NO_STEP;
+    out[4] = this.calFaces;
+    view.setUint32(5, this.calSamples(), true);
+    view.setUint32(9, 0, true); // rejected — nothing on this board moves
+    const values = results ?? this.calResults;
+    for (let i = 0; i < CALIBRATE_RESULT; i += 1) {
+      view.setInt32(13 + i * 4, values[i] ?? 0, true);
+    }
+    return out;
+  }
+
+  /** Samples the running session has taken, from the wall clock.
+   *
+   *  A finished session keeps reporting the count it stopped at, which is the
+   *  reading that explains the outcome — the same thing `ak_proto.c` does by
+   *  leaving `wire_cal.samples` where the session stopped. */
+  private calSamples(): number {
+    if (!this.calActive) return this.calSamplesAtEnd;
+    const elapsed = Date.now() - this.calStartedMs;
+    const target = this.calVerb === CalibrateVerb.RC ? DEMO_CAL_RC_FRAMES : DEMO_CAL_SAMPLES;
+    const rate = this.calVerb === CalibrateVerb.RC ? DEMO_CAL_RC_HZ : DEMO_CAL_HZ;
+    return Math.min(target, Math.floor((elapsed * rate) / 1000));
+  }
+
+  private beginCalibration(verb: number, step: number): void {
+    this.calVerb = verb;
+    this.calActive = true;
+    this.calFace = step;
+    this.calStartedMs = Date.now();
+    this.calSamplesAtEnd = 0;
+    this.calOutcome = CalibrateStatus.OK;
+    this.calResults = [0, 0, 0, 0, 0, 0];
+  }
+
+  private endCalibration(outcome: CalibrateStatus): void {
+    this.calSamplesAtEnd = this.calSamples();
+    this.calActive = false;
+    this.calFace = CALIBRATE_NO_STEP;
+    this.calOutcome = outcome;
+  }
+
+  /** Move a running session on if its time is up, banking a finished face or
+   *  writing the four calibrations' numbers. Called before every decision, so
+   *  no verb can answer from a session that has already ended. */
+  private advanceCalibration(): void {
+    if (!this.calActive) return;
+    const target = this.calVerb === CalibrateVerb.RC ? DEMO_CAL_RC_FRAMES : DEMO_CAL_SAMPLES;
+    if (this.calSamples() < target) return;
+
+    const verb = this.calVerb;
+    // **The face is read before the session is ended, because ending it clears
+    // the field.** `endCalibration` puts `calFace` back to
+    // `CALIBRATE_NO_STEP`, so banking it afterwards would shift by `0xFF`,
+    // which JavaScript reduces modulo 32 to a bit no face owns — every face
+    // would come back unbanked and a six-face flow could never complete. The
+    // firmware keeps the face in `wire_cal` and reads it before the reset; this
+    // is the same ordering, made explicit because here the clearing is one line
+    // away from the use.
+    const face = this.calFace;
+    this.endCalibration(CalibrateStatus.OK);
+
+    if (verb === CalibrateVerb.ACCEL) {
+      // Banked, and the face's own numbers are dropped: three biases and three
+      // scales only exist once all six are in.
+      this.calFaces |= 1 << face;
+      this.calResults = [0, 0, 0, 0, 0, 0];
+      if ((this.calFaces & CALIBRATE_ALL_FACES) === CALIBRATE_ALL_FACES) {
+        this.calResults = [...DEMO_ACCEL_BIAS, ...DEMO_ACCEL_SCALE];
+      }
+    } else if (verb === CalibrateVerb.GYRO) {
+      this.calResults = [...DEMO_GYRO_BIAS, 0, 0, 0];
+    } else if (verb === CalibrateVerb.RC) {
+      this.calResults = [...DEMO_RC_CENTRE, 0, 0];
+    }
+  }
+
+  /** `vbat`: the one measurement that finishes inside its request.
+   *
+   *  The number a person read off a multimeter divided by what the pin behind
+   *  the divider actually reads — the board's own arithmetic, not a constant
+   *  this file decided. The bounds are `main.c`'s: a pack outside 1–60 V is a
+   *  number somebody mistyped, and a pin reading almost nothing is a divider
+   *  with no pack on it, which is a different refusal. */
+  private finishVbat(args: Uint8Array): { status: CalibrateStatus; results: number[] } {
+    const none = [0, 0, 0, 0, 0, 0];
+    const view = new DataView(args.buffer, args.byteOffset, args.byteLength);
+    const mv = view.getUint32(1, true);
+    this.calVerb = CalibrateVerb.VBAT;
+
+    if (mv < 1000 || mv > 60000) {
+      this.calOutcome = CalibrateStatus.BAD_VALUE;
+      return { status: CalibrateStatus.BAD_VALUE, results: none };
+    }
+
+    const pinVolts = DEMO_BATTERY_PIN_MV / 1000;
+    // A pin reading almost nothing is a divider with no pack on it, and
+    // dividing by it would produce a ratio made of noise. `main.c` refuses with
+    // `NOTHING` for the same reason, and it is a different answer from a
+    // mistyped voltage: one says "connect the pack", the other "check your
+    // meter".
+    if (pinVolts < 0.05) {
+      this.calOutcome = CalibrateStatus.NOTHING;
+      return { status: CalibrateStatus.NOTHING, results: none };
+    }
+
+    const ratio = mv / 1000 / pinVolts;
+    this.calOutcome = CalibrateStatus.OK;
+    this.calSamplesAtEnd = 8;
+    return { status: CalibrateStatus.OK, results: [Math.round(ratio * 1e6), 0, 0, 0, 0, 0] };
+  }
+
+  /**
+   * The wire's mission verb, answering the way `ak_proto.c`'s dispatch and
+   * `main.c`'s `proto_mission` answer between them.
+   *
+   * **This board never claims a mission is running, and that is a property of
+   * the simulator rather than a gap.** There is no flight loop in a page: no
+   * navigator is sequencing waypoints, so `active` is always false and the state
+   * this board is able to produce is exactly "requested but not flying" — which
+   * is the two-facts case the whole panel is built around, and the one a
+   * simulator that pretended to fly would hide. `index` is `NO_INDEX` for the
+   * same reason: there is no waypoint in progress because nothing is progressing
+   * through any.
+   *
+   * **`count` comes out of this board's own table.** `wp_count` is a
+   * `main.c` registration and this board's table is a 33-row subset of
+   * `ak_flight.c`, so the honest answer here is zero — a mission with nothing in
+   * it, which is what `START` is then refused for. A test that needs a board
+   * with waypoints builds one with `parameters`, and this reads whatever it put
+   * there rather than a number this file decided.
+   *
+   * The order of the checks is the dispatch's, copied deliberately, because each
+   * is a sentence the panel shows: a short frame is `NO_VERB` with `0xFF` echoed
+   * (the frame did not say), an out-of-range op is `NO_VERB` with the op echoed
+   * (this build has no such verb), and no navigator is `NO_NAV` — a different
+   * answer from an empty mission, and the whole point of the `navigator` option.
+   */
+  private missionBody(args: Uint8Array): Uint8Array {
+    if (args.length < 1) {
+      // The frame did not say which verb. `0xFF` is echoed so a client can tell
+      // this from a verb this firmware does not have.
+      return this.missionReply(MissionStatus.NO_VERB, 0xff);
+    }
+
+    const op = args[0]!;
+    if (op > MissionVerb.HOME_CLEAR) {
+      return this.missionReply(MissionStatus.NO_VERB, op);
+    }
+
+    if (!this.navigator) {
+      return this.missionReply(MissionStatus.NO_NAV, op);
+    }
+
+    switch (op) {
+      case MissionVerb.STATUS:
+        break;
+      case MissionVerb.START:
+        // The console's own order: an empty list is refused before anything is
+        // set, so a start with nothing to fly leaves no request behind.
+        if (this.wpCount === 0) return this.missionReply(MissionStatus.NO_WAYPOINTS, op);
+        this.missionRequested = true;
+        this.missionsStarted++;
+        break;
+      case MissionVerb.STOP:
+        // Available whatever the state, and stopping one that is not running is
+        // not a no-op: it takes the request back.
+        this.missionRequested = false;
+        break;
+      case MissionVerb.HOME_SET:
+        // The demo board reports a 3D fix in `statusBody`, so there is one here;
+        // the same fact decides both and the two cannot disagree.
+        if (!this.hasFix) return this.missionReply(MissionStatus.NO_FIX, op);
+        break;
+      case MissionVerb.HOME_CLEAR:
+        break;
+    }
+
+    return this.missionReply(MissionStatus.OK, op);
+  }
+
+  /** The same seventeen bytes whatever the verb, laid out in `ak_proto.c`'s
+   *  order so the parser under test has one shape to be wrong about. */
+  private missionReply(status: MissionStatus, op: number): Uint8Array {
+    const out = new Uint8Array(17);
+    const view = new DataView(out.buffer);
+    out[0] = status;
+    out[1] = op;
+    // Never active: there is no navigator flying anything on this board, so the
+    // state it can produce is exactly "requested but not flying".
+    out[2] = 0;
+    out[3] = this.missionRequested ? 1 : 0;
+    out[4] = Math.min(this.wpCount, 0xff);
+    out[5] = MISSION_NO_INDEX;
+    out[6] = Math.min(this.missionChannel, 0xff);
+    view.setUint16(7, 0, true); // reached — nothing has been flown
+    view.setUint16(9, Math.min(this.missionsStarted, 0xffff), true);
+    view.setUint16(11, Math.min(this.missionsCancelled, 0xffff), true);
+    view.setInt32(13, 0, true); // hold altitude — nothing is being held
+    return out;
+  }
+
+  /** This board's `wp_count`, from its own table. Zero when the table has no
+   *  such row, which is the truth about a table that does not carry waypoints. */
+  private get wpCount(): number {
+    return this.numberParam('wp_count');
+  }
+
+  private get missionChannel(): number {
+    return this.numberParam('mission_channel');
+  }
+
+  /** A whole-number row's value, or zero when the row is absent or is not a
+   *  number this board can use. Zero is the right default for both rows this
+   *  reads: no waypoints and no channel are the states a board without them is
+   *  actually in. */
+  private numberParam(name: string): number {
+    const row = this.parameters.find((p) => p.name === name);
+    const value = Number(row?.value ?? '0');
+    return Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+  }
+
+  /** Whether this board has a usable position fix — the fix type `statusBody`
+   *  reports, named so the mission verb and the status panel cannot drift about
+   *  whether this aircraft knows where it is. */
+  private get hasFix(): boolean {
+    return DEMO_FIX_TYPE >= 2;
+  }
+
   private logInfoBody(): Uint8Array {
     const count = this.countFor(this.logSource);
     return new Uint8Array([count & 0xff, (count >> 8) & 0xff]);
@@ -978,8 +2330,12 @@ export class DemoBoard {
 
   private logGetBody(args: Uint8Array): Uint8Array {
     const index = args.length >= 2 ? args[0]! | (args[1]! << 8) : 0xffff;
+    // A refusal is one byte with no body, which is exactly what the firmware
+    // sends for an index it cannot give up. A client that treated it as a
+    // shorter record would read the next reply's bytes as this one's fields.
+    if (this.logRefusals.has(index)) return new Uint8Array([1]);
     if (index >= this.countFor(this.logSource)) return new Uint8Array([1]);
-    return concat(new Uint8Array([0]), this.logRecord(index));
+    return concat(new Uint8Array([0]), this.logRecord(index, this.logSource));
   }
 
   private logSourceBody(args: Uint8Array): Uint8Array {
@@ -995,6 +2351,70 @@ export class DemoBoard {
     return new Uint8Array([0, wanted, count & 0xff, (count >> 8) & 0xff]);
   }
 
+  /**
+   * The request half of the stream: a range and a rate, answered with the range
+   * and the rate that will actually be sent.
+   *
+   * Every number in the reply is a fact about what happens next rather than an
+   * echo of what was asked, and the clamping is done here rather than left to
+   * the caller — a client that named a range past the end of the ring and got
+   * its own numbers back would wait for records that do not exist.
+   *
+   * `0, source, 0, 0, 0` is "nothing will be sent", and it is the same answer
+   * whether the range named no records or the rate was zero. That is the
+   * firmware's choice and it is copied rather than improved: the client's job
+   * is to notice no stream is coming, not to be told which of two sentences to
+   * print. A *missing* log is the different answer, `1`, because "there is no
+   * such ring here" is a fact about the board.
+   *
+   * `this.logSource` is not moved. It selects what `log get` reads, and a
+   * person reading one record at a time should not have their selection moved
+   * by a stream they started and stopped.
+   */
+  private logStreamBody(args: Uint8Array): Uint8Array {
+    // A short frame is refused rather than defaulted: the defaults here would
+    // all be harmful, and a request that named no range would become "the whole
+    // log".
+    if (args.length < 6) return new Uint8Array([1, 0, 0, 0, 0, 0, 0]);
+    const wanted = args[0]!;
+    const first = args[1]! | (args[2]! << 8);
+    let count = args[3]! | (args[4]! << 8);
+    let rate = args[5]!;
+
+    if (wanted >= this.logCounts.length || this.logCounts[wanted] === null) {
+      return new Uint8Array([1, wanted, 0, 0, 0, 0, 0]);
+    }
+    const total = this.countFor(wanted);
+    const start = Math.min(first, total);
+    count = Math.min(count, total - start);
+    // The same three-way "nothing will be sent" the firmware collapses into one
+    // answer: an empty range, a zero rate, or a link that cannot push. Kept as
+    // one branch because it *is* one answer on the wire — a client that had to
+    // tell them apart would be reading a distinction the protocol does not make.
+    if (!this.canStream || count === 0 || rate === 0) {
+      this.logStreamHz = 0;
+      return new Uint8Array([0, wanted, 0, 0, 0, 0, 0]);
+    }
+    rate = Math.min(rate, LOG_STREAM_MAX_HZ);
+
+    this.logStreamSource = wanted;
+    this.logStreamIndex = start;
+    this.logStreamEnd = start + count;
+    this.logStreamHz = rate;
+    // The clock is not restarted here. `poll` notices the rate changed and does
+    // it then, because this board has no clock of its own to read — the only
+    // time it knows is the one it is polled with.
+    return new Uint8Array([
+      0,
+      wanted,
+      start & 0xff,
+      (start >> 8) & 0xff,
+      count & 0xff,
+      (count >> 8) & 0xff,
+      rate,
+    ]);
+  }
+
   private telemetryBody(args: Uint8Array): Uint8Array {
     const wanted = Math.min(args.length >= 1 ? args[0]! : 0, TELEMETRY_MAX_HZ);
     this.telemetryHz = wanted;
@@ -1007,15 +2427,33 @@ export class DemoBoard {
     return typeof count === 'number' ? count : 0;
   }
 
-  private logRecord(index: number): Uint8Array {
-    const body = new Uint8Array(LOG_RECORD_BYTES);
+  /**
+   * One record, in the shape of the ring it is being read out of.
+   *
+   * `source` is only used for its rate: the three rings are sampled at 250 Hz,
+   * 25 Hz and 5 Hz, so the same index is a different instant in each. The
+   * waveform itself stays synthetic and regular whatever the ring, on purpose —
+   * a record that looked like a real flight would be a record someone could
+   * mistake for one.
+   *
+   * One thing does move on its own: the notch centre, which steps in when this
+   * board's motor column does (index 40, where the synthetic arming point is)
+   * and creeps up from there. A column that never moves is a column nobody can
+   * tell from a stuck one, and the panel this feeds exists to show a centre
+   * tracking a fundamental.
+   */
+  private logRecord(index: number, source: number): Uint8Array {
+    const body = new Uint8Array(this.logRecordBytes);
     const view = new DataView(body.buffer);
-    // Synthetic and regular on purpose: a record that looked like a real flight
-    // would be a record someone could mistake for one.
     const phase = index / 24;
-    view.setUint32(0, index * 20, true); // 50 Hz, the fast log's rate
-    view.setInt16(4, Math.round(Math.sin(phase) * 120), true);
-    view.setInt16(6, Math.round(Math.cos(phase) * 90), true);
+    const step = LOG_RECORD_STEP_MS[source] ?? LOG_RECORD_STEP_MS[0]!;
+    // The motors are turning from index 40 on, which is where this board's
+    // motor column goes non-zero: before that there is nothing to notch out.
+    const turning = index >= 40;
+    const ripple = turning ? Math.round(Math.sin(index * 2.4) * DEMO_RIPPLE) : 0;
+    view.setUint32(0, index * step, true);
+    view.setInt16(4, Math.round(Math.sin(phase) * 120) + ripple, true);
+    view.setInt16(6, Math.round(Math.cos(phase) * 90) + ripple, true);
     view.setInt16(8, Math.round(Math.sin(phase / 3) * 40), true);
     view.setInt16(10, Math.round(Math.sin(phase / 2) * 30), true);
     view.setInt16(12, Math.round(Math.cos(phase / 2) * 20), true);
@@ -1038,16 +2476,79 @@ export class DemoBoard {
     body[42] = 0;
     view.setInt32(43, Math.round(51.5e7), true);
     view.setInt32(47, Math.round(-0.12e7), true);
+    if (this.logRecordBytes > LOG_RECORD_V2_BYTES) {
+      // Version 3's tail, at the wire offsets the contract publishes (51, 57,
+      // 63) — which are four bytes past the struct's `lon_e7`, not the struct's
+      // own offsets: the encoder drops the padding the struct carries.
+      // The filtered column is the smooth waveform with the ripple taken out,
+      // which is what a low-pass does to it, so the two columns differ by
+      // exactly the thing the field is for.
+      view.setInt16(51, Math.round(Math.sin(phase) * 120), true);
+      view.setInt16(53, Math.round(Math.cos(phase) * 90), true);
+      view.setInt16(55, Math.round(Math.sin(phase / 3) * 40), true);
+      // x and y carry the ripple, so x and y are the axes with a notch engaged;
+      // z is quiet and says so with a zero centre, which is the other reading.
+      const centre = turning ? DEMO_NOTCH_START_HZ + Math.floor(index / 8) : 0;
+      view.setUint16(57, centre, true);
+      view.setUint16(59, centre, true);
+      view.setUint16(61, 0, true);
+      body[63] = turning ? 1 : 0;
+      body[64] = turning ? 1 : 0;
+      body[65] = 0;
+    }
+    if (this.logRecordBytes > LOG_RECORD_V3_BYTES) {
+      // Version 4's tail (roadmap 4.1), at the wire offsets: the clock at 66,
+      // the setpoints at 70, P/I/D at 76/79/82, the pack at 85. The setpoint
+      // is what the rolled attitude above would ask for, the P term follows
+      // the error between it and the gyro, I creeps, and D carries the
+      // ripple - the term a notch exists to keep quiet.
+      view.setUint32(66, (index * step * 1000 + 123) >>> 0, true);
+      const setpoint = [
+        Math.round(Math.cos(phase) * 150),
+        Math.round(-Math.sin(phase) * 110),
+        0,
+      ];
+      const gyro = [view.getInt16(4, true), view.getInt16(6, true), view.getInt16(8, true)];
+      for (let axis = 0; axis < 3; axis++) {
+        const clamp = (v: number) => Math.max(-127, Math.min(127, Math.round(v)));
+        view.setInt16(70 + axis * 2, setpoint[axis]!, true);
+        body[76 + axis] = clamp((setpoint[axis]! - gyro[axis]!) / 8) & 0xff;
+        body[79 + axis] = turning ? clamp(Math.floor((index - 40) / 16) - axis) & 0xff : 0;
+        body[82 + axis] = clamp(ripple / 4) & 0xff;
+      }
+      // A 4S pack sagging under the motors once they turn, with the flag
+      // that says the number is a reading.
+      view.setUint16(85, turning ? 16200 - Math.floor((index - 40) / 4) : 16700, true);
+      body[42] = body[42]! | 0x10;
+    }
+    if (this.logRecordBytes > LOG_RECORD_V4_BYTES) {
+      // Version 5's (roadmap 6.3), at 87 and 88: the supervisor supervising
+      // (state 1, no trip) once the motors turn, idle before, and a shadow
+      // that is the active roll and pitch torque scaled by three quarters -
+      // a candidate that agrees in sign and is softer, so the Blackbox tab's
+      // comparison has two traces that differ and can be told apart. The
+      // flags say a shadow is configured and its output was usable.
+      body[87] = turning ? 0x01 : 0x00;
+      body[88] = Math.round(view.getInt8(34) * 0.75) & 0xff;
+      body[89] = Math.round(view.getInt8(35) * 0.75) & 0xff;
+      body[90] = 0;
+      body[42] = body[42]! | 0x40 | 0x80;
+    }
     return body;
   }
 
   private statusBody(uptimeMs: number): Uint8Array {
-    const out = new Uint8Array(22);
+    // The arming tail is written iff the board claims `ARM_FLAGS`, because the
+    // firmware's rule is that the bit and the bytes are written together. With
+    // the word absent (`features: null`) this stays 22 bytes and the app's
+    // "this firmware predates the field" path is exercised against a peer.
+    const tail = this.has(Feature.ARM_FLAGS) ? 8 : 0;
+    const out = new Uint8Array(22 + tail);
     const view = new DataView(out.buffer);
     const seconds = uptimeMs / 1000;
     out[0] = this.flightState;
     out[1] = 1; // the link this frame arrived on is by definition live
-    out[2] = 3; // a 3D fix
+    out[2] = DEMO_FIX_TYPE; // a 3D fix
     out[3] = 11;
     view.setInt16(4, Math.round(Math.sin(seconds / 3) * 80), true);
     view.setInt16(6, Math.round(Math.cos(seconds / 4) * 50), true);
@@ -1056,6 +2557,18 @@ export class DemoBoard {
     view.setInt32(14, Math.round(DEMO_LON_E7), true);
     for (let motor = 0; motor < 4; motor++) {
       out[18 + motor] = this.isArmed ? 128 + motor * 6 : 0;
+    }
+    if (tail !== 0) {
+      // This board's aircraft has nothing in the way: its receiver speaks, its
+      // IMU is present and level and it is not in failsafe. So the word is
+      // zero, and `requested` says whether that is an answer or merely the
+      // switch being off. The details are zero because their bits are clear —
+      // the firmware zeroes them too, and a panel must never read them without
+      // their bit.
+      view.setUint32(22, 0, true);
+      out[26] = this.isArmed ? 1 : 0;
+      out[27] = 0;
+      view.setInt16(28, 0, true);
     }
     return out;
   }
@@ -1241,6 +2754,14 @@ class Body {
 
   u8(value: number): this {
     this.parts.push(new Uint8Array([value & 0xff]));
+    return this;
+  }
+
+  /** Bytes already in the wire's shape — a length-prefixed name, a slice of a
+   *  sentence. Copied rather than retained, so a caller that reuses its buffer
+   *  cannot rewrite a body that has already been built. */
+  raw(bytes: Uint8Array): this {
+    this.parts.push(bytes.slice());
     return this;
   }
 

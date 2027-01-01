@@ -459,13 +459,84 @@ describe('limitations, as readings of the capability word', () => {
     // job for that bit rather than both: it records that the demo peer answers
     // the opcode, which is what makes the Sensors tab's "old board" path
     // testable against a real peer rather than only against a hand-built reply.
+    //
+    // `LOG_STREAM` joins it in milestone 7b, and it is the first bit whose
+    // *absence* is worth a sentence on the screen rather than a tab that cannot
+    // open: a board without it still reads its log one record at a time, so the
+    // Blackbox tab stays openable and the stream is a button carrying
+    // `reasonFor`'s answer. That the demo peer claims it is what makes the
+    // "Read is the only way through on this board" sentence testable against a
+    // peer that genuinely does not answer, rather than against a stub.
+    //
+    // `OUTPUT_INFO | OUTPUT_TEST` join it in milestone 8, and they are the first
+    // *pair* here: both bits are needed before this app will send either, so a
+    // board claiming one and not the other is a board with nothing to show —
+    // `answersOutputs()` asks for both and `reasonFor` names whichever is
+    // missing. The list is where that pairing is recorded against a real peer,
+    // and the two bits being adjacent is why the constant moved from 319 to 511
+    // in that milestone and by nothing else.
+    //
+    // Note that neither bit retires a limitation either, like `SENSOR_INFO`
+    // before them: the app owed no sentence about outputs, because it offered
+    // no control. What milestone 8 changes is not a claim but a *refusal* — see
+    // `docs/27-configurator.md` and the panel's own note.
+    //
+    // `PREFLIGHT` joins it in milestone 10 and is a single bit rather than a
+    // pair, which is why the constant moves from 511 to 1023 rather than by an
+    // odd number. It retires no limitation either, and for a different reason:
+    // the tab opens on every board, so a board without the bit is served the
+    // same panel with `reasonFor`'s sentence across the top of it. Turning a
+    // read into a claim was never the risk here; the risk was a tab that greys
+    // out and leaves a person with nowhere to go.
+    //
+    // `MISSION` joins it in milestone 12 and moves the constant from 1023 to
+    // 3071 — a jump rather than a step, because bit 11 is worth 2048. It retires
+    // no limitation either, and its reason is the sharpest version of the same
+    // one: Mission is the only tab from which an aircraft can be asked to move,
+    // and a person who cannot open it cannot learn that their board does not
+    // answer, nor read the console's own `mission start` as the way to do it.
+    //
+    // `CALIBRATE` joins it in milestone 11 and moves the constant from 3071 to
+    // 4095 — another jump of the same size, because bit 10 is worth 1024. It, too,
+    // retires no limitation, and its reason is the sharpest of the three: a
+    // calibration writes the parameter table, so a person who cannot open the
+    // tab cannot learn that their firmware has no `calibrate` opcode, and is left
+    // with a bench they must not fly off. The tab opens, the panel says the
+    // board's own answer, and it names the console command for a build that
+    // predates the bit.
+    //
+    // `MOTOR_TELEMETRY` joins it in roadmap 3.5 and moves the constant from
+    // 4095 to 12287 — a jump of 8192, because bit 13 is worth that much. It
+    // retires no limitation either, and its reason is unlike the other three:
+    // **the demo board is the only board in the tree that sets this bit.** No
+    // firmware board has a DShot capture port, so every real board answers
+    // `motor telemetry` with one byte and the Motors panel says so. The tab
+    // still opens here because the demo board can actually produce a reading,
+    // and a screen that can only ever say "no data" is a screen nobody has
+    // checked draws correctly.
+    //
+    // `ARM_FLAGS` joins in roadmap 5.5 and moves the constant from 12287 to
+    // 28671 — a jump of 16384, because bit 14 is worth that much. It retires no
+    // limitation either, and deliberately: the Preflight tab opens on every
+    // board, and its arming panel is the *one* place where an absent word has a
+    // place to be said. A limitation keyed on this bit would either duplicate
+    // that sentence or, worse, render "nothing is in the way" for a board that
+    // never sent the word.
     expect(session.snapshot.identity!.features).toBe(
       Feature.APPLIES_ON_WRITE |
         Feature.PARAM_INFO |
         Feature.PARAM_DEFAULT |
         Feature.GATES_ON_ARMED |
         Feature.RC_CHANNELS |
-        Feature.SENSOR_INFO,
+        Feature.SENSOR_INFO |
+        Feature.OUTPUT_INFO |
+        Feature.OUTPUT_TEST |
+        Feature.LOG_STREAM |
+        Feature.PREFLIGHT |
+        Feature.CALIBRATE |
+        Feature.MISSION |
+        Feature.MOTOR_TELEMETRY |
+        Feature.ARM_FLAGS,
     );
     expect(ids).not.toContain('no-application-confirmation');
     expect(ids).not.toContain('ranges-from-a-build-time-read');

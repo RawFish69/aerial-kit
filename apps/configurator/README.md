@@ -169,8 +169,8 @@ would be typing at its own console.
 | family | identity | live telemetry | parameters | writes | verified against |
 | --- | --- | --- | --- | --- | --- |
 | **AerialKit** | yes | yes, streamed | yes, the whole table | yes, gated | the firmware's own simulator, over the bridge |
-| **Betaflight / INAV** | yes | yes, polled | **by name only** | **no — read-only** | captured frames from this repo's Betaflight stand-in; *no physical board* |
-| **ArduPilot / PX4** | yes | yes, streamed | yes, the whole table | **no — read-only, one exception** | `firmware/tools/mavlink_fake_vehicle.py`, which encodes and decodes every frame with pymavlink; *no physical vehicle, and not ArduPilot SITL* |
+| **Betaflight / INAV** | yes | yes, polled | **by name only** | **yes, gated by the board's own armed state** | captured frames from this repo's Betaflight stand-in; *no physical board* |
+| **ArduPilot / PX4** | yes | yes, streamed | yes, the whole table | **yes, gated by this app's own rule** | `firmware/tools/mavlink_fake_vehicle.py`, which encodes and decodes every frame with pymavlink; *no physical vehicle, and not ArduPilot SITL* |
 
 **A link is called MAVLink only when a frame on it passed its checksum.** A
 MAVLink checksum needs a constant per message id that is not on the wire, so
@@ -178,22 +178,139 @@ three bytes that look like a header prove nothing; a stray `0xfd` in console
 noise stays *unrecognised*. A stream that checksums but carries no heartbeat is
 reported as exactly that, rather than rounded to a vehicle.
 
-**The MAVLink client is read-only, and that is a property of the type.**
-`MavBoard` has no method that could arm, disarm, change a flight mode, upload a
-mission or write a parameter, and a test asserts the *complete* list of methods
-on it, so one added later cannot go unnoticed. It sends exactly two messages: a
-parameter-list request, and a telemetry-rate request. The second is a write, and
-the page, the code and the limitations list all say so.
+**A vehicle newer than this app's table is read, not refused — the record of
+that decision, because the app used to do the opposite.** MAVLink lets a
+dialect grow: a definition may append fields after `<extensions/>`, those go on
+the wire after every ordinary field, and **they are excluded from the message's
+`crc_extra`**. That exclusion is the whole reason a ground station and a
+vehicle built years apart can still talk — a frame whose checksum validates has
+proved the two sides agree about the *base* message — so a payload longer than
+this app's own definition is ordinary traffic and not a fault. Until
+2026-10-06 `decode()` threw on one, which meant a real PX4's `SYS_STATUS` —
+battery voltage, current, remaining percentage and sensor health — was dropped
+on arrival, once per frame, for the life of the link.
 
-Two things about the MSP column are worth stating plainly:
+What the app does now, and what it deliberately will not do:
 
-- **There is no "list the settings" request in MSP.** `MSP2_CLI_SETTING` takes a
-  *name* and answers the text `name = value`; a ground station that shows a table
-  ships its own list of names per release. So on a foreign board this app has a
-  box to type a name in, not a table.
-- **Read-only is enforced by the type, not by a flag.** `MspBoard` has no
-  `write`, `edit`, `save` or `stream` method to call, and a test asserts it —
-  a method added later by someone in a hurry would otherwise go unnoticed.
+- **It reads the prefix.** The fields it has a definition for are decoded from
+  the first `layout.length` bytes; the bytes past that are skipped, not parsed
+  and not guessed at. `bytesBeyondTable()` is the count.
+- **It says so once per message id**, at `info`, in the session's own log:
+  *"SYS_STATUS carries 12 bytes past this app's definition of it… this app will
+  not show what is in the rest."* Once and not per frame, because a 50 Hz
+  stream would otherwise be fifty lines a second.
+- **It does not display those bytes**, and no panel offers to. Doing so would
+  mean inventing a field name for a number the vehicle never described.
+- **The checksum is still checked first**, and refusing a bad one is what makes
+  reading an over-long payload safe rather than merely lenient. That is the
+  test that fails if the tolerance is ever widened into indifference.
+
+The table is therefore a **floor and not a ceiling** — stated in
+`MAVLINK_MESSAGES`' own docstring, because that is the assumption a future
+edit is most likely to break. Six of the fifteen messages this app carries have
+grown since the pinned dialect; the app already models five of them in full and
+is behind on `SYS_STATUS` alone. Both facts are measured from PX4 1.17.0's own
+`common.xml` by `tools/check-dialect.py` rather than checked by name.
+
+**MAVLink was read-only, and is not any more — this is the record of that
+decision.** It was the same *type-level* guarantee MSP had: `MavBoard` had no
+method that could arm, disarm, change a flight mode, upload a mission or write a
+parameter, and `tests/mavlink-session.test.ts` asserted the *complete* list of
+methods on it. That list changed on purpose, and the diff to it — one method
+appearing, `writeParameter` — is the record. What replaces the guarantee is the
+same three properties the MSP board has, with one of them different, because the
+two protocols answer differently and a record that pretended otherwise would be
+the next reader's trap:
+
+- **The gate is an app rule, and this app used to claim it was the vehicle's.**
+  `writeBlockedBy` refuses an *armed* vehicle, a *stale* heartbeat and an
+  *unknown* state — stale is not disarmed, and a heartbeat from four seconds ago
+  is not evidence about now. But **neither ArduPilot 4.7.1 nor PX4 1.17.0 gates
+  `PARAM_SET` on armed state**: `GCS_Param.cpp:265` (`handle_param_set`) and
+  `mavlink_parameters.cpp:98` both take the write whatever the vehicle is doing.
+  The page, the code and `MAV_LIMITATIONS[0]` now say the gate is *this app's
+  own* and that the vehicle is not protecting itself. The previous sentence said
+  the opposite and was simply false.
+- **A write is reported as written only when the number agrees.** MAVLink has no
+  correlation: a `PARAM_SET` is answered by an ordinary `PARAM_VALUE`,
+  indistinguishable from one the vehicle was already streaming. So the arrival of
+  a reply proves nothing, and agreement is decided by comparing the value against
+  `Math.fround(write.value)` — `0.1` typed and `0.1` read back are not the same
+  double, and a vehicle holds a `float32`. **The case that makes this
+  load-bearing is a read-only parameter**: ArduPilot does not refuse it, it
+  answers with an ordinary `PARAM_VALUE` carrying the **old value**
+  (`acceptsParamSet = false` in `tests/mavlink-link.ts`, and the test that fails
+  if the read-back is removed). Four outcomes, as everywhere else in this app:
+  *pending*, *agreed*, *disagreed*, *refused*.
+- **There is no separate save, and this is where MAVLink differs from MSP.**
+  ArduPilot persists on set — `handle_param_set` runs `set_float` then
+  `vp->save(force_save)`, so the write is in the vehicle's storage before the
+  echo comes back — while MSP needs its own `MSP_EEPROM_WRITE`. The only
+  storage command a MAVLink vehicle accepts is `MAV_CMD_PREFLIGHT_STORAGE` with
+  `param1 == 2`, and that is `AP_Param::erase_all()`: a **wipe**, not a save.
+  This app never sends it, and the page says there is nothing to press. Inventing
+  a save button here to keep the two families symmetrical would have been a
+  control that wipes an aircraft's configuration.
+
+`MavBoard` therefore sends exactly three messages: a parameter-list request, a
+telemetry-rate request, and a parameter write. The app's own
+`MAV_LIMITATIONS[0]` says so, and the count in the limitations table is derived
+from the message table rather than typed.
+
+The stand-in vehicle in `firmware/tools/mavlink_fake_vehicle.py` **still answers
+`PARAM_SET` with silence**, and that is now the point rather than a leftover: a
+silent peer is the only one that produces *unresolved*, because MAVLink has no
+reply meaning "refused". `tools/browser-check.mjs` checks that sentence end to
+end against it. A stand-in that accepts writes, if one is ever wanted, belongs
+behind a flag beside this one.
+
+**MSP was read-only, and is not any more — this is the record of that decision.**
+It was a *type-level* guarantee: `MspBoard` had no `write` to call, so a class
+that cannot write could not write one, and a test asserted the list of methods
+that must not exist. That guarantee is gone on purpose, and what replaces it is
+narrower and checkable rather than weaker and vaguer. A write on a foreign board
+now has three properties, each with a test that fails if it is removed:
+
+- **The gate is the board's own armed state**, read from its status frame and
+  never from anything typed on the page. `writeBlockedBy` refuses an *armed*
+  board, a *stale* status frame and an *unknown* state — a status frame from four
+  seconds ago is not evidence that the aircraft is on the ground now, and stale
+  is not disarmed. The refusal happens before the frame is spent, and the test
+  counts frames rather than trusting the sentence.
+- **A write is reported as applied only when the board agrees**, by its own
+  read-back. The four-fact discipline is not relaxed for somebody else's
+  firmware. On Betaflight the reply to a set *is* the read-back, because
+  `MSP2_CLI_SETTING` is the same command number for read and write and the reply
+  carries the value the board now holds. **On INAV it is not**: `MSP2_COMMON_SET_SETTING`
+  answers an *empty* acknowledgement (`$X>` with no payload) that says nothing at
+  all about the value, so a client that trusted the ACK would report success for
+  a board that ignored it. That case has its own test, and it is the reason the
+  two families are two code paths rather than one.
+- **Persisting is a separate, explicit action.** A write changes the running
+  configuration and is gone when the battery comes out; `MSP_EEPROM_WRITE` (250 in
+  both firmwares) is what makes it survive, and both firmwares refuse it while
+  armed in their own code. The page keeps it a separate button, disabled until
+  something has actually been written.
+
+**A refusal is a refusal and not a clamp.** Out of range, real Betaflight returns
+`MSP_RESULT_ERROR` — `cliSetSettingByName` refuses rather than clamping — so the
+page reports *not applied* and keeps showing what the board actually holds. The
+test that used to live here asserted a clamped value coming back, which was the
+stand-in's invention rather than either firmware's behaviour.
+
+One thing about the MSP parameters column is worth stating plainly, and it did
+not change: **there is no "list the settings" request in MSP.** `MSP2_CLI_SETTING`
+takes a *name* and answers the text `name = value`; a ground station that shows a
+table ships its own list of names per release. So on a foreign board this app has
+a box to type a name in, not a table — and on INAV a write cannot even be built
+until a description has been read, because the description is the only place the
+value's *width* is stated.
+
+This is a difference between this app and the Tk window in
+`firmware/tools/akconfig.py`, and both sentences are deliberate: the Tk window
+still reads and never writes, for the reason recorded in
+[`firmware/docs/27-configurator.md`](../../firmware/docs/27-configurator.md)
+under "This window and the web one, where they differ".
 
 Detection costs one deadline when it misses: a board that speaks MSP answers our
 hello with silence, so the AerialKit probe has to time out before MSP is tried
@@ -308,12 +425,13 @@ writing at once would each receive the other's answers.
 src/protocol/    frames, CRC, message parsing, the request client, MSP, MAVLink, detection,
                  features.ts — the capability word and `has()`/`reasonFor()`
 src/transport/   serial, bridge, demo board, and the Transport seam
-src/session/     the four-fact model, the armed gate, the limitation list, foreign boards,
-                 the read-only MAVLink board
+src/session/     the four-fact model, the armed gate, the limitation list, and the two
+                 foreign boards — MSP and MAVLink, each able to write one setting
 src/ui/          the workspace: App.tsx, tabs.tsx — the rail registry — and the panels
 src/firmware/    demo-table.json, the demo board's starting table — a fixture, never a source
 tools/           capture-fixtures.py, capture-mavlink-fixtures.py, ak_table.py,
                  check-citations.py, check-table-drift.py, check-tabs.py,
+                 check-dialect.py,
                  verify-drift.sh, verify-deploy.sh, verify-browser.sh, browser-check.mjs
 bridge/          the local helper — its own package, its own dependencies
 docs/            BUILD-AND-DEPLOY.md — install, build, deploy, the rail as a table

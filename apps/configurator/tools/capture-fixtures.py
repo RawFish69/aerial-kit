@@ -132,7 +132,7 @@ def main() -> int:
     record("param_save", akproto.PARAM_SAVE, note="persist, or say there is nowhere to")
     record("log_source_fast", akproto.LOG_SOURCE, b"\x00", note="the fast ring in RAM")
     record("log_source_flash", akproto.LOG_SOURCE, b"\x02", note="the log that survives the battery")
-    record("log_get_0", akproto.LOG_GET, b"\x00\x00", note="one 51-byte record")
+    record("log_get_0", akproto.LOG_GET, b"\x00\x00", note="one 91-byte record")
     record(
         "log_source_absent",
         akproto.LOG_SOURCE,

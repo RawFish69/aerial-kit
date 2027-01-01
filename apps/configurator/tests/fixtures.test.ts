@@ -110,12 +110,14 @@ describe('param get', () => {
     // its own description and nothing joins it to a file. What is left here is
     // the demo board's starting table being checked against the firmware it was
     // captured from.
-    expect(fixture.parameter_table.map((item) => item.name)).toEqual(
-      table.parameters.map((item) => item.name),
-    );
-    expect(table.parameters.map((item) => item.index)).toEqual(
-      fixture.parameter_table.map((item) => item.index),
-    );
+    // The public firmware declares some rows after the ones the capture has, or
+    // has rows the capture does not. Those are named in `placed_after_capture`;
+    // check-table-drift.py holds their order to ak_flight.c.
+    const placed = new Set(table.placed_after_capture);
+    const names = (items: readonly { name: string }[]) =>
+      items.map((item) => item.name).filter((name) => !placed.has(name));
+    expect(names(table.parameters)).toEqual(names(fixture.parameter_table));
+    expect(table.parameters.map((item) => item.index)).toEqual(table.parameters.map((_, i) => i));
   });
 });
 
@@ -224,9 +226,9 @@ describe('the logs', () => {
     expect(reply.source).toBeNull();
   });
 
-  it('reads an 87-byte record field for field', () => {
+  it('reads a 91-byte record field for field', () => {
     const payload = decode(frames.log_get_0!.reply).payload;
-    expect(payload).toHaveLength(88); // status + one record
+    expect(payload).toHaveLength(92); // status + one record
 
     // Decoded independently by the firmware's own client, so this is a check
     // against a second implementation rather than against this one's
@@ -235,11 +237,12 @@ describe('the logs', () => {
     //
     //   time_ms 2000  gyro (0, 200, 0)  accel (0, 0, 0)
     //   roll 0  pitch 0  yaw 0  alt_mm 0  sticks all 0  torque all 0
-    //   motors (0, 0, 0, 60)  state 2  flags 16  lat 0  lon 0
+    //   motors (0, 0, 0, 60)  state 2  flags 208  lat 0  lon 0
     //   gyro_filtered (90, -70, 11)  notch_hz (211, 233, 257)
     //   notch_engaged (1, 1, 1)
     //   time_us 4000123  setpoint (-1234, 567, 8)  p (12, -34, 56)
     //   i (-7, 9, -11)  d (3, -127, 127)  vbat_mv 15987
+    //   sup_state 2  sup_reason 6  shadow (-128, 127, -21)
     //
     // `state 2` is AK_FLIGHT_FAILSAFE and `motor4 60` is the only output
     // turning, which is what the simulator's log holds at index 0. Being one
@@ -251,8 +254,10 @@ describe('the logs', () => {
     // zeros would satisfy this assertion against a decoder that ignored the
     // last fifteen bytes entirely, which is the failure the whole-layout check
     // exists to catch. The four rows after them are version 4's (roadmap 4.1),
-    // filled on the same rule; flags 16 is AK_LOG_VBAT_VALID, which is what
-    // makes `vbatMv` a number rather than null.
+    // filled on the same rule, and the last row version 5's (roadmap 6.3).
+    // Flags 208 is AK_LOG_VBAT_VALID (0x10), which makes `vbatMv` a number
+    // rather than null, plus AK_LOG_SHADOW and AK_LOG_SHADOW_VALID (0xc0),
+    // which make `shadowTorque` one.
     expect(parseLogRecord(payload, 0)).toEqual({
       index: 0,
       timeMs: 2000,
@@ -266,7 +271,7 @@ describe('the logs', () => {
       torque: [0, 0, 0],
       motors: [0, 0, 0, 60],
       state: 2,
-      flags: 16,
+      flags: 208,
       lat: 0,
       lon: 0,
       gyroFiltered: [90, -70, 11],
@@ -278,7 +283,38 @@ describe('the logs', () => {
       pidI: [-7, 9, -11],
       pidD: [3, -127, 127],
       vbatMv: 15987,
+      supervisorState: 2,
+      supervisorReason: 6,
+      shadowTorque: [-128, 127, -21],
     });
+  });
+
+  it('reads the same bytes as version 4 if that is all the frame held', () => {
+    // Version 5 appended the supervisor's byte and the shadow's torques, so a
+    // board from before roadmap 6.3 sends the first 87 bytes: its controller
+    // columns are real and the supervisor's are absent, not zero.
+    const v5 = decode(frames.log_get_0!.reply).payload;
+    const record = parseLogRecord(v5.slice(0, 88), 0)!;
+    expect(record.vbatMv).toBe(15987);
+    expect(record.pidD).toEqual([3, -127, 127]);
+    expect(record.supervisorState).toBeNull();
+    expect(record.supervisorReason).toBeNull();
+    expect(record.shadowTorque).toBeNull();
+    expect(() => parseLogRecord(v5.slice(0, 90), 0)).toThrow(ProtocolError);
+  });
+
+  it('reads a shadow only when the record says there is a usable one', () => {
+    // The firmware writes zeros when no shadow is configured or its output
+    // was not usable, and says which with two flags; a zero is a command, so
+    // either flag clear is null rather than a plotted zero.
+    for (const clear of [0x40, 0x80]) {
+      const payload = decode(frames.log_get_0!.reply).payload.slice();
+      payload[1 + 42] = payload[1 + 42]! & ~clear;
+      const record = parseLogRecord(payload, 0)!;
+      expect(record.shadowTorque).toBeNull();
+      // The supervisor's columns do not depend on the shadow's flags.
+      expect(record.supervisorState).toBe(2);
+    }
   });
 
   it('reads the same bytes as version 3 if that is all the frame held', () => {
@@ -295,6 +331,7 @@ describe('the logs', () => {
     expect(record.pidI).toBeNull();
     expect(record.pidD).toBeNull();
     expect(record.vbatMv).toBeNull();
+    expect(record.shadowTorque).toBeNull();
 
     // Between versions is a cut record, not a version.
     expect(() => parseLogRecord(v4.slice(0, 70), 0)).toThrow(ProtocolError);
