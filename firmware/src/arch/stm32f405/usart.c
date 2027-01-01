@@ -56,7 +56,10 @@ static void usart_configure(uint32_t usart, ak_pin_t tx, ak_pin_t rx,
 {
     usart_clock_enable(usart);
 
-    ak_pin_af(tx, af, GPIO_PUPD_NONE);
+    /* A board that has given its TX pad to something else passes port 0. */
+    if (tx.port != 0u) {
+        ak_pin_af(tx, af, GPIO_PUPD_NONE);
+    }
     ak_pin_af(rx, af, GPIO_PUPD_PULLUP);
 
     USART_CR1(usart) = 0;

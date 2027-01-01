@@ -8,10 +8,10 @@
  * and every place the two boards differ is a place a copy from the other one is
  * wrong: the console is USART6 on APB2 rather than USART2 on APB1, the status
  * pin is active *high* on PC1 rather than active low, the IMU is an LSM6DSO on
- * I2C1 rather than a part on SPI2, the servos are TIM4 channels 3-4 rather than
- * TIM2's 1-2, and there is no GPS at all. Above all, the *shape* is 2 motors
- * and 2 servos rather than 4 and 2, because only two of the motor timer's
- * channels reach this header.
+ * I2C1 rather than a part on SPI2, the servos are TIM8 channel 1 and TIM4
+ * channel 4 rather than TIM2's 1-2, and there is no GPS at all. Above all, the
+ * *shape* is 2 motors and 2 servos rather than 4 and 2, because only two of the
+ * motor timer's channels reach this header.
  *
  * The crystal is *not* on that list and was on it until 2026-09-29. Both boards
  * are 12 MHz; the 8 MHz this file carried was the WeAct header's assumption,
@@ -151,7 +151,8 @@ void ak_board_init(void)
     baro_bus_init();
     ak_boot_mark(AK_BOOT_BARO_BUS);
 
-    ak_uart_init(AK_BOARD_CONSOLE_USART, AK_BOARD_CONSOLE_TX,
+    /* No TX pad: D6 is a servo. */
+    ak_uart_init(AK_BOARD_CONSOLE_USART, (ak_pin_t){0u, 0u},
                  AK_BOARD_CONSOLE_RX, AK_BOARD_CONSOLE_BAUD,
                  AK_BOARD_CONSOLE_AF);
     ak_console_attach(AK_BOARD_CONSOLE_USART);
@@ -737,13 +738,13 @@ uint32_t ak_board_output_frames_sent(void)
 /* The servo bank, as a board fact. The arch layer's own pads are the WeAct's -
  * TIM2 channels 1 and 2 on PA0 and PA1 - and this breakout brings out neither
  * pin, so a Feather built against the arch's choice drives two pulses into
- * nothing. These are the free timer channels the header does bring out: TIM4
- * CH3 on PB8 and CH4 on PB9, Adafruit pins 9 and 10, both listed in the
- * variant file this port's pin map comes from and both at AF2.
+ * nothing. The left elevon is PC6 (Adafruit pin 6, TIM8 CH1, AF3), which is
+ * where the aircraft is soldered, and the right is PB9 (pin 10, TIM4 CH4,
+ * AF2). PC6 is not on TIM3 for this: that timer is the motors'.
  *
- * The channel numbers matter as much as the pins: TIM4's free pair is 3 and 4,
- * so `ak_output_write()` has to put the compare value in CCR3 and CCR4 rather
- * than CCR1 and CCR2. That is what the channel field is for.
+ * The channel numbers matter as much as the pins: these are channel 1 of
+ * one timer and channel 4 of another, which is what the channel and timer
+ * fields are for.
  *
  * The pads themselves are read from board.h rather than written twice, so the
  * pair `make boards-check` validates for conflicts is the pair the firmware
@@ -755,8 +756,8 @@ void ak_board_output_init(void)
      * board.h in a static initialiser is "initializer element is not constant".
      * Here it is an ordinary lvalue and this is a few stores at init. */
     const ak_servo_out_t servo_outputs[AK_MAX_SERVOS] = {
-        {AK_BOARD_SERVO1_PIN.port, AK_BOARD_SERVO1_PIN.pin, 2u, 3u},
-        {AK_BOARD_SERVO2_PIN.port, AK_BOARD_SERVO2_PIN.pin, 2u, 4u},
+        {AK_BOARD_SERVO1_PIN.port, AK_BOARD_SERVO1_PIN.pin, 3u, 1u, TIM8_BASE},
+        {AK_BOARD_SERVO2_PIN.port, AK_BOARD_SERVO2_PIN.pin, 2u, 4u, 0u},
     };
 
     ak_output_init(AK_BOARD_SERVO_TIMER, servo_outputs, AK_MAX_SERVOS);
@@ -769,7 +770,7 @@ int ak_board_output_ready(void)
 
 /* What can actually be plugged in, which on this breakout is not what the
  * timers drive. The motors are TIM3 channels 1-4 and only PA6 and PA7 reach the
- * header; the servos are TIM4 channels 3-4 on PB8/PB9 and both do. So a
+ * header; the servos are on PC6 (TIM8) and PB9 (TIM4) and both do. So a
  * quadrotor's four-motor mix is refused at the arming gate - correctly, there
  * are two pads - and a wing's two motors and two elevons is not.
  *
@@ -843,9 +844,10 @@ void ak_board_output_report(ak_printf_fn out)
     out("           frames sent %u, skipped %u, busy %d\n",
         ak_output_frames_sent(), ak_output_frames_skipped(), ak_output_busy());
     /* Named from the timer the board handed to ak_output_init(), not from a
-     * literal: this board's servos are on TIM4 and the WeAct's are on TIM2, and
-     * a line that says one while the pulses come out of the other is the banner
-     * bug both ports have already paid for (traps 203). */
+     * literal: this board's servo bank is TIM4 (with the left servo on TIM8)
+     * and the WeAct's is TIM2, and a line that says one while the pulses come
+     * out of the other is the banner bug both ports have already paid for
+     * (traps 203). */
     out("servos:    50 Hz, 1000-2000 us, 1 us resolution on %s\n",
         ak_output_servo_timer_name());
     report_replies(out);

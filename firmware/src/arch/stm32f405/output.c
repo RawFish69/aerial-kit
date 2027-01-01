@@ -54,6 +54,7 @@
  * it is not always 1 and 2: TIM4's free pair on the Feather is 3 and 4, so the
  * compare register ak_output_write() must write is a per-servo answer. */
 static uint32_t servo_timer;
+static uint32_t servo_timers[AK_MAX_SERVOS];
 static uint8_t  servo_channel[AK_MAX_SERVOS];
 static unsigned servo_count;
 
@@ -136,6 +137,8 @@ static void servo_timer_clock(uint32_t timer)
         RCC_APB1ENR |= RCC_APB1ENR_TIM2EN;
     } else if (timer == TIM4_BASE) {
         RCC_APB1ENR |= RCC_APB1ENR_TIM4EN;
+    } else if (timer == TIM8_BASE) {
+        RCC_APB2ENR |= RCC_APB2ENR_TIM8EN;
     }
 }
 
@@ -312,21 +315,28 @@ void ak_output_init(uint32_t timer, const ak_servo_out_t *servos, unsigned count
     servo_timer = timer;
     servo_count = count > AK_MAX_SERVOS ? AK_MAX_SERVOS : count;
 
-    servo_timer_clock(servo_timer);
     for (unsigned i = 0; i < servo_count; i++) {
-        gpio_af(servos[i].port, servos[i].pin, servos[i].af, GPIO_SPEED_HIGH);
+        uint32_t t = servos[i].timer != 0u ? servos[i].timer : servo_timer;
+        servo_timers[i] = t;
         servo_channel[i] = servos[i].channel;
+        servo_timer_clock(t);
+        /* TIM8 counts at twice APB2, which is twice what TIM2-5 count at. */
+        uint32_t hz = t == TIM8_BASE ? 2u * AK_SERVO_TIMER_HZ : AK_SERVO_TIMER_HZ;
+        TIM_PSC(t) = (hz / AK_SERVO_TICK_HZ) - 1u;
+        TIM_ARR(t) = AK_SERVO_PERIOD_US - 1u;
+        *channel_ccr(t, servo_channel[i]) = AK_SERVO_CENTER_US;
+        timer_channel_pwm(t, servo_channel[i], 0);
+        gpio_af(servos[i].port, servos[i].pin, servos[i].af, GPIO_SPEED_HIGH);
     }
-
-    TIM_PSC(servo_timer) = (AK_SERVO_TIMER_HZ / AK_SERVO_TICK_HZ) - 1u;
-    TIM_ARR(servo_timer) = AK_SERVO_PERIOD_US - 1u;
     for (unsigned i = 0; i < servo_count; i++) {
-        *channel_ccr(servo_timer, servo_channel[i]) = AK_SERVO_CENTER_US;
-        timer_channel_pwm(servo_timer, servo_channel[i], 0);
+        uint32_t t = servo_timers[i];
+        if (t == TIM8_BASE) {
+            TIM_BDTR(t) |= TIM_BDTR_MOE;
+        }
+        TIM_CR1(t) = TIM_CR1_ARPE;
+        TIM_EGR(t) = TIM_EGR_UG;
+        TIM_CR1(t) |= TIM_CR1_CEN;
     }
-    TIM_CR1(servo_timer) = TIM_CR1_ARPE;
-    TIM_EGR(servo_timer) = TIM_EGR_UG;
-    TIM_CR1(servo_timer) |= TIM_CR1_CEN;
 
     /* --- motors: TIM3 CH1 PA6, CH2 PA7, CH3 PB0, CH4 PB1 --- */
     gpio_af(GPIOA_BASE, 6, 2, GPIO_SPEED_FAST);
@@ -450,7 +460,7 @@ void ak_output_write(const ak_output_frame_t *frame)
      * the timer counts microseconds. Which compare register is the board's
      * channel, and a board with no servo outputs writes none of them. */
     for (unsigned i = 0; i < servo_count; i++) {
-        *channel_ccr(servo_timer, servo_channel[i]) = frame->servo_us[i];
+        *channel_ccr(servo_timers[i], servo_channel[i]) = frame->servo_us[i];
     }
 
     if (dshot_busy) {
@@ -510,6 +520,9 @@ const char *ak_output_servo_timer_name(void)
      * this codebase has paid for twice (traps 203). */
     if (servo_count == 0u) {
         return "none";
+    }
+    if (servo_timers[0] == TIM8_BASE && servo_timer == TIM4_BASE) {
+        return "TIM8+TIM4";
     }
     return servo_timer == TIM4_BASE ? "TIM4" : "TIM2";
 }

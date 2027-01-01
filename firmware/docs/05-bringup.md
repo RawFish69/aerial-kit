@@ -296,7 +296,7 @@ nothing connected to them:
 | Pin | Expected |
 | --- | --- |
 | PA6, PA7, PB0, PB1 | sixteen short pulses every 3.33 us of bit time, then a low gap, repeating about 1000 times a second. `set dshot_khz 600` should halve all of it |
-| the servo pads | a 1500 us pulse every 20 ms - PA0 and PA1 on the WeAct board, PB8 and PB9 on the Feather, because the servo bank is the board's own choice and not the timer's |
+| the servo pads | a 1500 us pulse every 20 ms - PA0 and PA1 on the WeAct board, PC6 and PB9 on the Feather, because the servo bank is the board's own choice and not the timer's |
 
 `ak> output` names the servo timer it is actually driving, so the banner is where
 to check which row above applies before reaching for the scope: a board whose

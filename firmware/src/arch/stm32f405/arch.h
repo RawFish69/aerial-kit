@@ -191,6 +191,7 @@ typedef struct {
     uint8_t  pin;
     uint8_t  af;      /* 1 on TIM2's pads, 2 on TIM4's */
     uint8_t  channel; /* 1..4 */
+    uint32_t timer;   /* 0: the bank's timer; else this servo's own */
 } ak_servo_out_t;
 
 /* `servo_timer` is the one timer the servo bank is on and `servos` is where its

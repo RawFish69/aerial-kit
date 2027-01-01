@@ -37,7 +37,7 @@ pad"; for this board, that check now exists.
 | --- | --- | --- | --- | --- | --- |
 | A2 | PA6 | ESC 1 (DShot), the motor that flies | `AK_BOARD_MOTOR1_PIN` | TIM3 CH1, AF2; DMA1 stream 4 ch 5 burst | used |
 | A3 | PA7 | ESC 2 (DShot), reserved: held at DShot 0 until airframe 1 | `AK_BOARD_MOTOR2_PIN` | TIM3 CH2, AF2 | reserved |
-| D9 | PB8 | servo 1, left elevon | `AK_BOARD_SERVO1_PIN` | TIM4 CH3, AF2 | used |
+| D6 | PC6 | servo 1, left elevon | `AK_BOARD_SERVO1_PIN` | TIM8 CH1, AF3 | used |
 | D10 | PB9 | servo 2, right elevon | `AK_BOARD_SERVO2_PIN` | TIM4 CH4, AF2 | used |
 | D0 | PB11 | receiver in: ELRS or the custom radio, CRSF (its TX goes here) | `AK_BOARD_RC_RX` | USART3 RX, AF7, interrupt | used |
 | D1 | PB10 | receiver out (to the receiver's RX: telemetry) | `AK_BOARD_RC_TX` | USART3 TX, AF7 | used |
@@ -45,8 +45,7 @@ pad"; for this board, that check now exists.
 | SDA | PB7 | IMU data | `AK_BOARD_IMU_SDA` | I2C1 SDA, AF4 | used |
 | SCL | PB6 | barometer clock, same bus (not fitted) | `AK_BOARD_BARO_SCL` | I2C1 SCL | used |
 | SDA | PB7 | barometer data, same bus (not fitted) | `AK_BOARD_BARO_SDA` | I2C1 SDA | used |
-| D6 | PC6 | UART console TX (the one spare UART if a second receiver is ever wanted) | `AK_BOARD_CONSOLE_TX` | USART6 TX, AF8 | used |
-| D5 | PC7 | UART console RX | `AK_BOARD_CONSOLE_RX` | USART6 RX, AF8 | used |
+| D5 | PC7 | UART console RX (no TX: D6 is a servo) | `AK_BOARD_CONSOLE_RX` | USART6 RX, AF8 | used |
 | D13 | PC1 | status LED, active high | `AK_BOARD_LED_PIN` | GPIO | used |
 | VDIV | PA3 | pack voltage divider (ratio unmeasured, so off) | `AK_BOARD_VBAT_PIN` | ADC1 IN3 | on-board |
 | USB D- | PA11 | USB console and configurator | `AK_BOARD_USB_DM` | OTG_FS | on-board |
@@ -57,6 +56,7 @@ pad"; for this board, that check now exists.
 | A5 | PC5 | - | - | ADC12 IN15 | spare |
 | D11 | PC3 | - | - | GPIO, ADC123 IN13 | spare |
 | D12 | PC2 | - | - | GPIO, ADC123 IN12 | spare |
+| D9 | PB8 | - | - | TIM4 CH3 | spare |
 | SCK | PB13 | - (an SPI gyro, later) | - | SPI2 SCK | spare |
 | MISO | PB14 | - | - | SPI2 MISO | spare |
 | MOSI | PB15 | - | - | SPI2 MOSI | spare |
@@ -70,7 +70,7 @@ file's `PinMap_UART_TX/RX`:
 | UART | pads | what it is |
 | --- | --- | --- |
 | USART3 | D1/D0 (PB10/PB11) | **the receiver** - ExpressLRS or the custom radio. The arch layer's receive path has interrupt handlers for USART1 and USART3 only (`src/arch/stm32f405/usart.c`), and a 420 kbaud CRSF stream needs one |
-| USART6 | D6/D5 (PC6/PC7) | the UART console, polled |
+| USART6 | D5 (PC7) | UART console receive only; D6 drives the left servo, so console output is on USB |
 | USART1 | SCL/SDA (PB6/PB7) | **not usable**: the same two pads are the Qwiic I2C bus the BNO055 is on |
 
 USART1's usual pads (PA9/PA10) are tied to +3V3 on this board, USART2 needs PA2
@@ -109,9 +109,10 @@ interrupt added to the arch layer.
 | resource | taken by | note |
 | --- | --- | --- |
 | TIM3 CH1/CH2 | ESC 1, ESC 2 (A2, A3) | the DShot burst: DMA1 stream 4, channel 5, `DMA1_Stream4_IRQHandler`. CH3/CH4 would be PB0/PB1, **not on this header** - which is why the board has two motors, not four |
-| TIM4 CH3/CH4 | servo 1, servo 2 (D9, D10) | 50 Hz servo PWM. TIM4 CH1/CH2 are the SCL/SDA pads, so they must stay unused as timer outputs |
+| TIM8 CH1 | servo 1 (D6) | 50 Hz servo PWM; TIM3 on this pad belongs to the motors |
+| TIM4 CH4 | servo 2 (D10) | 50 Hz servo PWM. TIM4 CH1/CH2 are the SCL/SDA pads, so they must stay unused as timer outputs |
 | USART3 | receiver (D0, D1) | `USART3_IRQHandler` |
-| USART6 | console (D5, D6) | polled; the one spare UART. Also TIM3 CH1/CH2 and TIM8 CH1/CH2 alternates on these pads, which nothing uses |
+| USART6 | console receive (D5) | polled; not available as a second receiver port while D6 is a servo |
 | I2C1 | BNO055 (and a barometer, if fitted) on the Qwiic connector | the same pads are USART1 and TIM4 CH1/CH2 alternates |
 | ADC1 IN3 | pack divider (VDIV, on-board) | off until the divider ratio is measured |
 | OTG_FS | USB console | soft-disconnected until the main loop starts |
@@ -129,7 +130,7 @@ anything in:
   a 1S LiPo and its charger. Feed the Feather from a **5 V BEC to the USB pin**
   (or USB itself on the bench).
 - **Servos are powered from the BEC**, not from the Feather's 3V3 regulator.
-  Signal to D9/D10, ground common with the Feather.
+  Signal to D6 (left) and D10 (right), ground common with the Feather.
 - **ESC 1**: signal to **A2**, ground to the Feather's GND. ESC 2, when fitted,
   to **A3** - and `set airframe 1` (the twin, with differential thrust).
 - **Receiver - ExpressLRS or the custom radio, one at a time**: 5 V and GND

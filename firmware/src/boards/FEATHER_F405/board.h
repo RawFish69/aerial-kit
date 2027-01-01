@@ -134,10 +134,9 @@
  *      servos were the same story until 2026-09-29: they sat on the arch's
  *      TIM2 CH1/CH2 pads, PA0 and PA1, and *neither is broken out either* - so
  *      the board drove pulses into two pads with nothing on them. They are now
- *      TIM4 CH3/CH4 on PB8 and PB9 (Feather pins 9 and 10), which the variant
- *      file does list, and the servo bank is a board fact handed to
- *      `ak_output_init()` rather than the arch's own choice - see the note above
- *      AK_BOARD_SERVO_TIMER. `ak_board_output_shape()` reports what can actually
+ *      PC6 (Feather pin 6, TIM8 CH1) and PB9 (pin 10, TIM4 CH4), and the
+ *      servo bank is a board fact handed to `ak_output_init()` rather than the
+ *      arch's own choice - see the note above AK_BOARD_SERVO_TIMER. `ak_board_output_shape()` reports what can actually
  *      be plugged in: two motors end to end, two servos.
  *
  *   3. **Only two UARTs can be used, and one of them only as the console.**
@@ -203,14 +202,15 @@
  * so, which is not the same as confirming this number. */
 #define AK_BOARD_HSE_MHZ         12u
 
-/* Console on USART6, PC6 (TX) and PC7 (RX), AF8. Fifth choice and the only one
+/* Console on USART6, receive only, PC7 (RX), AF8. Fifth choice and the only one
  * left: USART1's pads are tied to +3V3, USART2 is on PA2/PA3 where PA2 is not
  * broken out and PA3 is the battery divider, and USART3 is the receiver's for
  * the reason in the header. USART6 needs no interrupt because the console's
  * receive path polls - see ak_board_console_poll_rx(). */
 #define AK_BOARD_CONSOLE_USART   USART6_BASE
 #define AK_BOARD_CONSOLE_AF      8
-#define AK_BOARD_CONSOLE_TX      AK_PIN(GPIOC_BASE, 6)
+/* No console TX: PC6 (D6) drives the left elevon servo. The USB console is
+ * unaffected. */
 #define AK_BOARD_CONSOLE_RX      AK_PIN(GPIOC_BASE, 7)
 #define AK_BOARD_CONSOLE_BAUD    115200u
 
@@ -224,18 +224,17 @@
  *   bring out.
  *
  * The servos are the board's own choice and not the arch's, which is what
- * AK_BOARD_SERVO_TIMER is: TIM4 channels 3-4 on PB8/PB9, the pair the variant
- * file lists as pins 9 and 10 and the only free timer pads on the header. See
- * board.c for the table and the shape. */
+ * AK_BOARD_SERVO_TIMER is. The left elevon is on PC6 (pin 6, TIM8_CH1, as the
+ * aircraft is soldered) and the right on PB9 (pin 10, TIM4_CH4). See board.c
+ * for the table and the shape. */
 #define AK_BOARD_MOTOR1_PIN AK_PIN(GPIOA_BASE, 6) /* TIM3_CH1, the burst trigger */
 #define AK_BOARD_MOTOR2_PIN AK_PIN(GPIOA_BASE, 7) /* TIM3_CH2 */
 
 /* TIM4 rather than the arch's default TIM2: TIM2's pads are PA0/PA1 and this
- * breakout brings out neither. TIM4_CH3 is PB8 and TIM4_CH4 is PB9, both in
- * Adafruit's variant file at AF2, and both free - the console is USART6 on
- * PC6/PC7, the receiver USART3 on PB10/PB11, and the Qwiic I2C1 is PB6/PB7. */
+ * breakout brings out neither. TIM4_CH4 is PB9 at AF2. PC6's TIM3 is the
+ * motors', so that servo is TIM8_CH1 at AF3. */
 #define AK_BOARD_SERVO_TIMER TIM4_BASE
-#define AK_BOARD_SERVO1_PIN  AK_PIN(GPIOB_BASE, 8) /* TIM4_CH3, Feather pin 9 */
+#define AK_BOARD_SERVO1_PIN  AK_PIN(GPIOC_BASE, 6) /* TIM8_CH1, Feather pin 6 */
 #define AK_BOARD_SERVO2_PIN  AK_PIN(GPIOB_BASE, 9) /* TIM4_CH4, Feather pin 10 */
 
 /* Receiver: CRSF at 420000 8N1 and SBUS at 100000 8E2 on USART3, PB10 (TX)
