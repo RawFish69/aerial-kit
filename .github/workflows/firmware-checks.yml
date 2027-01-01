@@ -72,6 +72,8 @@ jobs:
         run: make -C firmware check-imu
       - name: Manual switch
         run: make -C firmware check-manual
+      - name: Pilot taking a wing back after a lost link
+        run: make -C firmware check-link-recovery
       - name: Velocity hold with a moving hover throttle
         run: make -C firmware check-nav
       - name: Bidirectional DShot against the ESC core

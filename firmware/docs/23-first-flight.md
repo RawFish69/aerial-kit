@@ -56,7 +56,8 @@ cheaper here than in the air:
 | --- | --- | --- |
 | The outputs are on the pins the mixer thinks | `output test` | each motor in turn, the two servos, and nothing while armed |
 | The four directions of the mixer | `output test` with the aircraft held | [05-bringup.md](05-bringup.md) 3b: stick right rolls right, stick forward pitches down, yaw right turns right, and on a wing both elevons move together for pitch |
-| The failsafe by *unplugging the receiver* | arm, throttle up, then pull the receiver's cable | the motors stop (the log's `state` column says `failsafe`); a receiver in its own failsafe is the other half, and `rc` prints the flag |
+| The failsafe by *unplugging the receiver* | arm, throttle up, then pull the receiver's cable | the motors stop (the log's `state` column says `failsafe`), or on a wing it circles down (`circling down`); a receiver in its own failsafe is the other half, and `rc` prints the flag |
+| Taking a wing's descent back | with the wing circling down from the row above, plug the receiver back in, keep the sticks centred, then move one | centred: still `circling down`, however long; moved, once the link has been back 0.7 s: `armed`, and the elevons follow the sticks again ([04-flight-core.md](04-flight-core.md)) |
 | The return, held in the hand | `set rth_enable 1`, arm, switch off (or pull the link) | the navigator engages and the outputs move as the airframe page says - [14-navigation.md](14-navigation.md), and it needs the aircraft **armed** to move anything |
 
 Then the pack: `battery` should agree with a multimeter, and `vbat_ratio` should

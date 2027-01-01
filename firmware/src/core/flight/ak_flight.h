@@ -52,6 +52,12 @@ typedef struct {
      * (INAV's manual_rate, as a fraction). The switch itself is
      * `rc_cfg.manual_channel`. */
     float    manual_rate;
+    /* Taking a circling wing back: how long the link has to be good again, and
+     * how far the sticks have to move - INAV's failsafe_recovery_delay plus
+     * its fixed 200 ms, and its failsafe_stick_threshold as a fraction.
+     * fs_recover_ms 0 is a latch: a descent only ends with the arm switch. */
+    uint32_t fs_recover_ms;
+    float    fs_stick_threshold;
 
     /*
      * The gyro chain and the D-term chain (roadmap 2.2).
@@ -429,6 +435,11 @@ typedef struct {
      * angle or a rate, and the telemetry the handset sees says which - the
      * state alone cannot (armed is armed in either mode). */
     ak_rc_command_t   cmd;
+    /* When the pilot's link last came back up, and whether it was up on the
+     * previous step: the descent's recovery wants the link good for a while,
+     * not for a frame, and a dropout restarts the count. */
+    uint32_t          link_live_since_ms;
+    int               link_was_live;
     int               arm_hold_active;
     /* Whether the arm switch has been seen *off*, on a live link, since boot
      * or since the aircraft last armed. Arming wants an edge, not a level: a
@@ -560,7 +571,7 @@ typedef struct {
 /* How many entries ak_flight_param_table() writes. It is a count the host
  * suite checks against the table itself, so adding a parameter without moving
  * this is a failing test rather than a table that quietly got longer. */
-#define AK_FLIGHT_PARAM_COUNT 49u
+#define AK_FLIGHT_PARAM_COUNT 51u
 
 /*
  * Why an arm request would not be honoured.
@@ -1014,6 +1025,12 @@ void ak_flight_apply_airframe(ak_flight_t *flight);
  * is bounded.
  */
 void ak_flight_apply_config(ak_flight_t *flight);
+
+/* Whether a wing in its link-loss descent goes back to the pilot on this
+ * step's command: the link good for fs_recover_ms and the sticks moved by
+ * fs_stick_threshold, with the arm switch on. 0 always with fs_recover_ms 0. */
+int ak_flight_descend_recovers(const ak_flight_t *flight,
+                               const ak_rc_command_t *cmd, uint32_t now_ms);
 
 /* Fills `items` with the tunable subset of the configuration and returns how
  * many were written, or 0 if there is not room. Call it straight after

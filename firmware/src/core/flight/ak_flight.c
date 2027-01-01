@@ -379,6 +379,8 @@ void ak_flight_default_config(ak_flight_config_t *cfg)
     cfg->rate_i_limit = 0.30f;
     cfg->torque_limit = 0.60f; /* leaves room for yaw inside the mix */
     cfg->manual_rate = 1.0f;
+    cfg->fs_recover_ms = 700u;        /* INAV: 200 ms + recovery_delay 5 */
+    cfg->fs_stick_threshold = 0.10f;  /* INAV: 50 of a 500 us half-throw */
     /*
      * The gyro chain and the D-term chain, at Betaflight's 5-inch defaults.
      *
@@ -520,6 +522,30 @@ static void phase(ak_flight_phase_t which)
 void ak_flight_phase_hook(ak_flight_phase_fn fn)
 {
     phase_hook = fn;
+}
+
+/*
+ * Whether a wing circling down from a lost link goes back to the pilot this
+ * step: INAV's rule (src/main/flight/failsafe.c at the pinned 9.1.0,
+ * `failsafeCheckStickMotion` and `rxDataRecoveryPeriod`). The arm switch is
+ * still on, the link has been good for `fs_recover_ms` without a dropout, and
+ * the roll, pitch and yaw sticks together are at least `fs_stick_threshold`
+ * from centre - INAV's sum of |stick - centre| over its 500 us half-throw.
+ */
+int ak_flight_descend_recovers(const ak_flight_t *flight,
+                               const ak_rc_command_t *cmd, uint32_t now_ms)
+{
+    if (flight->cfg.fs_recover_ms == 0u || !cmd->arm_request ||
+        !flight->link_was_live) {
+        return 0;
+    }
+    if ((uint32_t)(now_ms - flight->link_live_since_ms) <
+        flight->cfg.fs_recover_ms) {
+        return 0;
+    }
+    const float motion = ak_absf(cmd->roll) + ak_absf(cmd->pitch) +
+                         ak_absf(cmd->yaw);
+    return motion >= flight->cfg.fs_stick_threshold;
 }
 
 static void control_reset(ak_flight_t *flight)
@@ -787,6 +813,8 @@ void ak_flight_init(ak_flight_t *flight, const ak_mixer_t *mixer)
      * does, because "landed" must never be a guess from uninitialised memory. */
     flight->landed = 0;
     flight->yaw_rate_ff = 0.0f;
+    flight->link_live_since_ms = 0u;
+    flight->link_was_live = 0;
     flight->arm_hold_active = 0;
     flight->arm_hold_started_ms = 0;
     flight->arm_released = 0;
@@ -1622,6 +1650,10 @@ void ak_flight_step(ak_flight_t *flight, const ak_imu_sample_t *imu,
     ak_rc_command_t cmd;
     int rc_live = ak_flight_link_update(flight, rc, now_ms, &cmd);
     flight->cmd = cmd;
+    if (rc_live && !flight->link_was_live) {
+        flight->link_live_since_ms = now_ms;
+    }
+    flight->link_was_live = rc_live;
     if (rc_live && !cmd.arm_request) {
         flight->arm_released = 1;
     }
@@ -1709,23 +1741,38 @@ void ak_flight_step(ak_flight_t *flight, const ak_imu_sample_t *imu,
         flight->state == AK_FLIGHT_DESCEND) {
         if (!cmd.arm_request && cmd.throttle <= flight->cfg.throttle_low) {
             go_safe(flight, AK_FLIGHT_DISARMED);
+        } else if (flight->state == AK_FLIGHT_DESCEND &&
+                   ak_flight_descend_recovers(flight, &cmd, now_ms)) {
+            /*
+             * The pilot takes the wing back. The only other way out is the
+             * arm switch, which for a wing still in the air stops the motor.
+             * INAV's rule, not a frame's: the link good for `fs_recover_ms`
+             * and the sticks moved. The state goes back to armed and this step
+             * flies the pilot's command below.
+             */
+            flight->state = AK_FLIGHT_ARMED;
         } else if (flight->state == AK_FLIGHT_DESCEND) {
             /*
-             * The link may have come back, but the switch is still on: the
-             * aircraft is still coming down in its circle, and a pilot who
-             * wants it has to take it back the way this firmware's failsafes
-             * are always taken back - arm switch off, throttle down, then fly
-             * it. A link that reappeared for a frame does not hand an
-             * aircraft back in the middle of a descent.
+             * The link may have come back, but not for long enough, or the
+             * sticks have not moved: the aircraft is still coming down in its
+             * circle. A link that reappeared for a frame does not hand an
+             * aircraft back in the middle of a descent, and nor do centred
+             * sticks - a pilot who has not touched them may not know the
+             * link is back. With fs_recover_ms 0 it never hands back, and the
+             * way out is the arm switch, as it always was.
              */
             ak_rc_command_t descend;
 
             descend_command(flight, &descend);
             control_armed(flight, &descend, dt);
+            return;
         } else {
             go_safe(flight, AK_FLIGHT_FAILSAFE);
+            return;
         }
-        return;
+        if (flight->state != AK_FLIGHT_ARMED) {
+            return;
+        }
     }
 
     if (flight->state == AK_FLIGHT_DISARMED) {
@@ -2088,6 +2135,12 @@ unsigned ak_flight_param_table(ak_flight_t *flight, ak_param_t *items,
     n = add_float(items, n, "manual_rate",
                   "manual: share of the mix a full stick is (INAV manual_rate)",
                   &cfg->manual_rate, 2, 0.1f, 1.0f, AK_PARAM_GROUP_RATES);
+    n = add_u32(items, n, "fs_recover_ms",
+                "link good this long + sticks moved takes a descent back (0 = never)",
+                &cfg->fs_recover_ms, 0u, 20000u, AK_PARAM_GROUP_FAILSAFE);
+    n = add_float(items, n, "fs_stick_threshold",
+                  "stick movement that takes a descent back (sum of |r|+|p|+|y|)",
+                  &cfg->fs_stick_threshold, 2, 0.0f, 3.0f, AK_PARAM_GROUP_FAILSAFE);
 
     return n;
 }
