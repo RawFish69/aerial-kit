@@ -298,6 +298,10 @@ def build_report(
     notes = [
         "device listing is read-only; ports are opened only by --probe",
     ]
+    if platform.system() != "Linux":
+        notes.append(
+            "serial port listing covers Linux only; pass the port name to --probe"
+        )
     if not importlib.util.find_spec("serial"):
         notes.append(
             'pyserial is not installed; install with: pip install "aerial-kit[radio]"'
@@ -345,14 +349,27 @@ def _print_report(report: DoctorReport) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="ak doctor")
+    parser = argparse.ArgumentParser(
+        prog="ak doctor",
+        description=(
+            "Report the Python environment and serial ports without opening any "
+            "device, or identify one device with --probe."
+        ),
+    )
     parser.add_argument(
         "--probe",
         metavar="PORT",
         help="open PORT and try read-only CRSF, AKP and Betaflight identification",
     )
-    parser.add_argument("--timeout", type=float, default=1.0)
-    parser.add_argument("--json", metavar="PATH")
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=1.0,
+        help="seconds to wait for each probe reply (default: 1)",
+    )
+    parser.add_argument(
+        "--json", metavar="PATH", help="write JSON to this file, or - for stdout"
+    )
     args = parser.parse_args(argv)
     if not (math.isfinite(args.timeout) and args.timeout > 0):
         parser.error("--timeout must be a positive number of seconds")

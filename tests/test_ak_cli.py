@@ -1,13 +1,19 @@
 from __future__ import annotations
 
+import argparse
 import json
+import os
+from pathlib import Path
+import re
 import socket
+import subprocess
 import sys
 from types import SimpleNamespace
 
 import pytest
 
 from aerial_kit import cli, doctor
+from aerial_kit.comms import cli as comms_cli
 from aerial_kit.comms.crsf import CrsfParameter
 
 
@@ -241,3 +247,101 @@ def test_teleop_without_the_sim_extra_says_so(monkeypatch, capsys) -> None:
     monkeypatch.setitem(sys.modules, "yaml", None)
     assert _exit_code(["teleop"]) == 1
     assert "aerial-kit[sim]" in capsys.readouterr().err
+
+
+def test_help_command_shows_that_commands_help(capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["help", "fc"])
+    assert exit_info.value.code == 0
+    assert "usage: ak fc" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flag", ["--version", "-V"])
+def test_version_flag(flag, capsys):
+    assert cli.main([flag]) == 0
+    assert capsys.readouterr().out.startswith("aerial-kit ")
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["mavlink", "status", "--host", "udp://127.0.0.1:9", "--timeout", "inf"],
+        ["fc", "status", "--host", "udp://127.0.0.1:9", "--timeout", "0"],
+        ["fc", "status", "--host", "udp://127.0.0.1:9", "--timeout", "nan"],
+        ["fc", "status", "--port", "unused", "--baud", "0"],
+        ["fc", "monitor", "--port", "unused", "--hz", "nan"],
+        ["fc", "monitor", "--port", "unused", "--duration", "inf"],
+        ["fc", "set", "x", "--port", "unused", "--write", "--value", "nan"],
+        ["radio", "diag", "--port", "unused", "--duration", "inf"],
+        ["radio", "bind-phrase", "p", "--port", "unused", "--write", "--reboot-wait", "inf"],
+    ],
+)
+def test_impossible_numbers_are_usage_errors(argv, capsys):
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(argv)
+    assert exit_info.value.code == 2
+    assert "must be" in capsys.readouterr().err
+
+
+def test_every_connection_command_option_has_help():
+    parsers = [comms_cli.build_parser(prog="ak")]
+    for parser in parsers:
+        for action in parser._actions:
+            if isinstance(action, argparse._SubParsersAction):
+                parsers.extend(action.choices.values())
+            else:
+                assert action.help, f"{parser.prog}: {action.dest} has no help"
+
+
+def test_doctor_and_sim_options_have_help(capsys):
+    from aerial_kit.sim.cli import _parser
+
+    for action in _parser("ak sim")._actions:
+        assert action.help, action.dest
+    with pytest.raises(SystemExit):
+        cli.main(["doctor", "--help"])
+    out = capsys.readouterr().out
+    assert "seconds to wait" in out and "write JSON" in out
+
+
+def test_doctor_says_port_listing_is_linux_only(monkeypatch, tmp_path):
+    monkeypatch.setattr(doctor.platform, "system", lambda: "Darwin")
+    notes = doctor.build_report(dev_root=tmp_path).notes
+    assert any("Linux only" in note for note in notes)
+
+
+@pytest.mark.parametrize("backend", ["mujoco", "mujoco_multirotor"])
+def test_sim_missing_mujoco_names_the_pip_extra(backend, monkeypatch):
+    pytest.importorskip("yaml")
+    pytest.importorskip("matplotlib")
+    from aerial_kit.sim import cli as sim_cli
+
+    monkeypatch.setattr(sim_cli, "find_spec", lambda name: None)
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["sim", "--no-show", "--backend", backend])
+    assert "aerial-kit[mujoco]" in str(exit_info.value)
+
+
+def test_sim_without_a_display_says_no_window_opens(capsys, monkeypatch):
+    pytest.importorskip("yaml")
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    from aerial_kit.sim import cli as sim_cli
+
+    assert cli.main(["sim", "--sim-time", "0.1"]) == 0
+    captured = capsys.readouterr()
+    assert "no plot window" in captured.err
+    assert "final_position=" in captured.out
+
+
+def test_package_readme_python_blocks_run_outside_the_repository(tmp_path):
+    pytest.importorskip("yaml")
+    pytest.importorskip("matplotlib")
+    readme = Path(__file__).resolve().parents[1] / "aerial_kit" / "README.md"
+    blocks = re.findall(r"```python\n(.*?)```", readme.read_text(encoding="utf-8"), re.S)
+    assert blocks
+    env = {**os.environ, "MPLBACKEND": "Agg", "PYTHONPATH": str(readme.parents[1])}
+    for block in blocks:
+        subprocess.run(
+            [sys.executable, "-c", block], cwd=tmp_path, env=env, check=True, timeout=120
+        )
