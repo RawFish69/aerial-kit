@@ -26,7 +26,7 @@ if(NOT DEFINED AK_BOARD)
     set(AK_BOARD "ESP32DEV")
 endif()
 # list(FIND), not IN_LIST: IDF also reads this file in CMake's script mode.
-set(AK_BOARDS ESP32DEV ESP32C3DEV ESP32S2DEV ESP32S3DEV)
+set(AK_BOARDS ESP32DEV ESP32C3DEV ESP32S3DEV)
 list(FIND AK_BOARDS "${AK_BOARD}" ak_board_index)
 if(ak_board_index EQUAL -1)
     message(FATAL_ERROR "AK_BOARD=${AK_BOARD} is not one of: ${AK_BOARDS}")

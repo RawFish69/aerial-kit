@@ -22,7 +22,7 @@ LANGUAGES = {
 }
 # The public boards: the Feather, which the Makefile builds, and the ESP-IDF
 # ones.
-ESP_BOARDS = ("ESP32DEV", "ESP32C3DEV", "ESP32S2DEV", "ESP32S3DEV")
+ESP_BOARDS = ("ESP32DEV", "ESP32C3DEV", "ESP32S3DEV")
 BOARDS = ("FEATHER_F405",) + ESP_BOARDS
 ALLOWED_RUNTIME = (
     "src/core/", "src/arch/arm/cortex-m4/", "src/arch/stm32f405/",

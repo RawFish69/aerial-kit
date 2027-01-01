@@ -8,7 +8,7 @@ AK firmware is the custom flight-controller runtime in `firmware/`. This public 
 | --- | --- | --- |
 | Feather F405 (`FEATHER_F405`) | ARM GNU Toolchain + Make | Pin map and LSM6DSO support; verify the physical sensor/address/wiring on your board |
 | ESP32 devkit (`ESP32DEV`) | ESP-IDF | ESP32 runtime port; physical devkit validation remains separate from recorded emulator results |
-| ESP32-C3, S2 and S3 devkits (`ESP32C3DEV`, `ESP32S2DEV`, `ESP32S3DEV`) | ESP-IDF | Same port; not yet built from this tree |
+| ESP32-C3 and S3 devkits (`ESP32C3DEV`, `ESP32S3DEV`) | ESP-IDF | Same port; built in CI, not run on hardware |
 
 The C runtime includes control, estimation, flight-state handling, parameters and the configuration protocol. Only the STM32F405 and ESP32 architecture ports are included. The older PlatformIO projects live in [firmware/legacy/](../firmware/legacy/README.md).
 

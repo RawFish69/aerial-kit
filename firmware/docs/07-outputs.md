@@ -62,7 +62,7 @@ the answer is a board contract entry and not a weaker check:
 | Board | `ak_board_default_airframe()` | Why |
 | --- | --- | --- |
 | `FEATHER_F405` | `7` - the single-motor elevon wing | brings out 2 motor pads (PA6/PA7) and 2 servo pads (PC6/PB9) |
-| `ESP32DEV`, `ESP32S2DEV`, `ESP32S3DEV` | `0` - the quad-X, the core's own default | four motor pads, which is what the quad-X mix needs |
+| `ESP32DEV`, `ESP32S3DEV` | `0` - the quad-X, the core's own default | four motor pads, which is what the quad-X mix needs |
 | `ESP32C3DEV` | `0` - the quad-X | only 2 motor pads, so it will not arm until `airframe` is set |
 
 It is a *default* and not an override: a saved configuration still wins, and

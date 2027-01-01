@@ -63,15 +63,14 @@ the 2026-09-18 assessment named (F6); the S2's three fell out of writing this
 file, and the S2's GPIO 15 is counted twice because it is shared in *both*
 configurations.
 
+The ESP32-S2 board is held back (its image does not fit), so its rows are not
+listed here.
+
 | Board | Configuration | Pad | What is on it |
 | --- | --- | --- | --- |
-| `ESP32S2DEV` | **as written** | GPIO 15 | the status LED and servo 1 |
-| `ESP32S2DEV` | fitted | GPIO 15 | the same two — the bare case again, with the sensor bus added |
-| `ESP32S2DEV` | fitted | GPIO 18 | the receiver's input and the sensor bus's clock |
-| `ESP32S2DEV` | fitted | GPIO 5 | the sensor's chip select and motor 2 |
 | `ESP32C3DEV` | fitted | GPIO 10 | the receiver's input and the sensor's chip select |
 
-Three of the five are the fitted configuration, which is the one nobody builds
+The fitted configuration is the one nobody builds
 by default and the one `scripts/esp32-proto.sh` builds. The two ARM boards are
 clean in both.
 

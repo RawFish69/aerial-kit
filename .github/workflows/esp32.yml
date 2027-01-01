@@ -37,9 +37,6 @@ jobs:
           - board: ESP32C3DEV
             target: esp32c3
             defaults: sdkconfig.defaults;sdkconfig.c3
-          - board: ESP32S2DEV
-            target: esp32s2
-            defaults: sdkconfig.defaults;sdkconfig.s2
           - board: ESP32S3DEV
             target: esp32s3
             defaults: sdkconfig.defaults;sdkconfig.s3

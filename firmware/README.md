@@ -30,14 +30,14 @@ idf.py set-target esp32
 idf.py build
 ```
 
-`ESP32DEV` is the default. `ESP32C3DEV`, `ESP32S2DEV` and `ESP32S3DEV` are built from the same project, each in its own build directory with its chip's sdkconfig fragment:
+`ESP32DEV` is the default. `ESP32C3DEV` and `ESP32S3DEV` are built from the same project, each in its own build directory with its chip's sdkconfig fragment:
 
 ```sh
 idf.py -B build-s3 -DAK_BOARD=ESP32S3DEV -DSDKCONFIG=build-s3/sdkconfig \
        -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.s3" build
 ```
 
-Use `c3` or `s2` in the same places for the other two. Those three have not been built from this tree. Check the pins before wiring: on `ESP32S2DEV` the status LED and servo 1 share GPIO 15, and `python3 tools/board_resources.py` lists that and the clashes that appear once sensors are fitted on the C3 and S2. The default network profile supports the emulated Ethernet environment; use `sdkconfig.wifi` for a physical devkit's Wi-Fi build. See the [firmware guide](../docs/flight-controller-firmware.md) for both invocations.
+Use `c3` in the same places for the C3. CI builds all three; none of the C3 and S3 builds has run on hardware. Check the pins before wiring: `python3 tools/board_resources.py` lists the clash that appears once sensors are fitted on the C3. There is no ESP32-S2 board: its Wi-Fi image does not fit the chip's memory yet. The default network profile supports the emulated Ethernet environment; use `sdkconfig.wifi` for a physical devkit's Wi-Fi build. See the [firmware guide](../docs/flight-controller-firmware.md) for both invocations.
 
 See [current runtime and protocol notes](docs/35-public-runtime-sync.md) and the
 [Feather pin map](docs/34-feather-pinmap.md).
@@ -51,7 +51,7 @@ See [current runtime and protocol notes](docs/35-public-runtime-sync.md) and the
 
 Run the C unit tests with `make -C firmware/tests -j2` from the repository root; they need only a host C compiler. Python protocol clients are under `tools/`; the simulator-based ones need a simulator that is not in this repository.
 
-Supported boards are the Feather F405 and the ESP32, ESP32-C3, ESP32-S2 and ESP32-S3 devkits.
+Supported boards are the Feather F405 and the ESP32, ESP32-C3 and ESP32-S3 devkits.
 
 ## Licence
 
