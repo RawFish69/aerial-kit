@@ -153,6 +153,13 @@ static void setup(void)
     status_out.lat_e7 = 521234567;
     status_out.lon_e7 = -1224194300;
     status_out.motor[0] = 200;
+    /* Three blockers at once, a request, and the two details - the shape a
+     * bench sees, and the one where a lost field would be least obvious. */
+    status_out.arm_flags = (1u << 9) | (1u << 5) | (1u << 7);
+    /* SWITCH_HELD | THROTTLE | NOT_LEVEL */
+    status_out.arm_requested = 1;
+    status_out.arm_throttle_pct = 50;
+    status_out.arm_tilt_deg = 40;
 
     io.params = &params;
     io.status = fill_status;
@@ -858,7 +865,22 @@ static void test_status(void)
            lat == 521234567 && lon == -1224194300);
     expect("and the motor outputs are in there", reply.payload[18] == 200);
 
-    expect("and nothing beyond them", reply.length == 22u);
+
+    /* The arming gate's answer is the last thing in the body, so that a board
+     * without AK_PROTO_FEATURE_ARM_FLAGS ends before it rather than through it.
+     * Everything here is read where it was written - a field that moved one
+     * byte would be wrong in a way a reader of the console could not see. */
+    uint32_t flags = (uint32_t)reply.payload[22] |
+                     ((uint32_t)reply.payload[23] << 8) |
+                     ((uint32_t)reply.payload[24] << 16) |
+                     ((uint32_t)reply.payload[25] << 24);
+    expect("the arming flags come back as the board's own bits",
+           flags == ((1u << 9) | (1u << 5) | (1u << 7)));
+    expect("with the request and the two details beside them",
+           reply.payload[26] == 1 && reply.payload[27] == 50 &&
+           (int16_t)(reply.payload[28] |
+                     ((uint16_t)reply.payload[29] << 8)) == 40);
+    expect("and nothing beyond them", reply.length == 30u);
 }
 
 static void test_bad_frames(void)

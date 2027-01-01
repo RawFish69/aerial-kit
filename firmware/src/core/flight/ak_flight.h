@@ -699,6 +699,36 @@ typedef enum {
  * is. */
 #define AK_IMU_LOSS_MS 100u
 
+/* The gates as a bitmask, so a caller that should show a pilot *everything*
+ * can. `ak_flight_arm_check` answers with the first blocker, which is what the
+ * gate needs; a bench list needs them all. Bit n is `1u << AK_ARM_n`, written
+ * by `AK_ARM_FLAG` so a flag's number and its bit cannot drift.
+ *
+ * `AK_ARM_NOT_REQUESTED` is deliberately not a flag: a switch that is off is
+ * not a reason arming is disabled, it is the absence of a request. The mask
+ * answers "what would stop this request", and with no request the answer is the
+ * hardware gates only. A caller that wants the whole story reads `requested`.
+ *
+ * The flags are the same gates, evaluated together rather than in sequence:
+ * `AK_ARM_NOT_CONVERGED` and `AK_ARM_NOT_LEVEL` are mutually exclusive, because
+ * a tilt read from an estimate that has never seen the accelerometer is not a
+ * reading; `AK_ARM_NO_LINK` and `AK_ARM_FAILSAFE` are hardware/state gates and
+ * are reported with or without a request. */
+#define AK_ARM_FLAG(block) (1u << (unsigned)(block))
+
+typedef struct {
+    uint32_t flags;      /* AK_ARM_FLAG() bits of every active blocker */
+    int      requested;  /* the arm channel is asking */
+    float    throttle;   /* AK_ARM_THROTTLE: the stick, 0..1 */
+    float    tilt_deg;   /* AK_ARM_NOT_LEVEL: the angle from level */
+} ak_arm_state_t;
+
+/* Fill `out` with every gate that is in the way and the numbers behind the two
+ * that have one. This is the one evaluation of the gates; `ak_flight_arm_check`
+ * is the same answer in the order a pilot can act on. */
+void ak_flight_arm_state(const ak_flight_t *flight, const ak_rc_command_t *cmd,
+                         ak_arm_state_t *out);
+
 /*
  * `detail` (may be null) is the number behind the answer: the throttle, where
  * the throttle is the blocker, and the tilt in degrees, where the tilt is.
@@ -792,7 +822,7 @@ float ak_flight_tpa(float throttle, float idle, float breakpoint, float rate,
                     int fixed_wing, float *i_scale);
 
 /*
- * Roadmap 5.1's RC smoothing cutoff, Betaflight's `rcSmoothingSetFilterCutoffs`
+ * The RC smoothing cutoff, Betaflight's `rcSmoothingSetFilterCutoffs`
  * (src/main/fc/rc.c at the pinned 2026.6.1): a fixed `manual_hz` if one is
  * set, else
  *

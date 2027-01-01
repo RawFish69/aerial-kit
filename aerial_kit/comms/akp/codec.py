@@ -103,6 +103,7 @@ FEATURES = {
     11: "MISSION",
     12: "PERF",
     13: "MOTOR_TELEMETRY",
+    14: "ARM_FLAGS",
 }
 
 
@@ -249,11 +250,33 @@ class Client:
                 return body[1], body[3:expected]
 
 
+# The arming gate's blocker bits: 1 << ak_arm_block_t, from
+# firmware/src/core/flight/ak_flight.h, which is the authority. 4 is
+# NOT_REQUESTED and is never a bit: a switch that is off is not a fault.
+ARM_BLOCKS = {
+    1: "outputs",
+    2: "no link",
+    3: "failsafe",
+    5: "throttle",
+    6: "not converged",
+    7: "not level",
+    8: "no imu",
+    9: "switch held",
+}
+
+
+def arm_reasons(flags):
+    """The active blockers' names, in bit order. An unknown bit is named by
+    number rather than dropped."""
+    return [ARM_BLOCKS.get(bit, "unknown reason %u" % bit)
+            for bit in range(32) if flags & (1 << bit)]
+
+
 def parse_status(payload):
     state, link, fix, sats = payload[0:4]
     roll, pitch, yaw = struct.unpack_from("<hhh", payload, 4)
     lat, lon = struct.unpack_from("<ii", payload, 10)
-    return {
+    result = {
         "flight_state": state,
         "link_live": link,
         "gps_fix_type": fix,
@@ -264,7 +287,19 @@ def parse_status(payload):
         "lat": lat / 1e7,
         "lon": lon / 1e7,
         "motors": list(payload[18:22]),
+        # None is a board without these bytes, which is not the same as a
+        # board with nothing in the way.
+        "arm_flags": None,
+        "arm_requested": None,
+        "arm_throttle_pct": None,
+        "arm_tilt_deg": None,
     }
+    if len(payload) >= 30:
+        result["arm_flags"] = struct.unpack_from("<I", payload, 22)[0]
+        result["arm_requested"] = bool(payload[26])
+        result["arm_throttle_pct"] = payload[27]
+        result["arm_tilt_deg"] = struct.unpack_from("<h", payload, 28)[0]
+    return result
 
 
 def parse_telemetry(payload):
@@ -1989,6 +2024,25 @@ def main():
               "yaw %(yaw_deg).1f" % status)
         print("position %(lat).7f, %(lon).7f" % status)
         print("motors %s" % ",".join(str(m) for m in status["motors"]))
+        if status["arm_flags"] is None:
+            print("arming not reported by this firmware")
+        else:
+            reasons = arm_reasons(status["arm_flags"])
+            if not reasons:
+                print("arming ready - nothing is in the way"
+                      if status["arm_requested"] else
+                      "arming nothing is in the way; the arm switch is off")
+            else:
+                print("arming blocked%s: %s"
+                      % ("" if status["arm_requested"]
+                         else " before it is asked to arm",
+                         ", ".join(reasons)))
+                if "throttle" in reasons:
+                    print("       throttle %u per cent"
+                          % status["arm_throttle_pct"])
+                if "not level" in reasons:
+                    print("       %d degrees from level"
+                          % status["arm_tilt_deg"])
 
     elif args.command == "rc":
         # What the receiver is doing, which is the console's `rc` over the wire.

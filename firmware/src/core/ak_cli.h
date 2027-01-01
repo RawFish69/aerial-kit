@@ -94,6 +94,14 @@ typedef struct {
      */
     void (*arm_report)(ak_printf_fn out);
     /*
+     * Every reason the aircraft would not arm, not just the first. `status`
+     * answers one question - "would it arm, and what is the first thing in the
+     * way" - and a bench that has three things to fix should not be sent round
+     * the loop one switch at a time. Optional, like the rest: a board with no
+     * arming gate says so rather than pretending there is nothing in the way.
+     */
+    void (*arm_list)(ak_printf_fn out);
+    /*
      * Is the aircraft disarmed? The one *predicate* the console needs, because
      * `save` writes flash and this board's erase stalls the CPU - and the loop
      * with it - for about a second, which is why the same rule the four

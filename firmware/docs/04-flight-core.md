@@ -433,7 +433,7 @@ disarmed, which is how somebody who has not touched the switch finds out.
 All are off by default, and with them off the outputs are the same, bit for bit,
 as without the code. They act on the stabilised rate loop only: with the manual
 switch on, the sticks go to the mix as before. None has been tried on an
-aircraft; `make check-rates` shows each against a simple roll plant.
+aircraft; The unit tests show each against a simple roll plant.
 
 | Setting (off at) | What it does |
 | --- | --- |
@@ -445,6 +445,25 @@ aircraft; `make check-rates` shows each against a simple roll plant.
 | `rate_ffd_roll`, `_pitch`, `_yaw` (0), `ff_*` | feed-forward from the speed of the stick, rate mode only |
 | `rate_kd_max_roll`, `_pitch`, `_yaw` (0), `d_max_gain`, `d_max_advance` | raises D up to this during fast moves |
 | `anti_gravity_gain` (0), `anti_gravity_cutoff_hz`, `anti_gravity_p_gain` | raises I (and P) while the throttle is moving |
+
+## Every reason at once
+
+`status` stops at the first blocker, which is what a pilot should fix next. The
+console's `arming` lists every gate in the way, in the same sentences, so that
+three faults do not take three attempts to find. `ak_flight_arm_state()`
+evaluates them all into a mask, and `ak_flight_arm_check()` is the first of them
+in the usual order, so there is still one gate.
+
+The same mask is the last eight bytes of STATUS and of every telemetry frame
+([16-protocol.md](16-protocol.md)).
+
+A gate's bit is `AK_ARM_FLAG(AK_ARM_x)`, which is `1u << AK_ARM_x`.
+
+- With the arm switch off, only the hardware and link gates are listed, and the
+  list says that the switch is off. `AK_ARM_NOT_REQUESTED` is never a bit.
+- "Not converged" and "not level" are never both set: there is no tilt to read
+  until the estimate has seen the accelerometer.
+- The throttle and tilt numbers are zero unless their bit is set.
 
 ## Known limits, stated rather than implied
 

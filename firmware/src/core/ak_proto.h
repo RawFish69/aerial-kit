@@ -1281,6 +1281,22 @@ enum {
  * vocabulary is written down; the bit waits for the port, as bit 10 waited for
  * the calibration opcode. */
 #define AK_PROTO_FEATURE_MOTOR_TELEMETRY (1u << 13)
+/* The STATUS body and every TELEMETRY frame end with the arming gate's whole
+ * answer: the word of active blockers, whether the switch is asking, and the
+ * throttle and tilt the refusal is about. It is the same gate the console's
+ * `arming` command prints, read once and served twice.
+ *
+ * A board that set this while its `status` callback filled nothing would send
+ * zero - "nothing is in the way" - which is the one false sentence a client
+ * must never be told by omission, so the bit and the fields are written
+ * together or not at all. An old board ends its STATUS body before these
+ * bytes, and a client that reads no such word must report `absent`, never
+ * "nothing is in the way": armed and ready are different claims.
+ *
+ * The blocker bits are the console's `ak_arm_block_t` values, so a client
+ * names a reason with the same number the firmware does rather than with a
+ * second enumeration that can drift. */
+#define AK_PROTO_FEATURE_ARM_FLAGS (1u << 14)
 
 /* What a caller has to be able to say about itself. Kept as a struct filled by
  * the caller rather than a pile of getters, so the protocol has no opinion
@@ -1296,6 +1312,24 @@ typedef struct {
     int32_t  lat_e7;
     int32_t  lon_e7;
     uint8_t  motor[4];
+    /* The arming gate's whole answer, appended to the STATUS body after the
+     * motors - see AK_PROTO_FEATURE_ARM_FLAGS. `arm_flags` bits are
+     * `ak_arm_block_t` values (`AK_ARM_FLAG(block)`); NOT_REQUESTED is never a
+     * bit, because a switch that is off is not a reason the aircraft cannot
+     * arm, it is the absence of a request.
+     *
+     * `arm_requested` is what makes the rest readable: with it zero the
+     * switch-level gates - throttle, converged, level - were not asked, so
+     * `arm_throttle_pct` and `arm_tilt_deg` are zero because nothing measured
+     * them, not because the stick is down and the aircraft is level.
+     *
+     * The two details are the exact integers the console prints, in the same
+     * rounding (`main.c`'s arm_block_words), so a reader of the wire and a
+     * reader of the console cannot be told a different number. */
+    uint32_t arm_flags;
+    uint8_t  arm_requested;
+    uint8_t  arm_throttle_pct; /* the stick, per cent; AK_ARM_THROTTLE only */
+    int16_t  arm_tilt_deg;     /* degrees from level; AK_ARM_NOT_LEVEL only */
 } ak_proto_status_t;
 
 typedef struct {

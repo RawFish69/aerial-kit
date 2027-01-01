@@ -61,8 +61,14 @@ HEADER_BYTES = 5
 CRC_BYTES = 2
 
 # u8 state, u8 link, u8 fix, u8 sats, i16 roll, i16 pitch, i16 yaw,
-# i32 lat, i32 lon, u8 motor[4]
-STATUS_BODY_BYTES = 22
+# i32 lat, i32 lon, u8 motor[4],
+# u32 arm_flags, u8 arm_requested, u8 arm_throttle_pct, i16 arm_tilt_deg
+#
+# The first 22 are what STATUS has always been; the last 8 were appended for
+# AK_PROTO_FEATURE_ARM_FLAGS, and a board predating them ends
+# its body before the flags rather than in the middle of one.
+STATUS_BODY_BYTES = 30
+ARM_FIELDS_BYTES = 8
 # the streamed frame carries the uptime before the body
 TELEMETRY_PREFIX_BYTES = 4
 
@@ -161,6 +167,10 @@ def i16(value):
 
 def u16(value):
     return struct.pack("<H", value & 0xFFFF)
+
+
+def u32(value):
+    return struct.pack("<I", value & 0xFFFFFFFF)
 
 
 def i32(value):
@@ -280,7 +290,7 @@ def check_attitudes(document):
 # Group 2: the telemetry frame.
 # ---------------------------------------------------------------------------
 
-def encode_status_body(status):
+def encode_status_body(status, arming):
     return b"".join([
         u8(status["flight_state"]),
         u8(status["link_live"]),
@@ -292,6 +302,10 @@ def encode_status_body(status):
         i32(status["lat_e7"]),
         i32(status["lon_e7"]),
         b"".join(u8(m) for m in status["motor"]),
+        u32(arming["flags"]),
+        u8(arming["requested"]),
+        u8(arming["throttle_pct"]),
+        i16(arming["tilt_deg"]),
     ])
 
 
@@ -304,8 +318,9 @@ def encode_header(command, payload):
 def check_telemetry(document):
     group = document["telemetry"]
     status = group["status"]
+    arming = group["arming"]
 
-    body = encode_status_body(status)
+    body = encode_status_body(status, arming)
     expect("the status body is %d bytes" % STATUS_BODY_BYTES,
            len(body) == STATUS_BODY_BYTES, "(%d)" % len(body))
 
@@ -334,6 +349,24 @@ def check_telemetry(document):
            and raw[-1] == crc16(raw[2:-2]) >> 8)
     expect("255 means no output and stays 255",
            raw[HEADER_BYTES + TELEMETRY_PREFIX_BYTES + 18 + 2] == 255)
+
+    # The arming word, appended after the motor outputs. It is checked field by
+    # field rather than only through the hex comparison, because the one thing
+    # a client must never be able to do is read this tail from the wrong offset
+    # and see a plausible zero.
+    tail = HEADER_BYTES + TELEMETRY_PREFIX_BYTES + 22
+    expect("the body ends with the arming word",
+           len(raw) == tail + ARM_FIELDS_BYTES + CRC_BYTES, "(%d)" % len(raw))
+    expect("the flags are the board's own blocker bits",
+           struct.unpack_from("<I", raw, tail)[0]
+           == ((1 << 9) | (1 << 5) | (1 << 7)),
+           "(%d)" % struct.unpack_from("<I", raw, tail)[0])
+    expect("the request and the throttle are the next two bytes",
+           raw[tail + 4] == 1 and raw[tail + 5] == 50,
+           "(%d, %d)" % (raw[tail + 4], raw[tail + 5]))
+    expect("and the tilt is a signed i16 after them",
+           struct.unpack_from("<h", raw, tail + 6)[0] == 40,
+           "(%d)" % struct.unpack_from("<h", raw, tail + 6)[0])
 
 
 # ---------------------------------------------------------------------------
@@ -606,6 +639,12 @@ def self_test(document):
         hexed[at] = "0" if hexed[at] != "0" else "1"
         doc["telemetry"]["frame_hex"] = "".join(hexed)
 
+    def set_arming(doc):
+        # One blocker bit cleared - the frame and the named fields agree with
+        # each other and disagree with what the board sent, which is the
+        # failure a reader of the flags would never notice on its own.
+        doc["telemetry"]["arming"]["flags"] &= ~(1 << 7)
+
     def set_wire(doc):
         # Flip a nibble in the middle of the record, at a byte the vector
         # actually pins. Not the last byte: roadmap 2.4 gave the record a tail
@@ -645,6 +684,7 @@ def self_test(document):
 
     grouped("attitude", "a tenth of a degree in the angle table", set_ddeg)
     grouped("telemetry", "a byte in the telemetry frame", set_frame)
+    grouped("telemetry", "one arming blocker bit cleared", set_arming)
     grouped("log_record", "a byte in the blackbox wire record", set_wire)
     grouped("log_record", "the struct and the wire conflated", set_sizeof)
     grouped("log_record", "a field offset moved", set_offset)
