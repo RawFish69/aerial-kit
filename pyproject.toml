@@ -33,6 +33,8 @@ viz = ["matplotlib>=3.5"]
 sim = ["matplotlib>=3.5", "pyyaml>=6.0"]
 rotorpy = ["matplotlib>=3.5", "pyyaml>=6.0", "rotorpy>=2.0.0"]
 mujoco = ["mujoco>=3.0"]
+# `ak fly`. The joystick reader itself needs nothing beyond the standard library.
+fly = ["mujoco>=3.0", "pyyaml>=6.0"]
 radio = ["pyserial>=3.5"]
 mavlink = ["pymavlink==2.4.49"]
 all = [
@@ -55,7 +57,13 @@ include = ["aerial_kit*", "sim_py*"]
 exclude = ["aerialkit*", "apps*", "sim_py.tests*", "firmware*", "ros2_ws*", "tools*", "docker*", "scripts*", "plans*", "assets*", "docs*"]
 
 [tool.setuptools.package-data]
-aerial_kit = ["py.typed", "sim/defaults/*.yaml", "airframes/twin_wing/*.yaml"]
+aerial_kit = [
+    "py.typed",
+    "sim/defaults/*.yaml",
+    "airframes/multirotor_specs/*.yaml",
+    "airframes/single_wing/*.yaml",
+    "airframes/twin_wing/*.yaml",
+]
 sim_py = ["sim_config.yaml"]
 
 [tool.mypy]
@@ -78,6 +86,15 @@ files = [
     "aerial_kit/comms/teleop.py",
     "aerial_kit/comms/transport.py",
     "aerial_kit/doctor.py",
+    "aerial_kit/joystick/__init__.py",
+    "aerial_kit/joystick/arming.py",
+    "aerial_kit/joystick/calibration.py",
+    "aerial_kit/joystick/cli.py",
+    "aerial_kit/joystick/device.py",
+    "aerial_kit/joystick/evdev.py",
+    "aerial_kit/joystick/link.py",
+    "aerial_kit/joystick/profile.py",
+    "aerial_kit/joystick/simulated.py",
     "aerial_kit/__init__.py",
     "aerial_kit/interfaces.py",
     "aerial_kit/types.py",

@@ -1,0 +1,175 @@
+{
+ "parts": [
+  {
+   "name": "nose",
+   "body": "body",
+   "material": "shell_dark",
+   "faces": 6244
+  },
+  {
+   "name": "brow",
+   "body": "body",
+   "material": "accent",
+   "faces": 1780
+  },
+  {
+   "name": "frame",
+   "body": "body",
+   "material": "shell_dark",
+   "faces": 10559
+  },
+  {
+   "name": "deck",
+   "body": "body",
+   "material": "shell_dark",
+   "faces": 3378
+  },
+  {
+   "name": "motor_mount",
+   "body": "body",
+   "material": "accent",
+   "faces": 4897
+  },
+  {
+   "name": "battery_hatch",
+   "body": "body",
+   "material": "shell_light",
+   "faces": 2312
+  },
+  {
+   "name": "rear_cover",
+   "body": "body",
+   "material": "shell_light",
+   "faces": 2882
+  },
+  {
+   "name": "strap",
+   "body": "body",
+   "material": "strap",
+   "faces": 452
+  },
+  {
+   "name": "right_wing_a",
+   "body": "body",
+   "material": "winglet",
+   "faces": 6561
+  },
+  {
+   "name": "right_wing_b",
+   "body": "body",
+   "material": "wing",
+   "faces": 5127
+  },
+  {
+   "name": "right_inner_skin",
+   "body": "body",
+   "material": "wing",
+   "faces": 4887
+  },
+  {
+   "name": "right_outer_skin",
+   "body": "body",
+   "material": "wing",
+   "faces": 5127
+  },
+  {
+   "name": "right_elevon",
+   "body": "right_elevon",
+   "material": "accent",
+   "faces": 2233
+  },
+  {
+   "name": "left_wing_a",
+   "body": "body",
+   "material": "winglet",
+   "faces": 6606
+  },
+  {
+   "name": "left_wing_b",
+   "body": "body",
+   "material": "wing",
+   "faces": 5008
+  },
+  {
+   "name": "left_inner_skin",
+   "body": "body",
+   "material": "wing",
+   "faces": 4900
+  },
+  {
+   "name": "left_outer_skin",
+   "body": "body",
+   "material": "wing",
+   "faces": 5187
+  },
+  {
+   "name": "left_elevon",
+   "body": "left_elevon",
+   "material": "accent",
+   "faces": 2289
+  }
+ ],
+ "materials": {
+  "shell_light": {
+   "rgba": [
+    0.84,
+    0.86,
+    0.89,
+    1.0
+   ],
+   "specular": 0.35,
+   "shininess": 0.4
+  },
+  "shell_dark": {
+   "rgba": [
+    0.06,
+    0.075,
+    0.11,
+    1.0
+   ],
+   "specular": 0.35,
+   "shininess": 0.4
+  },
+  "accent": {
+   "rgba": [
+    0.93,
+    0.32,
+    0.08,
+    1.0
+   ],
+   "specular": 0.35,
+   "shininess": 0.4
+  },
+  "strap": {
+   "rgba": [
+    0.03,
+    0.03,
+    0.035,
+    1.0
+   ],
+   "specular": 0.1,
+   "shininess": 0.1
+  },
+  "wing": {
+   "rgba": [
+    0.66,
+    0.69,
+    0.74,
+    1.0
+   ],
+   "specular": 0.4,
+   "shininess": 0.5
+  },
+  "winglet": {
+   "rgba": [
+    0.075,
+    0.085,
+    0.12,
+    1.0
+   ],
+   "specular": 0.35,
+   "shininess": 0.4
+  }
+ },
+ "textures": []
+}

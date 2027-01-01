@@ -205,10 +205,14 @@ class SingleWingSpec:
         y0 = float(self.elevons["inboard_y_m"])
         y1 = float(self.elevons["outboard_y_m"])
         fraction = float(self.elevons["chord_fraction"])
-        p0 = np.array([
-            self.te_x(y0) + fraction * self.chord(y0), s * y0, self.wing_z(y0)])
-        p1 = np.array([
-            self.te_x(y1) + fraction * self.chord(y1), s * y1, self.wing_z(y1)])
+        points = self.elevons.get("hinge_points_m")
+        if points is not None:
+            p0, p1 = (np.asarray(p, dtype=float) * [1.0, s, 1.0] for p in points)
+        else:
+            p0 = np.array([
+                self.te_x(y0) + fraction * self.chord(y0), s * y0, self.wing_z(y0)])
+            p1 = np.array([
+                self.te_x(y1) + fraction * self.chord(y1), s * y1, self.wing_z(y1)])
         direction = (p1 - p0) * s
         direction /= np.linalg.norm(direction)
         return p0, p1, -direction

@@ -1,0 +1,190 @@
+{
+ "parts": [
+  {
+   "name": "tray",
+   "body": "body",
+   "material": "shell_dark",
+   "faces": 6608
+  },
+  {
+   "name": "canopy",
+   "body": "body",
+   "material": "shell_light",
+   "faces": 6532
+  },
+  {
+   "name": "plate",
+   "body": "body",
+   "material": "shell_dark",
+   "faces": 4195
+  },
+  {
+   "name": "tail_unit",
+   "body": "body",
+   "material": "shell_dark",
+   "faces": 4901
+  },
+  {
+   "name": "nose_guard",
+   "body": "body",
+   "material": "accent",
+   "faces": 1971
+  },
+  {
+   "name": "arm_plug",
+   "body": "body",
+   "material": "arm_red",
+   "faces": 2553
+  },
+  {
+   "name": "right_nacelle_lid",
+   "body": "body",
+   "material": "shell_light",
+   "faces": 2468
+  },
+  {
+   "name": "right_winglet",
+   "body": "body",
+   "material": "winglet",
+   "faces": 1479
+  },
+  {
+   "name": "right_skin_a",
+   "body": "right_elevon",
+   "material": "right_elevon",
+   "faces": 2092
+  },
+  {
+   "name": "right_skin_b",
+   "body": "body",
+   "material": "right_wing",
+   "faces": 4815
+  },
+  {
+   "name": "left_nacelle_lid",
+   "body": "body",
+   "material": "shell_light",
+   "faces": 2466
+  },
+  {
+   "name": "left_winglet",
+   "body": "body",
+   "material": "winglet",
+   "faces": 1464
+  },
+  {
+   "name": "left_skin_a",
+   "body": "left_elevon",
+   "material": "left_elevon",
+   "faces": 1953
+  },
+  {
+   "name": "left_skin_b",
+   "body": "body",
+   "material": "left_wing",
+   "faces": 4979
+  }
+ ],
+ "materials": {
+  "shell_light": {
+   "rgba": [
+    0.86,
+    0.87,
+    0.89,
+    1.0
+   ],
+   "specular": 0.35,
+   "shininess": 0.4
+  },
+  "shell_dark": {
+   "rgba": [
+    0.07,
+    0.085,
+    0.12,
+    1.0
+   ],
+   "specular": 0.35,
+   "shininess": 0.4
+  },
+  "accent": {
+   "rgba": [
+    0.93,
+    0.33,
+    0.09,
+    1.0
+   ],
+   "specular": 0.35,
+   "shininess": 0.4
+  },
+  "arm_red": {
+   "rgba": [
+    0.75,
+    0.05,
+    0.05,
+    1.0
+   ],
+   "specular": 0.35,
+   "shininess": 0.4
+  },
+  "winglet": {
+   "rgba": [
+    0.075,
+    0.085,
+    0.11,
+    1.0
+   ],
+   "specular": 0.35,
+   "shininess": 0.4
+  },
+  "left_wing": {
+   "rgba": [
+    1,
+    1,
+    1,
+    1.0
+   ],
+   "specular": 0.55,
+   "shininess": 0.6,
+   "texture": "left_wing_ribs"
+  },
+  "left_elevon": {
+   "rgba": [
+    1,
+    1,
+    1,
+    1.0
+   ],
+   "specular": 0.4,
+   "shininess": 0.5,
+   "texture": "left_elevon_ribs"
+  },
+  "right_wing": {
+   "rgba": [
+    1,
+    1,
+    1,
+    1.0
+   ],
+   "specular": 0.55,
+   "shininess": 0.6,
+   "texture": "right_wing_ribs"
+  },
+  "right_elevon": {
+   "rgba": [
+    1,
+    1,
+    1,
+    1.0
+   ],
+   "specular": 0.4,
+   "shininess": 0.5,
+   "texture": "right_elevon_ribs"
+  }
+ },
+ "textures": [
+  "left_elevon_ribs",
+  "left_wing_ribs",
+  "right_elevon_ribs",
+  "right_wing_ribs"
+ ]
+}

@@ -306,8 +306,10 @@ class TestFirmwareFliesTheWings(unittest.TestCase):
         # Was a known gap (2026-11-18): launch thrust tilted the measured
         # specific force ~27 deg, the estimator trusted it in flight and angle
         # mode flew the wing into the ground (truth -29 deg, estimate +1 deg).
-        # Fixed in the firmware (gyro-carried attitude in powered flight,
-        # PR #26); now both wings hold level on the real accelerometer.
+        # Fixed in the firmware: powered flight is carried by the gyro (PR #26),
+        # with the accelerometer let back in only slowly and through gates, to
+        # take out gyro drift (PR #82; a wing holds it off for 15 s after the
+        # motor starts, so this test does not reach it). Both wings hold level.
         for airframe in self.WINGS:
             with self.subTest(airframe=airframe):
                 w = _launched_wing(airframe, "physical")

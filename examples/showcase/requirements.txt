@@ -1,0 +1,6 @@
+# Render the MuJoCo showcase (examples/showcase/README.md).
+mujoco==4.2.0
+numpy>=1.22
+scipy>=1.10
+pillow>=10
+pyyaml>=6.0
