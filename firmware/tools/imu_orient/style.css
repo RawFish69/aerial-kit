@@ -1,0 +1,131 @@
+:root {
+  color-scheme: dark;
+  --bg: #1c2127;
+  --panel: #252a31;
+  --rule: #383e47;
+  --text: #f6f7f9;
+  --muted: #abb3bf;
+  --blue: #4c90f0;
+  --green: #32a467;
+  --orange: #ec9a3c;
+  --red: #e76a6e;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+header {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--panel);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+h1 { font-size: 17px; margin: 0; }
+h2 { font-size: 14px; margin: 0 0 10px; font-weight: 600; }
+.spacer { flex: 1; }
+.muted { color: var(--muted); }
+
+.chip {
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--rule);
+  font-size: 12px;
+}
+.chip.ok { color: #7fdba6; border-color: #24543b; }
+.chip.warn { color: #f2bd63; border-color: #5d4520; }
+.chip.bad { color: #fa999c; border-color: #6e2b27; }
+
+main { padding: 16px 18px 48px; display: grid; gap: 16px; max-width: 1500px; margin: 0 auto; }
+
+.panel {
+  background: var(--panel);
+  border: 1px solid var(--rule);
+  border-radius: 6px;
+  padding: 14px 16px;
+}
+
+.views { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 16px; }
+.scene {
+  height: 420px;
+  border: 1px solid var(--rule);
+  border-radius: 4px;
+  background: #2f343c;
+  overflow: hidden;
+}
+.scene canvas { display: block; width: 100%; height: 100%; }
+.legend { margin: 8px 0; display: flex; gap: 14px; flex-wrap: wrap; align-items: center; font-size: 13px; }
+.swatch { display: inline-block; width: 22px; height: 10px; vertical-align: middle; margin-right: 4px; }
+.swatch.solid { background: #5b6bd6; }
+.swatch.ghost { border: 2px solid var(--orange); }
+
+.row { display: flex; gap: 14px; flex-wrap: wrap; align-items: center; }
+
+button {
+  background: #2f343c;
+  color: var(--text);
+  border: 1px solid #5f6b7c;
+  border-radius: 3px;
+  padding: 5px 12px;
+  font: inherit;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--blue); }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.quiet { background: transparent; }
+button.busy { border-color: var(--orange); color: var(--orange); }
+button.done { border-color: #24543b; color: #7fdba6; }
+select {
+  background: #2f343c; color: var(--text); border: 1px solid #5f6b7c;
+  border-radius: 3px; padding: 3px 6px; font: inherit;
+}
+label { display: inline-flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; }
+
+table { border-collapse: collapse; width: 100%; max-width: 900px; }
+th, td { text-align: right; padding: 4px 10px; border-bottom: 1px solid var(--rule); }
+th:first-child, td:first-child { text-align: left; color: var(--muted); }
+td:last-child { text-align: left; color: var(--muted); }
+td.off { color: var(--red); font-weight: 600; }
+td.ok { color: #7fdba6; }
+
+#attitude { margin-top: 12px; display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; max-width: 900px; }
+.card { border: 1px solid var(--rule); border-radius: 4px; padding: 8px 12px; }
+.card .k { color: var(--muted); font-size: 12px; }
+.card .v { font-size: 20px; font-weight: 600; }
+.card .s { font-size: 12px; color: var(--muted); }
+.card.bad { border-color: #6e2b27; }
+.card.bad .v { color: var(--red); }
+.card.good .v { color: #7fdba6; }
+
+ol.steps { padding-left: 20px; }
+ol.steps li { margin: 8px 0; }
+.state { margin-left: 8px; color: var(--muted); }
+.state.ok { color: #7fdba6; }
+
+#verdict { margin-top: 14px; display: grid; gap: 10px; }
+.note { border: 1px solid var(--rule); border-left-width: 4px; border-radius: 4px; padding: 10px 14px; }
+.note.bad { border-left-color: var(--red); }
+.note.good { border-left-color: var(--green); }
+.note.info { border-left-color: var(--blue); }
+.note h3 { margin: 0 0 4px; font-size: 14px; }
+.note p { margin: 4px 0; }
+pre {
+  margin: 6px 0 0; padding: 8px 10px; background: #1c2127; border: 1px solid var(--rule);
+  border-radius: 3px; overflow-x: auto; user-select: all;
+}
+code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; }
+
+@media (max-width: 1000px) {
+  .views { grid-template-columns: 1fr; }
+}
