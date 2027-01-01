@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>IMU orientation check</title>
+  <link rel="stylesheet" href="/style.css">
+  <script type="importmap">
+    { "imports": {
+        "three": "/vendor/three/build/three.module.js",
+        "three/addons/": "/vendor/three/examples/jsm/"
+    } }
+  </script>
+</head>
+<body>
+  <header>
+    <h1>IMU orientation check</h1>
+    <span id="conn" class="chip warn">connecting…</span>
+    <span id="rates" class="muted"></span>
+    <span class="spacer"></span>
+    <span class="muted">Read-only: this page never writes to the board.</span>
+  </header>
+
+  <main>
+    <section class="panel views">
+      <div class="view">
+        <h2>The board, worked out here from the chip's raw gyro and accelerometer</h2>
+        <div id="sceneA" class="scene"></div>
+        <div class="legend">
+          <span class="swatch solid"></span> the real board, from raw data
+          <span class="swatch ghost"></span> what the firmware believes it is doing
+          <span class="muted">Drag to orbit. They sit exactly on top of each other when the firmware is right. N is the heading the board started at.</span>
+        </div>
+        <div class="row">
+          <button id="matchHeading">Match headings</button>
+          <button id="resetFilter">Reset the view's filter</button>
+          <label>Board model
+            <select id="modelSelect">
+              <option value="auto">from the chip name</option>
+              <option value="lsm6dso">LSM6DSO breakout</option>
+              <option value="bno055">BNO055 breakout</option>
+              <option value="generic">generic square board</option>
+            </select>
+          </label>
+          <label>PCB turned on the chip
+            <select id="pcbRot">
+              <option value="0">0°</option><option value="1">90°</option>
+              <option value="2">180°</option><option value="3">270°</option>
+            </select>
+          </label>
+          <label><input type="checkbox" id="chipBottom"> chip is on the bottom face</label>
+          <label>Firmware reports accel as
+            <select id="accelConv">
+              <option value="gravity">gravity direction (this firmware)</option>
+              <option value="specific">specific force (a driver that does not flip it)</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="view narrow">
+        <h2>The aircraft, as the configurator draws the firmware's angles</h2>
+        <div id="sceneB" class="scene"></div>
+        <div class="legend muted">
+          Nose is the orange cone, the blue tip is the right wing. Same angles, same formula
+          as the configurator's attitude view.
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <h2>Live numbers</h2>
+      <table id="numbers">
+        <thead><tr><th></th><th>x</th><th>y</th><th>z</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div id="attitude"></div>
+    </section>
+
+    <section class="panel wizard">
+      <h2>Check it: three poses, each held still for about two seconds</h2>
+      <p class="muted">
+        Decide which end of the board is the <b>nose</b> and which edge is the <b>right</b> side
+        (looking from behind the nose). Keep the same decision for all three.
+        The numbers on this page are the board's own; nothing here changes the aircraft.
+      </p>
+      <ol class="steps">
+        <li data-pose="level">
+          <b>Level.</b> Lay the board flat on the table, the way it will be mounted
+          (breakout face up). <button data-capture="level">Capture</button>
+          <span class="state" data-state="level"></span>
+        </li>
+        <li data-pose="nose">
+          <b>Nose up.</b> Lift the nose end about 30–45° and hold it, the opposite end on the table.
+          <button data-capture="nose">Capture</button>
+          <span class="state" data-state="nose"></span>
+        </li>
+        <li data-pose="right">
+          <b>Right side down.</b> From level, lower the right edge about 30–45°.
+          <button data-capture="right">Capture</button>
+          <span class="state" data-state="right"></span>
+        </li>
+      </ol>
+      <button id="clearPoses" class="quiet">Start over</button>
+      <div id="verdict"></div>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
