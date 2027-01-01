@@ -1017,7 +1017,7 @@
       "type": "u32",
       "decimals": 0,
       "min": 0,
-      "max": 16,
+      "max": 8,
       "group": 4,
       "value": "0",
       "default": "0"
