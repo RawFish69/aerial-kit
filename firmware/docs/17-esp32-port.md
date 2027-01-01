@@ -411,7 +411,8 @@ four new parameters were dropped in silence, and the configuration record was
 configuration and reported success. Both are fixed (`AK_PARAMS_MAX` 96,
 `AK_PARAMS_TEXT_MAX` 2048, an overflow counter the boot report prints, and a
 `save` that refuses rather than truncating), and the ESP32 check now measures
-the serialised table on the real firmware: 1254 bytes of 2048.
+the serialised table on the real firmware: 1254 bytes of 2048 (the bound is
+3840 now).
 
 The medium is named in the firmware's own output, because "listening, no
 address yet" has different causes on the two and the address alone cannot tell

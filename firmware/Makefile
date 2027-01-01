@@ -38,7 +38,7 @@ LDFLAGS := -T $(LDSCRIPT) -nostdlib -Wl,--gc-sections -Wl,-Map=$(OUT)/$(PRODUCT)
 LIBS := -lgcc
 
 .DEFAULT_GOAL := all
-.PHONY: all check check-estimator check-nav check-imu check-manual check-link-recovery size clean FORCE
+.PHONY: all check check-estimator check-nav check-imu check-manual check-link-recovery check-rates check-config-record size clean FORCE
 all: $(OUT)/$(PRODUCT).bin $(OUT)/$(PRODUCT).hex size
 -include $(DEPS)
 
@@ -100,6 +100,20 @@ check-link-recovery:
 	@mkdir -p build/host
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Isrc/core -Isrc/core/flight -Isrc/core/filter -Isrc/core/sensors tools/host/test_link_recovery.c $(HOST_SRCS) -lm -o build/host/test_link_recovery
 	build/host/test_link_recovery
+# The rate loop's optional upgrades, and that each one is off by default.
+check-rates:
+	@mkdir -p build/host
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Isrc/core -Isrc/core/flight -Isrc/core/filter -Isrc/core/sensors tools/host/test_rate_upgrades.c $(HOST_SRCS) -lm -o build/host/test_rate_upgrades
+	build/host/test_rate_upgrades
+# The saved configuration at its longest, on the table main.c builds. The board
+# functions main.c calls are generated, each returning 0.
+check-config-record:
+	@mkdir -p build/host
+	$(HOST_CC) -std=c11 -O1 -Isrc/core -Isrc/core/flight -Isrc/core/filter -Isrc/core/sensors -DAK_PRODUCT=host -r -nostdlib tools/host/test_config_record.c $(HOST_SRCS) -o build/host/config_record.o
+	nm -u build/host/config_record.o | awk '$$2 ~ /^ak_/ {print "long " $$2 "(void) { return 0; }"}' > build/host/config_record_stubs.c
+	$(HOST_CC) -std=c11 -O1 build/host/config_record.o build/host/config_record_stubs.c -lm -o build/host/test_config_record
+	build/host/test_config_record
+	build/host/test_config_record esp32
 # Every IMU driver read with a chip's sign, through alignment and the estimator.
 check-imu:
 	@mkdir -p build/host

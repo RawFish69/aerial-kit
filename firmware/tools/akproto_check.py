@@ -483,8 +483,12 @@ def main():
     # firmware-side velocity hold. To 47 with `wing_cruise_mps`, the air speed a
     # wing without GPS is assumed to fly at. To 49 with the manual switch's
     # `manual_channel` and `manual_rate`, and to 51 with `fs_recover_ms` and
-    # `fs_stick_threshold`, which take a wing's lost-link descent back.
-    expect("and reports the parameter table", count == 51)
+    # `fs_stick_threshold`, which take a wing's lost-link descent back. To 55
+    # with `rate_ff_roll`/`_pitch`/`_yaw` and `iterm_relax_hz`, and to 59 with
+    # the rate curve and TPA, to 62 with RC smoothing, and to 69 with the
+    # setpoint-speed feed-forward, to 74 with D_MAX, and to 77 with
+    # anti-gravity.
+    expect("and reports the parameter table", count == 77)
 
     # ---- the capability word, on the stand-in -----------------------------
     #

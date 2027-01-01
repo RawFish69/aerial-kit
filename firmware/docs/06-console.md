@@ -202,8 +202,8 @@ grows into that sector - an image that did would be erased by its own first
 `save`.
 
 **A table that does not fit the record is refused, not saved in part.** The
-record holds `AK_PARAMS_TEXT_MAX` (3072) bytes and the table has
-`AK_PARAMS_MAX` (128) slots. It used to be 1024 and 64, and both were too small:
+record holds `AK_PARAMS_TEXT_MAX` (3840) bytes and the table has
+`AK_PARAMS_MAX` (160) slots. It used to be 1024 and 64, and both were too small:
 the table was full, so the last parameter registered did not exist, and the
 64-parameter table serialised to 1135 bytes, so `save` wrote three quarters of a
 configuration and reported success - the tail then came back on `load` at
@@ -212,7 +212,9 @@ registration that is refused is counted and printed at boot, and the ESP32's
 own check measures the serialised table on the real firmware. The record went
 from 2048 to 3072 bytes with `wing_cruise_mps`, because the table at its
 defaults had reached 2046 bytes on the ESP32; a record saved under the old
-limit loads as before.
+limit loads as before. It is 3840 now, because the table with every value at
+its longest had passed 3072. Older firmware does not see a saved record longer
+than 3072 bytes: on the F405 it loads the newest shorter one it finds.
 
 **And a load says what it did across an upgrade.** Skipping a name this build
 does not have is right, and so is leaving a parameter this build has *gained*
