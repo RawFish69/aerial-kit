@@ -20,6 +20,7 @@ Fixed here once, so that a sign error is a bug rather than a convention:
     body frame   x forward, y right, z down
     gyro         rad/s
     accel        g; z reads +1 with the board level and the right way up
+                 (the gravity direction: a chip's sign, flipped by its driver)
     sticks       roll/pitch/yaw -1..1, throttle 0..1
     motors       0..1, servos -1..1 with 0 at centre
     angles       radians, rates rad/s

@@ -13,7 +13,9 @@
  *   body frame    x forward, y right, z down
  *   gyro          rad/s about x, y, z
  *   accel         g about x, y, z (z reads +1 with the board level and the
- *                 right way up, because z points down)
+ *                 right way up, because z points down). This is the GRAVITY
+ *                 DIRECTION, the negative of the specific force a chip
+ *                 measures; every IMU driver flips the chip's sign (ak_imu.h)
  *   sticks        roll/pitch/yaw -1..1, throttle 0..1
  *   motors        0..1 (0 = stopped)
  *   servos        -1..1 (0 = centre)
