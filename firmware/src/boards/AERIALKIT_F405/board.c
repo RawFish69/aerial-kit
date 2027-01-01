@@ -868,9 +868,14 @@ void ak_board_output_write(const ak_output_frame_t *frame)
     ak_output_write(frame);
 }
 
+/* DShot only. The shared F405 driver can make 50 Hz PWM (a rate of 0), which is
+ * far too slow for the four motors of this board; passing 0 over leaves the
+ * rate as it was, and the core says the board has no PWM motor output. */
 void ak_board_output_set_rate(uint32_t khz)
 {
-    ak_output_set_rate(khz);
+    if (khz != 0u) {
+        ak_output_set_rate(khz);
+    }
 }
 
 /* Not offered on this board: the arch layer's bidirectional DShot is wired up
