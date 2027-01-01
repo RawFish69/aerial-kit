@@ -86,12 +86,6 @@ jobs:
         run: make -C firmware check-dshot-bidir
       - name: PWM motor output on the F405 driver
         run: make -C firmware check-pwm
-      # The whole firmware against a simulated aircraft, the parser fuzzer,
-      # the checkers that drive the simulator, and the protocol clients.
-      - name: Simulated firmware
-        run: |
-          make -C firmware -j"$(nproc)" host
-          make -C firmware sil fuzz checks proto-test attitude-kinematics
       - name: Public firmware scope and source balance
         run: python scripts/check_source_scope.py
       - name: Board pin manifests
@@ -128,6 +122,30 @@ jobs:
         run: python tools/feather_pinmap_check.py --self-test
       - name: Legacy wing mixer
         run: bash firmware/legacy/wing/host_test/run.sh
+
+  # The whole firmware against a simulated aircraft, the parser fuzzer, the
+  # checkers that drive the simulator, and the protocol clients. Pinned: the
+  # sessions' expected results were measured with GCC 13, and at least one
+  # quadrotor session ("quadrth badfix") fails with the compiler on 26.04.
+  simulator:
+    name: Simulated firmware
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[radio]"
+      - name: Simulated firmware
+        run: |
+          make -C firmware -j"$(nproc)" host
+          make -C firmware sil fuzz checks proto-test attitude-kinematics
 
   image:
     name: Feather F405 build and image check
