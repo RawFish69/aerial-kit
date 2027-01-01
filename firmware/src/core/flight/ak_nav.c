@@ -1128,6 +1128,11 @@ void ak_nav_velocity_set(ak_nav_t *nav,
 
 void ak_nav_velocity_stop(ak_nav_t *nav)
 {
+    /* main.c calls this on every pass that does not fly velocity hold,
+     * including the ones a return or a mission is flying on this state. */
+    if (!nav->velocity_active) {
+        return;
+    }
     nav->velocity_active = 0;
     nav->rate_next = 0;
     nav->rate_count = 0;

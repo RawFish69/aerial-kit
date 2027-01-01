@@ -1804,6 +1804,30 @@ static void test_nav_bounds_the_step_after_a_gap(void)
            nav.alt_i == 0.0f);
 }
 
+static void test_stopping_an_idle_velocity_hold(void)
+{
+    ak_nav_t nav;
+    ak_nav_velocity_setpoint_t hold;
+
+    /* The main loop stops the velocity hold on every pass without it, and a
+     * return flies the same vertical loop: its state has to survive. */
+    ak_nav_init(&nav);
+    nav.climb_m_s = -0.5f;
+    nav.climb_i = 0.1f;
+    nav.rate_count = 3;
+    ak_nav_velocity_stop(&nav);
+    expect("stopping a velocity hold that is not running changes nothing",
+           nav.climb_m_s == -0.5f && nav.climb_i == 0.1f &&
+               nav.rate_count == 3);
+
+    memset(&hold, 0, sizeof hold);
+    ak_nav_velocity_set(&nav, &hold);
+    nav.climb_i = 0.1f;
+    ak_nav_velocity_stop(&nav);
+    expect("and stopping a running one clears its vertical loop",
+           !nav.velocity_active && nav.climb_i == 0.0f && nav.rate_count == 0);
+}
+
 void test_navigation(void)
 {
     test_distance_and_bearing();
@@ -1826,4 +1850,5 @@ void test_navigation(void)
     test_managed_flight();
     test_flight_core_takes_guidance();
     test_disarmed_is_not_a_failsafe();
+    test_stopping_an_idle_velocity_hold();
 }
