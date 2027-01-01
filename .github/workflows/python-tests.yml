@@ -75,6 +75,8 @@ jobs:
         run: python -m pytest tests/test_akp_client.py tests/test_akp_host.py -q
       - name: Protocol vector compatibility
         run: python -m pytest tests/test_protocol_vectors.py -q
+      - name: Doctor, keyboard teleop and UID binding tool
+        run: python -m pytest tests/test_doctor.py tests/test_comms_teleop.py tests/test_verify_uid_binding.py -q
 
   ros-packages:
     name: ROS 2 package logic (no ROS)
@@ -107,6 +109,9 @@ jobs:
         run: python -m pytest test -q
       - name: uav_algorithms
         working-directory: ros2_ws/src/uav_algorithms
+        run: python -m pytest test -q
+      - name: sim_gazebo
+        working-directory: ros2_ws/src/sim_gazebo
         run: python -m pytest test -q
 
   distribution:
@@ -273,6 +278,8 @@ jobs:
     # command manager -> mission executor: takeoff, hover, land, mission, RTL)
     # and uav_control's tracker flying a mission against the sim_fast backend.
     # Neither had ever run in CI, and both found real bugs the first time.
+    # sim_fast's launch files are checked here too; sim_bridge's plant adapters
+    # need MuJoCo and are in ros-adapters.yml.
     name: ROS 2 Jazzy integration
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -311,6 +318,13 @@ jobs:
           python3 -m pytest test -q
       - name: uav_control (incl. sim_fast mission)
         working-directory: ros2_ws/src/uav_control
+        run: |
+          source /opt/ros/jazzy/setup.bash
+          source ../../install/setup.bash
+          export PYTHONPATH="$GITHUB_WORKSPACE:$PYTHONPATH"
+          python3 -m pytest test -q
+      - name: sim_fast (launch files)
+        working-directory: ros2_ws/src/sim_fast
         run: |
           source /opt/ros/jazzy/setup.bash
           source ../../install/setup.bash

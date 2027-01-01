@@ -1,0 +1,119 @@
+name: Firmware checks
+
+# The flight controller's own checks: host tests and checker scripts, and the
+# Feather F405 build with its image check. firmware/esc has esc.yml, but the
+# bidirectional DShot test compiles its core, so those directories run this too.
+# The ELRS USB TX host tests are in python-tests.yml.
+# Nothing here flashes or talks to hardware.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "firmware/**"
+      - "!firmware/docs/**"
+      - "!firmware/esc/**"
+      - "firmware/esc/src/**"
+      - "firmware/esc/include/**"
+      - "firmware/esc/tests/**"
+      - "!firmware/elrs-usb-tx-rev-a3/**"
+      - "!firmware/legacy/**"
+      - "firmware/legacy/wing/**"
+      # The MAVLink client in firmware/tools is aerial_kit's.
+      - "aerial_kit/**"
+      - "pyproject.toml"
+      - "scripts/check_source_scope.py"
+      - ".github/workflows/firmware-checks.yml"
+  pull_request:
+    paths:
+      - "firmware/**"
+      - "!firmware/docs/**"
+      - "!firmware/esc/**"
+      - "firmware/esc/src/**"
+      - "firmware/esc/include/**"
+      - "firmware/esc/tests/**"
+      - "!firmware/elrs-usb-tx-rev-a3/**"
+      - "!firmware/legacy/**"
+      - "firmware/legacy/wing/**"
+      # The MAVLink client in firmware/tools is aerial_kit's.
+      - "aerial_kit/**"
+      - "pyproject.toml"
+      - "scripts/check_source_scope.py"
+      - ".github/workflows/firmware-checks.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: firmware-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  host:
+    name: Host tests and checkers
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[radio]"
+
+      - name: Estimator with a biased gyro
+        run: make -C firmware check-estimator
+      - name: Accelerometer sign in every IMU driver
+        run: make -C firmware check-imu
+      - name: Velocity hold with a moving hover throttle
+        run: make -C firmware check-nav
+      - name: Bidirectional DShot against the ESC core
+        run: make -C firmware check-dshot-bidir
+      - name: Public firmware scope and source balance
+        run: python scripts/check_source_scope.py
+      - name: Board pin manifests
+        working-directory: firmware
+        run: python tools/board_resources.py
+      - name: Parameter names fit the saved record
+        working-directory: firmware
+        run: python tools/param_name_check.py
+      - name: Contract golden vectors
+        working-directory: firmware
+        run: python tools/contract_check.py
+      - name: Image size report
+        working-directory: firmware
+        run: python tools/image_report_check.py
+      # Self-consistency only: the comparison against a reference checkout of
+      # pymavlink is reported as not run.
+      - name: MAVLink client
+        working-directory: firmware
+        run: python tools/mavlink_check.py
+      # The check exits 0 without pyserial, so prove it is there first.
+      - name: Bench tool console reads
+        working-directory: firmware
+        run: |
+          python -c "import serial"
+          python tools/bench_read_check.py
+      - name: Legacy wing mixer
+        run: bash firmware/legacy/wing/host_test/run.sh
+
+  image:
+    name: Feather F405 build and image check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      # newlib supplies <string.h>; the image itself links with -nostdlib.
+      - name: Install the Arm toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-arm-none-eabi libnewlib-arm-none-eabi
+
+      - name: Build and check the image
+        run: make -C firmware -j4 all check
