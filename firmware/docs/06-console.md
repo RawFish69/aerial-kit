@@ -156,8 +156,8 @@ the point: a board whose own pads cannot fly the core's default has to be able
 to say so, and a default it cannot arm on is a board that looks alive and never
 spins a motor.
 
-`dshot_khz` (150, 300 or 600) is the other one that reaches hardware
-immediately: it recomputes the timer period and the two compare values, which
+`dshot_khz` (150, 300 or 600, or 0 for ordinary PWM) is the other one that
+reaches hardware immediately: for a DShot rate it recomputes the timer period and the two compare values, which
 is all that changes between DShot rates. `output` prints what those are now,
 along with how many frames have been sent and how many were dropped because the
 previous one had not finished - the two numbers that say whether the output

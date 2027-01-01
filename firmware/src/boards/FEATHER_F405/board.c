@@ -835,14 +835,19 @@ void ak_board_output_report(ak_printf_fn out)
 {
     out("imu reads: %u finished in the background, %u timed out\n",
         (unsigned)imu_bg_reads, (unsigned)imu_bg_failed);
-    out("dshot:     %u kHz, one timer period per bit\n",
-        ak_output_dshot_hz() / 1000u);
-    out("           TIM3 ARR %u ticks, ccr '0' %u, ccr '1' %u\n",
-        ak_output_dshot_period(), ak_output_ccr_zero(), ak_output_ccr_one());
-    out("           burst: DMA1 stream 4 channel 5 into TIM3_DMAR, %u entries\n",
-        (AK_DSHOT_GROUPS - 1u) * AK_MAX_MOTORS);
-    out("           frames sent %u, skipped %u, busy %d\n",
-        ak_output_frames_sent(), ak_output_frames_skipped(), ak_output_busy());
+    if (ak_output_dshot_hz() == 0u) {
+        out("motors:    pwm, 50 Hz, 1000-2000 us on TIM3 (dshot_khz 0), "
+            "updates %u\n", ak_output_frames_sent());
+    } else {
+        out("dshot:     %u kHz, one timer period per bit\n",
+            ak_output_dshot_hz() / 1000u);
+        out("           TIM3 ARR %u ticks, ccr '0' %u, ccr '1' %u\n",
+            ak_output_dshot_period(), ak_output_ccr_zero(), ak_output_ccr_one());
+        out("           burst: DMA1 stream 4 channel 5 into TIM3_DMAR, %u entries\n",
+            (AK_DSHOT_GROUPS - 1u) * AK_MAX_MOTORS);
+        out("           frames sent %u, skipped %u, busy %d\n",
+            ak_output_frames_sent(), ak_output_frames_skipped(), ak_output_busy());
+    }
     /* Named from the timer the board handed to ak_output_init(), not from a
      * literal: this board's servo bank is TIM4 (with the left servo on TIM8)
      * and the WeAct's is TIM2, and a line that says one while the pulses come

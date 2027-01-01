@@ -16,9 +16,15 @@ static volatile uint32_t tick_ms;
 static uint32_t host_sub_us;
 #endif
 
+/* The F405's output stage overrides this; a build without one ticks nothing. */
+__attribute__((weak)) void ak_output_tick(void)
+{
+}
+
 void SysTick_Handler(void)
 {
     tick_ms++;
+    ak_output_tick();
 }
 
 void ak_arch_time_init(void)

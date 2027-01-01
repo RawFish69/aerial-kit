@@ -78,6 +78,8 @@ jobs:
         run: make -C firmware check-nav
       - name: Bidirectional DShot against the ESC core
         run: make -C firmware check-dshot-bidir
+      - name: PWM motor output on the F405 driver
+        run: make -C firmware check-pwm
       - name: Public firmware scope and source balance
         run: python scripts/check_source_scope.py
       - name: Board pin manifests

@@ -60,8 +60,11 @@ void ak_fpu_enable(void)
  * path. */
 #include "vectors.h"
 
+void ak_output_halt(void);
+
 void Default_Handler(void)
 {
+    ak_output_halt();
     /* A fault has nowhere to report yet. Stop here, visibly: the board stops
      * blinking and a debugger sees where. Fault reporting is its own work item
      * and it lands before anything flies. */
