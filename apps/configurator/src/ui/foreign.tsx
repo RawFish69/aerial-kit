@@ -1,7 +1,7 @@
 import { Button, HTMLTable } from '@blueprintjs/core';
 import { useCallback, useState, useSyncExternalStore } from 'react';
 
-import { FOREIGN_LIMITATIONS, type ForeignSnapshot, type MspBoard } from '../session/foreign';
+import { FOREIGN_LIMITATIONS, type ForeignSetting, type ForeignSnapshot, type MspBoard } from '../session/foreign';
 import { Panel, fmt } from './panels';
 
 /**
@@ -9,16 +9,36 @@ import { Panel, fmt } from './panels';
  *
  * It looks different from the AerialKit workspace on purpose, and not only
  * because there is less of it. The AerialKit page is built around writing — the
- * four facts, the gate, the staged values. This page has no write on it at all,
- * because MSP has no command here that would be safe to send to a firmware this
- * app cannot reason about. A read-only board shown in a writing interface would
- * be the wrong shape twice over: buttons that do nothing, and a person left to
- * guess which of them are the dead ones.
+ * four facts, the gate, the staged values — and this page now writes too, but
+ * against a board this app cannot reason about: it has no idea what a setting
+ * *means* on that firmware, only what the board says it currently holds and
+ * what range and type it reports. So the page is built around those two things
+ * instead, and every write is followed by the board's own answer rather than by
+ * this app's belief about the request it sent.
  *
- * The armed banner is the same component and the same three states as our own
- * page. That is the one thing that must not differ: a board whose arming state
- * is unknown has to look unknown here too.
+ * **This page was read-only, and is not any more.** The header said so and the
+ * tests asserted it; both were changed on the day the write half was built.
+ * What survives is the part that was load-bearing: the armed banner is the same
+ * component and the same three states as our own page, because a board whose
+ * arming state is unknown has to look unknown here too — and here it gates
+ * every write on the page.
  */
+
+/** Why a write must not be sent right now, or null when it may be.
+ *
+ * The board's own armed state is the gate, and it is read from the board's
+ * status frame rather than from anything a person typed. A *stale* state is
+ * refused as well as an armed one: a status frame from four seconds ago is not
+ * evidence that the aircraft is on the ground now, and this is the one place on
+ * this page where being wrong moves a control surface. */
+function writeBlockedBy(live: ForeignSnapshot['live']): string | null {
+  if (live.armed === 'armed') return 'the aircraft is armed';
+  if (live.stale || live.lastSeenMs === null) {
+    return 'the armed state is stale, and stale is not disarmed';
+  }
+  if (live.armed !== 'disarmed') return 'the armed state is unknown';
+  return null;
+}
 
 function useForeign(board: MspBoard | null): ForeignSnapshot | null {
   const subscribe = useCallback(
@@ -46,11 +66,23 @@ export function ForeignWorkspace({ board }: { board: MspBoard }) {
         ? 'Disarmed'
         : 'Armed state unknown';
 
+  const blocked = writeBlockedBy(live);
+  const everWritten = snapshot.settings.some((setting) => setting.applied === true);
+
   const read = async (): Promise<void> => {
     setBusy(true);
     try {
       await board.lookup(name);
       await board.describe(name);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = async (): Promise<void> => {
+    setBusy(true);
+    try {
+      await board.save();
     } finally {
       setBusy(false);
     }
@@ -68,9 +100,9 @@ export function ForeignWorkspace({ board }: { board: MspBoard }) {
           </span>
         </div>
         <p className="because">
-          {live.stale || live.lastSeenMs === null
-            ? 'Nothing here is written to this board, so this state gates nothing. It is shown because a person reading the numbers above is entitled to know how old they are.'
-            : 'Read from the board’s own status frame. This app sends this board nothing that could change it.'}
+          {blocked === null
+            ? 'Read from the board’s own status frame, and this is what gates every write below. The board is the authority on whether it is armed; nothing typed into this page can change that answer.'
+            : `Read from the board’s own status frame. Writes are refused while ${blocked}.`}
         </p>
       </div>
 
@@ -159,30 +191,49 @@ export function ForeignWorkspace({ board }: { board: MspBoard }) {
           <HTMLTable compact striped className="data-table">
             <tbody>
               {snapshot.settings.map((setting) => (
-                <tr key={setting.name}>
-                  <td className="name">{setting.name}</td>
-                  <td>
-                    {setting.refusal !== null ? (
-                      <span className="unknown">{setting.refusal}</span>
-                    ) : setting.value === '' || setting.value === null ? (
-                      <span className="unknown">the board did not give a value</span>
-                    ) : (
-                      setting.value
-                    )}
-                  </td>
-                  <td className="muted small">
-                    {setting.info === null
-                      ? ''
-                      : (['pgn', 'type', 'min', 'max', 'default'] as const)
-                          .filter((key) => setting.info?.fields[key] !== undefined)
-                          .map((key) => `${key}=${setting.info?.fields[key]}`)
-                          .join('  ')}
-                  </td>
-                </tr>
+                <SettingRow
+                  key={setting.name}
+                  setting={setting}
+                  blocked={blocked}
+                  busy={busy}
+                  onWrite={async (value) => {
+                    setBusy(true);
+                    try {
+                      await board.write(setting.name, value);
+                    } finally {
+                      setBusy(false);
+                    }
+                  }}
+                />
               ))}
             </tbody>
           </HTMLTable>
         )}
+
+        {/*
+          Persisting, kept visibly separate from writing, because they are
+          different acts with different consequences: a write changes the
+          running configuration and is gone when the battery comes out, and the
+          save is what makes it survive. The board refuses the save itself while
+          armed, so this is the second of two gates rather than the only one.
+        */}
+        <div className="row">
+          <Button
+            type="button"
+            intent={everWritten ? 'warning' : 'none'}
+            disabled={busy || blocked !== null || !everWritten}
+            onClick={() => void save()}
+          >
+            Save to flash
+          </Button>
+          <span className="muted small">
+            {blocked !== null
+              ? `Not offered while ${blocked}.`
+              : everWritten
+                ? 'Writes so far changed the running configuration only. This is the separate act that puts it in flash, and both firmwares refuse it while armed.'
+                : 'Nothing has been written yet, so there is nothing to persist.'}
+          </span>
+        </div>
       </Panel>
 
       <Panel title="What this connection cannot do" note="stated, not implied">
@@ -212,5 +263,89 @@ function Fact({ label, children }: { label: string; children: React.ReactNode })
       <dt>{label}</dt>
       <dd>{children}</dd>
     </>
+  );
+}
+
+/**
+ * One setting: what the board holds, how it describes itself, and a way to
+ * change it.
+ *
+ * The draft value starts empty and the field is a *placeholder* showing what
+ * the board holds, not a pre-filled value. That is the difference between a
+ * person typing a number and a person pressing a button that resends the
+ * number already there — and on a board whose ranges this app only knows
+ * because the board said so, a button that looks like "confirm" and writes is
+ * exactly the kind of control that gets pressed by accident.
+ */
+function SettingRow({
+  setting,
+  blocked,
+  busy,
+  onWrite,
+}: {
+  setting: ForeignSetting;
+  blocked: string | null;
+  busy: boolean;
+  onWrite: (value: string) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState('');
+  const canWrite = blocked === null && !busy && draft.trim() !== '';
+
+  return (
+    <tr>
+      <td className="name">{setting.name}</td>
+      <td>
+        {setting.refusal !== null ? (
+          <span className="unknown">{setting.refusal}</span>
+        ) : setting.value === '' || setting.value === null ? (
+          <span className="unknown">the board did not give a value</span>
+        ) : (
+          setting.value
+        )}
+      </td>
+      <td className="muted small">
+        {setting.info === null
+          ? ''
+          : (['pgn', 'type', 'min', 'max', 'default'] as const)
+              .filter((key) => setting.info?.fields[key] !== undefined)
+              .map((key) => `${key}=${setting.info?.fields[key]}`)
+              .join('  ')}
+      </td>
+      <td>
+        <input
+          type="text"
+          value={draft}
+          placeholder={setting.value ?? 'value'}
+          aria-label={`new value for ${setting.name}`}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+        <Button
+          type="button"
+          disabled={!canWrite}
+          title={blocked ?? undefined}
+          onClick={() => void onWrite(draft)}
+        >
+          Write
+        </Button>
+      </td>
+      <td className="muted small">
+        {setting.applied === true ? (
+          setting.before === null ? (
+            // No read ever preceded this, so "it changed" is not a thing this
+            // app can say — only "the board now reports this value".
+            <span className="good">the board now reports {setting.value}</span>
+          ) : (
+            <span className="good">
+              the board agreed: {setting.before} → {setting.value}
+            </span>
+          )
+        ) : setting.applied === false ? (
+          <span className="unknown">
+            not applied — {setting.writeRefusal}
+            {setting.before === null ? '' : `, and it still holds ${setting.before}`}
+          </span>
+        ) : null}
+      </td>
+    </tr>
   );
 }

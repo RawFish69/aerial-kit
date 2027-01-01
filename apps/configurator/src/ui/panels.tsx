@@ -1,8 +1,10 @@
 import { Button, Callout, Card, HTMLTable, Tag, type Intent } from '@blueprintjs/core';
 import { Fragment, useEffect, type ReactNode } from 'react';
 import {
+  armBlockReasons,
   BATTERY_STATES,
   flagSet,
+  FLIGHT_STATE_NAMES,
   GPS_FIX_TYPES,
   groupHeading,
   RC_PROTOCOLS,
@@ -238,8 +240,6 @@ export function IdentityPanel({
   );
 }
 
-const FLIGHT_STATES = ['disarmed', 'armed', 'failsafe', 'return to home', 'autopilot', 'descend'];
-
 export function LivePanel({ live, telemetry }: { live: LiveView; telemetry: TelemetryView }) {
   const status: Status | null = live.telemetry ?? live.status;
   const source =
@@ -267,7 +267,7 @@ export function LivePanel({ live, telemetry }: { live: LiveView; telemetry: Tele
           <dl className="kv">
             <dt>flight state</dt>
             <dd>
-              {FLIGHT_STATES[status.flightState] ?? `unrecognised (${status.flightState})`}
+              {FLIGHT_STATE_NAMES[status.flightState] ?? `unrecognised (${status.flightState})`}
             </dd>
             <dt>link</dt>
             <dd>{status.linkLive === 0 ? 'down, as the board sees it' : 'live'}</dd>
@@ -283,7 +283,9 @@ export function LivePanel({ live, telemetry }: { live: LiveView; telemetry: Tele
             </dd>
             <dt>position</dt>
             <dd>
-              {(status.lat / 1e7).toFixed(6)}, {(status.lon / 1e7).toFixed(6)}
+              {/* Already degrees: parseStatus divides the wire's 1e-7 units. This
+                  divided again until 2026-10-06, showing 0.000005 for 52.12. */}
+              {status.lat.toFixed(7)}, {status.lon.toFixed(7)}
             </dd>
             <dt>outputs</dt>
             <dd>{status.motors.join(' · ')}</dd>
@@ -294,6 +296,100 @@ export function LivePanel({ live, telemetry }: { live: LiveView; telemetry: Tele
           </p>
         </>
       )}
+    </Panel>
+  );
+}
+
+/**
+ * Every reason the aircraft would not arm, as the board itself reported them.
+ *
+ * This is the arming word STATUS appends (`docs/16-protocol.md`, "The arming
+ * word"), not a client-side reconstruction. The app does not evaluate a single
+ * one of these gates — it has no receiver, no attitude estimate and no mixer —
+ * and a panel that worked them out from the status bytes would be a second
+ * implementation of `ak_flight_arm_state()`, right up to the first place the
+ * two disagreed about a deadband.
+ *
+ * **The three absences are different, and each says which it is:**
+ *
+ *  - no status has arrived — nothing has been reported;
+ *  - a status arrived with no arming word — this firmware predates the field,
+ *    so the app cannot tell ready from blocked;
+ *  - a word arrived with no bits and `requested` false — nothing is in the way,
+ *    but the request-level checks (throttle, level, converged, switch held) were
+ *    never asked, because the switch is off.
+ *
+ * The last one is the one that looks like the first and is not, and it is why
+ * `requested` is on the wire at all.
+ */
+export function ArmingPanel({ live }: { live: LiveView }) {
+  const status: Status | null = live.telemetry ?? live.status;
+  const arming = status?.arming ?? null;
+  const reasons = arming === null ? [] : armBlockReasons(arming.flags);
+  const asked = arming !== null && arming.requested;
+
+  return (
+    <Panel
+      title="Arming"
+      note={
+        arming === null
+          ? status === null
+            ? 'nothing has reported yet'
+            : 'this firmware does not send the arming word'
+          : asked
+            ? reasons.length === 0
+              ? 'the aircraft would arm'
+              : `${reasons.length} thing${reasons.length === 1 ? '' : 's'} in the way`
+            : 'the arm switch is off'
+      }
+    >
+      {status === null ? (
+        <p className="muted">Nothing has reported yet.</p>
+      ) : arming === null ? (
+        <>
+          <p className="muted">This firmware does not report why it will not arm.</p>
+          
+        </>
+      ) : reasons.length === 0 ? (
+        <Notice intent="none">
+          <p style={{ margin: 0 }}>
+            Nothing is in the way.
+            {asked
+              ? ' The board says this aircraft would arm.'
+              : ' The arm switch is off, so throttle and level are not checked yet.'}
+          </p>
+        </Notice>
+      ) : (
+        <>
+          <Notice intent="warning" style={{ marginBottom: 10 }}>
+            <p style={{ margin: 0 }}>
+              {asked
+                ? 'The board refused an arm request for every reason below.'
+                : 'Arm switch off; more checks apply when it is on.'}
+            </p>
+          </Notice>
+          <ul className="list-plain">
+            {reasons.map((reason) => (
+              <li key={reason.bit}>
+                {reason.text}
+                {reason.bit === 5 ? (
+                  <span className="muted"> — at {arming.throttlePct} per cent</span>
+                ) : null}
+                {reason.bit === 7 ? (
+                  <span className="muted"> — {arming.tiltDeg} degrees from level</span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {status !== null ? (
+        <p className="small muted" style={{ marginBottom: 0, marginTop: 10 }}>
+          from the last status the board sent
+          {live.lastSeenMs === null ? '' : `, ${live.lastSeenMs} ms ago`}
+          {live.stale ? ' — and this connection has gone quiet since' : ''}
+        </p>
+      ) : null}
     </Panel>
   );
 }
@@ -767,7 +863,11 @@ function ImuFields({ body }: { body: ImuBody }) {
         <dt>acceleration</dt>
         <dd>
           {body.accel.map((v, i) => `${fmt(v / 1000, 3)} g${'xyz'[i]}`).join(', ')}
-          <span className="muted small"> — the last sample, in the board's own frame</span>
+          <span className="muted small">
+            {' '}
+            — the last sample, with the alignment below already applied, so these are the
+            airframe's axes and not the part's
+          </span>
         </dd>
         <dt>rotation</dt>
         <dd>
@@ -783,7 +883,7 @@ function ImuFields({ body }: { body: ImuBody }) {
         <dd>
           {body.gyroBias.every((v) => v === 0)
             ? 'zero — either it was calibrated to zero or it has never been calibrated'
-            : body.gyroBias.map((v) => `${fmt(v / 1000, 4)}`).join(', ') + ' rad/s'}
+            : body.gyroBias.map((v) => `${fmt(v / 1000, 4)}`).join(', ') + ' °/s'}
         </dd>
         <dt>samples</dt>
         <dd>
@@ -1356,6 +1456,33 @@ function whyNoRange(row: ParameterRow, low: number | null, high: number | null):
   return '';
 }
 
+/**
+ * What this app knows about one row that the board did not say.
+ *
+ * A list of *names*, not a heuristic, and short on purpose. The board describes
+ * its table — type, group, bounds, help — but nothing on the wire says what
+ * *changing* a row does, and this app must not start inferring that from a name
+ * prefix. That inference is the mistake `groupFor()` made and this milestone
+ * deleted; re-introducing it one row at a time would be worse, because a wrong
+ * note here reads as authoritative.
+ *
+ * `airframe` is on the list because it is the one parameter that is not a number
+ * fed to a loop but a selector. `ak_flight_apply_airframe` (`ak_flight.c:243`)
+ * re-allocates the mixer when it changes, so the motor and servo outputs a person
+ * was watching are not the same outputs afterwards — and the row is otherwise
+ * indistinguishable from a gain sitting two rows away. The name is the same
+ * string `airframeOf` (`tabs.tsx`) reads to draw the rail, so the two agree by
+ * construction rather than by both being remembered correctly.
+ */
+function rowNote(row: ParameterRow): string | null {
+  if (row.name === 'airframe') {
+    return (
+      'Selects the mix. Changing it rebuilds the mixer (ak_flight.c:243) and reassigns the outputs.'
+    );
+  }
+  return null;
+}
+
 function ParameterLine({
   row,
   permission,
@@ -1378,6 +1505,7 @@ function ParameterLine({
   // them — the protocol has no typed fields anywhere and this app does not
   // invent one — so the text is parsed here and nowhere else.
   const meta = row.meta;
+  const note = rowNote(row);
   const low = meta === null ? null : boundFromText(meta.min);
   const high = meta === null ? null : boundFromText(meta.max);
   const bounds =
@@ -1392,6 +1520,7 @@ function ParameterLine({
           <div className="name" title={row.name}>{row.name}</div>
         </td>
         <td className="notes">
+          {note !== null && <div className="rownote">{note}</div>}
           {meta !== null && meta.help !== null && (
             <div className="help" title={meta.help}>
               {meta.help}
@@ -1553,7 +1682,7 @@ export function fmt(value: number, decimals: number): string {
   return value.toFixed(decimals);
 }
 
-function formatDuration(ms: number): string {
+export function formatDuration(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);

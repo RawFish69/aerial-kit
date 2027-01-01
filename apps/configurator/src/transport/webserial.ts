@@ -108,7 +108,9 @@ export class WebSerialTransport implements Transport {
       await port.open({ baudRate: this.baudRate });
     } catch (error) {
       // On Windows a COM port has one owner at a time, and this is what the
-      // browser says when someone else is it.
+      // browser says when someone else is it. Naming the likely holders and a
+      // remedy is the difference between a person fixing it and a person
+      // unplugging the board until it works by luck.
       throw new TransportError(
         'The port is in use by another program. Close anything else connected to the board ' +
           '(another configurator, a serial monitor, a Python script), or unplug and replug it, ' +

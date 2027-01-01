@@ -1,5 +1,21 @@
 import { Feature, has, reasonFor } from '../protocol/features';
-import { SENSOR_TOPICS_ORDERED, SetStatus, setStatusName } from '../protocol/constants';
+import {
+  CalibrateVerb,
+  LOG_SOURCE_NAMES,
+  LOG_STREAM_MAX_HZ,
+  LogSource,
+  LogStreamStatus,
+  MissionVerb,
+  OutputKind,
+  OutputTestOp,
+  OutputTestStatus,
+  PreflightStatus,
+  PreflightVerdict,
+  PREFLIGHT_MAX_LINES,
+  SENSOR_TOPICS_ORDERED,
+  SetStatus,
+  setStatusName,
+} from '../protocol/constants';
 import {
   AerialKitClient,
   CorrelationError,
@@ -7,16 +23,33 @@ import {
   TimeoutError,
   type ParamDescriptor,
 } from '../protocol/client';
-import type { ParameterValue, Status, Telemetry } from '../protocol/messages';
+import type {
+  CalibrationState,
+  LogRecord,
+  LogSourceReply,
+  LogStreamFrame,
+  MissionState,
+  OutputTestAnswer,
+  OutputTestRequest,
+  ParameterValue,
+  Status,
+  Telemetry,
+} from '../protocol/messages';
 import { ProtocolError } from '../protocol/messages';
 import { DEMO_PRODUCT, type Transport } from '../transport/types';
 import { limitationsFor } from './limitations';
 import type {
   ArmedState,
+  CalibrationView,
   Identity,
   Limitation,
+  LogView,
+  MissionView,
+  OutputView,
   ParameterRow,
   Permission,
+  PreflightLineView,
+  PreflightView,
   SensorAnswer,
   Session,
   SessionEvent,
@@ -58,6 +91,60 @@ export const DEFAULT_RC_POLL_MS = 50;
  */
 export const DEFAULT_SENSOR_POLL_MS = 1000;
 
+/**
+ * How often `motor telemetry` is asked for while a view is watching.
+ *
+ * Slower than the receiver and faster than the sensors, and neither number is
+ * arbitrary. A motor's speed follows a throttle stick, so it moves on the scale
+ * of a person's hand — five a second is smooth enough to watch a number climb
+ * and slow enough to leave the link alone. It is deliberately not the
+ * receiver's ten: the two are never wanted at once (one is read with a
+ * transmitter in hand and the other with the props off), so there is no reason
+ * for this one to compete with a parameter read at that rate.
+ */
+export const DEFAULT_MOTOR_POLL_MS = 200;
+
+/**
+ * How often a running calibration session is asked how it is getting on.
+ *
+ * Faster than the sensors and slower than the receiver, and the number is set
+ * by what the panel draws. A calibration is a *progress bar over a session that
+ * ends*: the console's own client polls it four times a second so a person
+ * waiting on a gyro calibration sees the sample count climb rather than a blank
+ * page, and `main.c` advances the session a sample at a time from the flight
+ * loop, so there is something new to read most times it is asked. A second
+ * would make a five-hundred-sample session look like it was doing nothing for
+ * long stretches; ten a second would spend the link on a bar chart.
+ */
+export const DEFAULT_CALIBRATION_POLL_MS = 250;
+
+/**
+ * How many records are read between two progress publishes.
+ *
+ * Not every record: the flash ring holds 5 040 on the F405, and a React
+ * update per record would spend more time rendering a progress bar than the
+ * link spends fetching what it is a progress bar for. Not every fifty either —
+ * on a 115200 cable a record is a few milliseconds, so a bar that moved once a
+ * second would look like a read that had stalled.
+ */
+export const LOG_PROGRESS_EVERY = 10;
+/** How long a running stream may go without a frame before it is called
+ *  stalled. Frames come at LOG_STREAM_HZ (tens a second), so three seconds is
+ *  dozens missed in a row. */
+const LOG_STREAM_QUIET_MS = 3000;
+
+/**
+ * The rate a pushed log read asks for, which is the fastest the firmware will
+ * send.
+ *
+ * A log is already recorded, so the question is not "how fast can this be
+ * followed" but "how quickly can this be got out of the way" — which is the
+ * fastest rate the board will agree to, not a rate chosen here. The firmware
+ * clamps it and answers with what it will actually send, so asking for the cap
+ * is asking for the board's own number rather than this app's opinion of it.
+ */
+const LOG_STREAM_HZ = LOG_STREAM_MAX_HZ;
+
 /** The status poll while a view draws the attitude live: 20 Hz, which is what
  *  a 3D model needs to move rather than jump, and one round trip at a time. */
 export const DEFAULT_ATTITUDE_POLL_MS = 50;
@@ -74,8 +161,13 @@ export interface AerialKitSessionOptions {
   readonly pollMs?: number;
   /** How often `rc channels` is polled while something is watching. */
   readonly rcPollMs?: number;
+  /** How often `motor telemetry` is polled while something is watching. */
+  readonly motorPollMs?: number;
   /** How often the sensor round is polled while something is watching. */
   readonly sensorPollMs?: number;
+  /** How often a running calibration session is polled while a view follows
+   *  it. */
+  readonly calibrationPollMs?: number;
   /** The status poll's period while a view watches the attitude. */
   readonly attitudePollMs?: number;
   readonly streamGraceMs?: number;
@@ -123,6 +215,8 @@ export class AerialKitSession implements Session {
    *  stack requests in the client's queue behind it. */
   private pollBusy = false;
   private readonly sensorPollMs: number;
+  private readonly motorPollMs: number;
+  private readonly calibrationPollMs: number;
   private readonly streamGraceMs: number;
   private readonly linkAlreadyOpen: boolean;
   private readonly readHelp: boolean;
@@ -134,12 +228,16 @@ export class AerialKitSession implements Session {
   private client: AerialKitClient | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private rcTimer: ReturnType<typeof setInterval> | null = null;
+  private motorTimer: ReturnType<typeof setInterval> | null = null;
   private sensorTimer: ReturnType<typeof setInterval> | null = null;
   /** One receiver or sensor round at a time. Without this a board slower than
    *  the interval collects a queue of them, and the picture falls further
    *  behind the sticks the longer the tab is open. */
   private rcBusy = false;
   private sensorBusy = false;
+  private motorBusy = false;
+  private calBusy = false;
+  private calTimer: ReturnType<typeof setInterval> | null = null;
   private streamGraceTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new Set<() => void>();
 
@@ -149,6 +247,36 @@ export class AerialKitSession implements Session {
   private rows: ParameterRow[] = [];
   private events: SessionEvent[] = [];
   private writesInFlight = false;
+  /** Set by `stopLog`, cleared at the start of every read. A flag rather than a
+   *  timer handle because a read is one long awaited loop, not an interval: the
+   *  loop is what has to notice, and it notices between records. */
+  private logAbort = false;
+  /**
+   * The range a pushed stream is filling, or null when none is running.
+   *
+   * The accumulator has to live here rather than inside the request, because
+   * the frames arrive on the client's push route *after* the request has been
+   * answered and outside any promise this class is holding. A stream ends when
+   * a frame says `DONE`, not when an await returns, so there is nothing for a
+   * `try`/`finally` to unwind — which is exactly why the `DONE` frame exists.
+   */
+  private logStream: {
+    readonly total: number;
+    readonly records: LogRecord[];
+    readonly holes: number[];
+    done: number;
+    /** The log this range belongs to; a frame for another is not ours. */
+    readonly source: LogSource;
+    /** Set once the board has acknowledged *this* request. Frames before that
+     *  are from a stream an earlier request left running: the board answers
+     *  requests in order, so everything the old stream pushed is on the wire
+     *  before this request's reply. */
+    accepted: boolean;
+    /** Indices already filed, so a frame that arrives twice counts once. */
+    readonly seen: Set<number>;
+  } | null = null;
+  /** A stream that has gone quiet: no frame for LOG_STREAM_QUIET_MS. */
+  private logStreamWatchdog: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
     private readonly transport: Transport,
@@ -160,6 +288,8 @@ export class AerialKitSession implements Session {
     this.rcPollMs = options.rcPollMs ?? DEFAULT_RC_POLL_MS;
     this.attitudePollMs = options.attitudePollMs ?? DEFAULT_ATTITUDE_POLL_MS;
     this.sensorPollMs = options.sensorPollMs ?? DEFAULT_SENSOR_POLL_MS;
+    this.motorPollMs = options.motorPollMs ?? DEFAULT_MOTOR_POLL_MS;
+    this.calibrationPollMs = options.calibrationPollMs ?? DEFAULT_CALIBRATION_POLL_MS;
     this.streamGraceMs = options.streamGraceMs ?? STREAM_GRACE_MS;
     this.readHelp = options.readHelp ?? true;
     this.linkAlreadyOpen = options.linkAlreadyOpen ?? false;
@@ -181,7 +311,13 @@ export class AerialKitSession implements Session {
       live: { status: null, telemetry: null, armed: 'unknown', lastSeenMs: null, stale: true },
       telemetry: { agreedHz: null, received: 0, lastFrameMs: null },
       rc: { state: null, error: null, atMs: null, watching: false, polls: 0, failed: 0 },
+      motors: { state: null, error: null, atMs: null, watching: false, polls: 0, failed: 0 },
       sensors: { answers: {}, error: null, atMs: null, watching: false, rounds: 0, failed: 0 },
+      outputs: blankOutputs(),
+      preflight: blankPreflight(),
+      calibration: blankCalibration(),
+      mission: blankMission(),
+      log: blankLog(),
       unsaved: null,
       permission: {
         allowed: false,
@@ -250,6 +386,7 @@ export class AerialKitSession implements Session {
 
     const client = new AerialKitClient(this.transport, {
       onTelemetry: (frame) => this.onTelemetry(frame),
+      onLogFrame: (frame) => this.onLogFrame(frame),
       onClosed: (reason) => this.onClosed(reason),
       onDecodeIssue: (issue) => {
         this.event('warn', issue);
@@ -287,6 +424,12 @@ export class AerialKitSession implements Session {
       // chart is read as *now* in a way a label is not. A frozen set of sticks
       // on a closed port would say a person is still holding a transmitter.
       rc: { ...this.state.rc, state: null, atMs: null, watching: false, error: reason },
+      // The motor speeds go with the channel list, and for the strongest
+      // version of the same reason: of everything on this screen a stale speed
+      // is the one somebody could act on. A frozen "0 rpm" left over a closed
+      // port reads as a motor that is not turning, which is exactly the thing a
+      // person checks before putting a hand near a prop.
+      motors: { ...this.state.motors, state: null, atMs: null, watching: false, error: reason },
       // The sensors go with them, and this one is not a matter of taste: a
       // voltage is read as the pack in front of you and a driver name as the
       // hardware fitted. Keeping either on screen after the port closed would
@@ -294,7 +437,29 @@ export class AerialKitSession implements Session {
       // same lie as a frozen bar chart with a stronger consequence — somebody
       // might go looking for a sensor that the *next* board does not have.
       sensors: { ...this.state.sensors, answers: {}, atMs: null, watching: false, error: reason },
+      // The outputs go with the sensors, and the hold is the sharpest case on
+      // this screen. The list is a fact about the board that was just
+      // unplugged, so it is dropped rather than left for the next board to
+      // contradict. The hold is dropped for a reason of its own: a hold is the
+      // one thing here that made the aircraft do something, the board's own
+      // timeout is what ends it now, and this app has no way left to ask — so a
+      // panel still counting down would be counting down from a number nobody
+      // is enforcing.
+      outputs: blankOutputs(reason),
+      // The blackbox goes the *other* way, and the difference is the point. A
+      // bar chart is read as "now", so a frozen one lies about a person holding
+      // a transmitter; a log record is read as "what happened", and the records
+      // already back are still exactly as true after the cable is pulled. Only
+      // the read stops, because the rest of it is not coming — and that is said
+      // in the error rather than by emptying the chart.
+      log: { ...this.state.log, reading: false, error: reason },
     });
+    // And the range a stream was filling is dropped, because no more of it is
+    // coming. The records already back stay in the state above — they are a
+    // recording of something that happened — but the accumulator is a claim
+    // about a read still in flight, and this one is not.
+    this.logStream = null;
+    this.disarmLogWatchdog();
     this.publish({
       phase: 'failed',
       failure: reason,
@@ -706,8 +871,17 @@ export class AerialKitSession implements Session {
       // value that comes back may not be the text that went out.
       let boardValue: string | null = null;
       if (echoed) {
-        const item = await client.paramGet(index);
-        boardValue = item?.value ?? null;
+        // Its own try: the set has *happened* once the board said OK, and a
+        // read-back that timed out does not undo it. Inside the outer try it
+        // used to turn an accepted write into a recorded failure - "the
+        // exchange did not complete" - for a value the board now holds, and
+        // the unsaved count missed it.
+        try {
+          const item = await client.paramGet(index);
+          boardValue = item?.value ?? null;
+        } catch (error) {
+          this.event('warn', `${this.rows[index]?.name ?? index}: written, but the read-back failed: ${message(error)}`);
+        }
       }
 
       // Application is a *capability* here, not an inference from the reply
@@ -758,7 +932,9 @@ export class AerialKitSession implements Session {
       this.replaceRow(index, (row) => ({
         ...row,
         boardValue: boardValue ?? row.boardValue,
-        edited: echoed ? null : row.edited,
+        // Only the edit that was sent is cleared: one typed while the write
+        // was in flight is a newer intention, and used to be thrown away.
+        edited: echoed && row.edited === requested ? null : row.edited,
         write: record,
         // A write that landed is by definition a change the board has not been
         // told to keep.
@@ -803,6 +979,15 @@ export class AerialKitSession implements Session {
     let written = 0;
     let refused = 0;
     for (const row of staged) {
+      // The status poll stands aside while writes are in flight - which in a
+      // run of writes is nearly always - so the armed state aged past its
+      // bound part-way through, the gate closed and the run stopped: 25 of 45
+      // values of a backup restored on a 40 ms link. The run reads the armed
+      // state itself when it is half-way to stale, between two writes.
+      const last = this.lastFrameAt;
+      if (last === null || this.now() - last > this.staleAfterMs / 2) {
+        await this.refreshArmedState();
+      }
       if (!this.permission().allowed) {
         this.event('warn', `stopped before ${row.name}: the write gate closed mid-run`);
         return { written, refused, stopped: true };
@@ -1042,6 +1227,101 @@ export class AerialKitSession implements Session {
     }
   }
 
+  // ---- the motors ---------------------------------------------------------
+
+  /**
+   * Whether this board's capability word claims `motor telemetry`.
+   *
+   * **No board in this tree sets the bit**, because no board has a DShot
+   * capture port — so on every board that exists today this returns false and
+   * the panel says which opcode it would need. That is the honest reading of a
+   * capability word, and the same one `answersSensors` makes: a board that sent
+   * no word at all is `false` too, because "this app cannot tell" is not "yes".
+   */
+  private answersMotors(): boolean {
+    const features = this.state.identity?.features;
+    if (features === null || features === undefined) return false;
+    return (features & Feature.MOTOR_TELEMETRY) !== 0;
+  }
+
+  /**
+   * Start or stop polling `motor telemetry`. The same shape as `watchRc`, with
+   * one difference that matters: **a board that does not claim the capability
+   * is not asked at all.** The panel is unavailable with the reason on it, and
+   * a poll that would earn five `0x7F` answers a second is five round trips
+   * spent learning nothing. The check is the same reading the panel uses, so
+   * the two cannot disagree about whether this board answers.
+   */
+  watchMotors(on: boolean): void {
+    if (this.state.motors.watching === on) return;
+    const watching = on && this.answersMotors();
+    this.set({ motors: { ...this.state.motors, watching } });
+
+    if (!watching) {
+      if (this.motorTimer !== null) clearInterval(this.motorTimer);
+      this.motorTimer = null;
+      this.publish({ motors: this.state.motors });
+      return;
+    }
+
+    this.publish({ motors: this.state.motors });
+    void this.refreshMotors();
+    if (this.motorTimer !== null) clearInterval(this.motorTimer);
+    this.motorTimer = setInterval(() => {
+      void this.refreshMotors();
+    }, this.motorPollMs);
+  }
+
+  /**
+   * One `motor telemetry` exchange.
+   *
+   * The failure rule is the receiver's: the last reading is kept beside the
+   * error rather than replaced by it, and `atMs` is what says how old it is.
+   *
+   * **One rule here has no twin on the receiver, and it is the one that
+   * matters: a zero is never smoothed over.** The reply carries the board's own
+   * three answers apart, and this method does not collapse them — a `NONE` from
+   * the board is stored as a `NONE`, a motor the board has not heard from keeps
+   * its flag clear, and a motor that answered "not turning" is stored as a
+   * measured zero. The panel is what draws the difference; nothing on the way
+   * there is allowed to lose it.
+   */
+  async refreshMotors(): Promise<void> {
+    const client = this.client;
+    if (client === null || client.isClosed) return;
+    if (this.writesInFlight || this.motorBusy) return;
+    this.motorBusy = true;
+    try {
+      const state = await client.motorTelemetry();
+      this.set({
+        motors: {
+          ...this.state.motors,
+          state,
+          error: null,
+          atMs: this.now(),
+          polls: this.state.motors.polls + 1,
+          failed: 0,
+        },
+      });
+      this.publishDerived();
+    } catch (error) {
+      // One event when failures start, never one per attempt — at five polls a
+      // second an unreachable board would fill the log inside a minute.
+      const first = this.state.motors.failed === 0;
+      this.set({
+        motors: {
+          ...this.state.motors,
+          error: message(error),
+          failed: this.state.motors.failed + 1,
+        },
+      });
+      if (first) this.event('warn', `reading the motors failed: ${message(error)}`);
+      this.publishDerived();
+    } finally {
+      this.motorBusy = false;
+    }
+  }
+
   // ---- the sensors --------------------------------------------------------
 
   /**
@@ -1134,6 +1414,961 @@ export class AerialKitSession implements Session {
     }
   }
 
+  // ---- the outputs, and the one command that drives one -------------------
+
+  /** Whether this board's capability word claims `output info` and
+   *  `output test`. **Both bits, deliberately**: the read is useless without
+   *  the verb beside it if a person came here to spin something, and the verb
+   *  is dangerous without the read, because a panel that cannot say which pads
+   *  exist has nothing to name. A board that claims only one of the two is a
+   *  board this app does not drive. */
+  private answersOutputs(): boolean {
+    const features = this.state.identity?.features ?? null;
+    return has(features, Feature.OUTPUT_INFO) && has(features, Feature.OUTPUT_TEST);
+  }
+
+  /** Why this board cannot be asked for its outputs, or `null` when it can.
+   *  Names whichever of the two opcodes is missing, because a person reading
+   *  the reason is going to go looking for that opcode in the firmware. */
+  outputsRefusal(): string | null {
+    const features = this.state.identity?.features ?? null;
+    return (
+      reasonFor(features, Feature.OUTPUT_INFO, 'output info') ??
+      reasonFor(features, Feature.OUTPUT_TEST, 'output test')
+    );
+  }
+
+  /**
+   * Read the board's output descriptors.
+   *
+   * A read rather than a poll: this is the shape of the aircraft — how many
+   * pads, which are servos, which are reversed — and it does not change while a
+   * person watches it. There is no timer here on purpose, and the difference
+   * from `watchSensors` is not inconsistency: a sensor reading is a value that
+   * goes stale, a list of pads is not.
+   *
+   * A board whose capability word does not cover the opcodes is not asked. The
+   * tab says why instead, which is the same rule the sensor poll follows.
+   */
+  async refreshOutputs(): Promise<void> {
+    const client = this.client;
+    if (client === null || client.isClosed) return;
+    if (!this.answersOutputs()) return;
+    if (this.writesInFlight) return;
+    this.set({ outputs: { ...this.state.outputs, listing: true } });
+    this.publishDerived();
+    try {
+      const list = await client.outputInfo();
+      this.set({
+        outputs: { ...this.state.outputs, list, error: null, atMs: this.now(), listing: false },
+      });
+      // A board that answers NONE or TOO_MANY is not a failure and gets no
+      // event: both are the board describing itself, and a person reading the
+      // panel has the sentence in front of them. An event here would put the
+      // same words in the log with a warning colour on them.
+      this.publishDerived();
+    } catch (error) {
+      const first = this.state.outputs.error === null;
+      this.set({
+        outputs: { ...this.state.outputs, error: message(error), listing: false },
+      });
+      if (first) this.event('warn', `reading the outputs failed: ${message(error)}`);
+      this.publishDerived();
+    }
+  }
+
+  /**
+   * Hold one output, or stop.
+   *
+   * **This is the one place in this app that makes an aircraft do something**,
+   * and every rule in it is a safety property rather than a style:
+   *
+   *  - Nothing is sent at all when the capability word does not cover the
+   *    opcodes. A frame that spins a motor is the last thing to send to a build
+   *    that would answer it with `0x7F` — and on an old board the answer would
+   *    be indistinguishable from a refusal if the client did not check first.
+   *  - A link failure is thrown. A hold whose answer never came is a hold this
+   *    app does not know the state of, and the caller has to know that rather
+   *    than see a stopped motor drawn as a success.
+   *  - A *board* refusal is returned, not thrown: "the aircraft is armed" is a
+   *    policy the board applied, and the panel shows that sentence. Throwing it
+   *    would collapse it with "the cable fell out", which is a different
+   *    afternoon's work and a different thing to do about it.
+   *
+   * `untilMs` is derived from the reply's own `remainingMs` against this
+   * process's clock. A countdown drawn from the request would be counting the
+   * number the app asked for rather than the number the board agreed to.
+   */
+  async outputTest(request: OutputTestRequest): Promise<OutputTestAnswer> {
+    const client = this.client;
+    if (client === null || client.isClosed) {
+      throw new Error('the link is closed, so nothing was sent to the board');
+    }
+    if (!this.answersOutputs()) {
+      throw new Error(
+        'this board does not answer `output info` and `output test`, so nothing was sent',
+      );
+    }
+
+    const isStop = request.op === OutputTestOp.STOP;
+    this.set({ outputs: { ...this.state.outputs, testError: null } });
+
+    let answer: OutputTestAnswer;
+    try {
+      answer = await client.outputTest(request);
+    } catch (error) {
+      // The hold is forgotten rather than kept: this app cannot say whether the
+      // board is driving anything, and a panel left showing a hold it cannot
+      // confirm is the one thing worse than showing nothing.
+      this.set({
+        outputs: {
+          ...this.state.outputs,
+          test: null,
+          holding: null,
+          untilMs: null,
+          testError: message(error),
+        },
+      });
+      this.event('warn', `sending an output test failed: ${message(error)}`);
+      this.publishDerived();
+      throw error;
+    }
+
+    const stopped = isStop || answer.status !== OutputTestStatus.OK;
+    this.set({
+      outputs: {
+        ...this.state.outputs,
+        test: answer,
+        holding: stopped ? null : { kind: answer.kind, index: answer.index },
+        untilMs: stopped ? null : this.now() + answer.remainingMs,
+        testError: null,
+      },
+    });
+    // One line per accepted hold, and none for a stop: a hold is a deliberate
+    // act that moves a control surface and belongs in the log beside the
+    // writes, while a stop is the thing a person does to make it safe.
+    if (!stopped) {
+      this.event(
+        'info',
+        `holding ${answer.kindName ?? `kind ${answer.kind}`} ${answer.index} at ` +
+          `${answer.levelPct}% for up to ${answer.remainingMs} ms`,
+      );
+    }
+    this.publishDerived();
+    return answer;
+  }
+
+  /**
+   * Stop whatever is held, unconditionally.
+   *
+   * Sent whether or not this app believes something is running, because the
+   * client that has lost track of the state is exactly who a stop is for — the
+   * board answers it before it checks anything else. It is not sent when the
+   * board has no output test at all, since there is then nothing it could have
+   * been driving.
+   */
+  async stopOutputs(): Promise<OutputTestAnswer> {
+    return this.outputTest({
+      op: OutputTestOp.STOP,
+      kind: this.state.outputs.holding?.kind ?? OutputKind.MOTOR,
+      index: this.state.outputs.holding?.index ?? 0,
+      levelPct: 0,
+    });
+  }
+
+  /** Forget the local record of a hold without sending anything. For a link
+   *  that has closed, where the board's own timeout is what ends it and this
+   *  app has no way to ask. */
+  forgetOutputHold(): void {
+    this.set({
+      outputs: { ...this.state.outputs, holding: null, untilMs: null, test: null },
+    });
+    this.publishDerived();
+  }
+
+  /**
+   * End a hold whose deadline has passed, because the board did.
+   *
+   * **This is not housekeeping — it is the difference between a panel that
+   * reports and one that asserts.** The board stops driving an output
+   * `AK_PROTO_OUTPUT_TEST_MAX_MS` after the last request that named it,
+   * whether or not this app is still listening, and that is exactly what makes
+   * a hold safe across a link that dies. So `untilMs` is the *board's*
+   * deadline: the moment it passes, the output is at zero, and a row still
+   * drawn as running is this app claiming a state the board has already left.
+   *
+   * It is reached in two ways, and only one of them is the ordinary one. A
+   * screen holding a button renews inside the window, so this fires for a
+   * release whose stop never made it out, or for a hold the *board* ended
+   * without answering — `wire_test_outputs` re-reads the arm gate on every
+   * frame it builds, so an aircraft that arms mid-hold stops the output with a
+   * console line and no reply at all. This app cannot tell those apart from the
+   * board's own timeout, and it does not pretend to: what it can say is that
+   * the deadline it was given has passed.
+   */
+  private expireOutputHold(): void {
+    const { holding, untilMs } = this.state.outputs;
+    if (holding === null || untilMs === null) return;
+    if (this.now() < untilMs) return;
+    this.event(
+      'info',
+      `the hold on ${holding.kind === OutputKind.SERVO ? 'servo' : 'motor'} ` +
+        `${holding.index + 1} lapsed: the board ends a hold it has not heard about again`,
+    );
+    this.forgetOutputHold();
+  }
+
+  // ---- the checklist ------------------------------------------------------
+
+  /**
+   * Walk the board's whole preflight checklist, once.
+   *
+   * The walk is index-then-offset and the two loops are in that order
+   * deliberately. **Index zero first, always**, because that is the request the
+   * firmware rebuilds the record on: a walk that started at index 3 would be
+   * reading the *previous* walk's checklist, and one that interleaved the outer
+   * index would be assembling a list out of two different readings. The count
+   * that first answer carries is the denominator for everything after it.
+   *
+   * Each line is walked by offset until the sentence is whole. `sentenceLength`
+   * is the sentence's own length and not the page's, which is what makes the
+   * loop's termination condition a fact the board stated rather than a guess
+   * about how much fits in a frame — a reader that compared a page against the
+   * frame's capacity would stop one byte short of the end and show a fault
+   * without its cause.
+   *
+   * **A short page is a real case and the loop is bounded anyway.** If the board
+   * ever stopped advancing — a page of length zero below `sentenceLength` — the
+   * loop would spin forever against a board that is answering, which is worse
+   * than an error because there is nothing to time out. The `progress` check
+   * turns that into a stated failure instead.
+   *
+   * Half a checklist with the error above it is more use than an empty panel, so
+   * what was assembled before a failure stays in the snapshot. That is the same
+   * rule the blackbox transcript follows and for the same reason: the board has
+   * already given it.
+   */
+  async readPreflight(): Promise<void> {
+    const client = this.client;
+    if (client === null || client.isClosed) return;
+    if (!this.answersPreflight()) return;
+    if (this.state.preflight.reading) return;
+
+    this.publish({ preflight: { ...this.state.preflight, reading: true, error: null } });
+
+    const lines: PreflightLineView[] = [];
+    let declared: number | null = null;
+
+    try {
+      for (let index = 0; index < PREFLIGHT_MAX_LINES; index++) {
+        const first = await client.preflightPage(index, 0);
+
+        // The board is telling us it has none. Only reachable on the first
+        // page — the count comes back with every later answer — but handled
+        // here rather than assumed away, because it is the one answer that
+        // carries no count and so cannot be turned into a denominator.
+        if (first.status === PreflightStatus.NONE) {
+          declared = 0;
+          break;
+        }
+
+        // Off the end. `first.count` is the board's own number, stated on the
+        // refusal precisely so a reader that walked too far can see where the
+        // end was instead of inferring it from how many pages it happened to
+        // get.
+        if (first.status === PreflightStatus.NO_INDEX) {
+          declared = first.count;
+          break;
+        }
+
+        // The first page fixes the count for the rest of the walk. A record
+        // that changes size mid-walk is two records, and reporting the second
+        // one's lines under the first one's count would be a number the board
+        // never stated about the list being drawn.
+        if (declared === null) declared = first.count;
+        if (declared !== first.count) {
+          throw new Error(
+            `the board's checklist changed size mid-read: it said ${declared} lines and ` +
+              `now says ${first.count}`,
+          );
+        }
+
+        let detail = first.detail;
+        let offset = detail.length;
+
+        while (offset < first.sentenceLength) {
+          const page = await client.preflightPage(index, offset);
+          if (page.status !== PreflightStatus.OK || page.detail.length === 0) {
+            throw new Error(
+              `the board stopped answering mid-sentence at line ${index}, ${offset} of ` +
+                `${first.sentenceLength} bytes`,
+            );
+          }
+          detail += page.detail;
+          offset += page.detail.length;
+        }
+
+        lines.push({
+          index,
+          name: first.name ?? '',
+          verdict: first.verdict ?? PreflightVerdict.FACT,
+          detail,
+        });
+
+        if (lines.length >= declared) break;
+      }
+
+      this.set({
+        preflight: { lines, declared, error: null, atMs: this.now(), reading: false },
+      });
+      this.publishDerived();
+    } catch (error) {
+      this.set({
+        preflight: {
+          lines: lines.length > 0 ? lines : this.state.preflight.lines,
+          declared: declared ?? this.state.preflight.declared,
+          error: message(error),
+          atMs: this.state.preflight.atMs,
+          reading: false,
+        },
+      });
+      this.event('warn', `reading the checklist failed: ${message(error)}`);
+      this.publishDerived();
+    }
+  }
+
+  /** Whether this board's capability word claims `preflight`. The same reading
+   *  the tab rail uses, so the two cannot disagree about whether this board
+   *  answers — and `null`, an old board that sent no word, is not a yes. */
+  private answersPreflight(): boolean {
+    const features = this.state.identity?.features;
+    if (features === null || features === undefined) return false;
+    return (features & Feature.PREFLIGHT) !== 0;
+  }
+
+  // ---- the mission --------------------------------------------------------
+
+  /**
+   * Ask one mission verb and keep the board's whole answer.
+   *
+   * **The shortest method here, because the wire does the assembling.** Every
+   * `MISSION` reply is the same seventeen bytes whatever was asked, so there is
+   * no walk, no paging and nothing to reconcile between two readings — one
+   * request, one state, published whole.
+   *
+   * **The board's answer is the state after the verb, so a refusal is not an
+   * error.** `START` on a board carrying no waypoints comes back with a status
+   * saying so, `requested` set and `active` clear; that is a fact about the
+   * aircraft and it belongs in `state` with no `error` over it. `error` is
+   * reserved for an exchange that produced no answer at all.
+   *
+   * **And when that happens the previous reading stays.** A mission requested
+   * before the cable was pulled is still requested, and this app has no way to
+   * learn otherwise; clearing the panel would replace a stale truth with a
+   * confident blank. `atMs` does not move on failure, so the panel's age keeps
+   * counting from the last real answer.
+   */
+  async mission(verb: MissionVerb): Promise<void> {
+    const client = this.client;
+    if (client === null || client.isClosed) return;
+    if (!this.answersMission()) return;
+    // STOP is always sent. Every other verb waits its turn behind one already
+    // in flight, but a Stop pressed while a slow Start was still being answered
+    // was dropped here with no word - and Stop has to be reachable whatever
+    // else is happening. The client serialises the two on the wire; whichever
+    // answer arrives last is the state that is kept.
+    if (this.state.mission.reading && verb !== MissionVerb.STOP) return;
+
+    this.publish({ mission: { ...this.state.mission, reading: true, error: null } });
+
+    try {
+      const state: MissionState = await client.mission(verb);
+      this.set({ mission: { state, error: null, atMs: this.now(), reading: false } });
+    } catch (error) {
+      this.set({
+        mission: {
+          state: this.state.mission.state,
+          error: message(error),
+          atMs: this.state.mission.atMs,
+          reading: false,
+        },
+      });
+      this.event('warn', `the mission command failed: ${message(error)}`);
+    }
+    this.publishDerived();
+  }
+
+  /** Whether this board's capability word claims `mission`. `null` — an old
+   *  board that sent no word — is not a yes, and the local refusal keeps a verb
+   *  this build cannot parse off the wire rather than spending a frame on
+   *  `0x7F`. */
+  private answersMission(): boolean {
+    const features = this.state.identity?.features;
+    if (features === null || features === undefined) return false;
+    return (features & Feature.MISSION) !== 0;
+  }
+
+  // ---- the calibration ----------------------------------------------------
+
+  /**
+   * Ask one calibration verb and keep the session's whole answer.
+   *
+   * **The wire does the assembling, and here that is what makes a wizard
+   * possible.** Every `CALIBRATE` reply is the same thirty-seven bytes whatever
+   * was asked, so `gyro` returns *with the session still running* — the flight
+   * loop advances it a sample at a time rather than blocking — and the progress
+   * comes from polling `status`, not from one long reply. So this method is the
+   * same for starting a session, reading one and ending one; only the verb
+   * differs.
+   *
+   * **A refusal is not an error.** `ARMED`, `BUSY`, `NO_SAMPLES`,
+   * `IMPLAUSIBLE`, `NO_FACE` and `BAD_VALUE` all land in `state`, because the
+   * reply carrying them is exactly what tells the wizard where the session got
+   * to — an implausible six-face measurement has to be drawn as "that did not
+   * take", with the faces it discarded, and a `catch` would leave nothing to
+   * draw. `error` is reserved for an exchange that produced no answer at all.
+   *
+   * **And when that happens the previous reading stays**, the mission's rule: a
+   * session that was sampling before the cable was pulled is still sampling as
+   * far as this app can tell, and clearing the panel would replace a stale truth
+   * with a confident blank.
+   *
+   * **The follow is started from the board's own answer, not from the button.**
+   * A verb that came back with `active` set is a session to watch, and one that
+   * came back refused is not — so the timer is armed by the reply rather than by
+   * the caller, and a client cannot end up polling a session that never started.
+   */
+  async calibrate(verb: CalibrateVerb, face = 0, mv = 0): Promise<void> {
+    const client = this.client;
+    if (client === null || client.isClosed) return;
+    if (!this.answersCalibrate()) return;
+    if (this.state.calibration.reading) return;
+
+    this.publish({ calibration: { ...this.state.calibration, reading: true, error: null } });
+
+    try {
+      const state: CalibrationState = await client.calibrate(verb, face, mv);
+      this.set({
+        calibration: {
+          state,
+          error: null,
+          atMs: this.now(),
+          reading: false,
+          watching: this.state.calibration.watching,
+        },
+      });
+      this.followCalibration(state.active);
+      this.publishDerived();
+    } catch (error) {
+      this.set({
+        calibration: {
+          state: this.state.calibration.state,
+          error: message(error),
+          atMs: this.state.calibration.atMs,
+          reading: false,
+          watching: this.state.calibration.watching,
+        },
+      });
+      this.event('warn', `the calibration command failed: ${message(error)}`);
+      this.publishDerived();
+    }
+  }
+
+  /**
+   * Start or stop following a running session.
+   *
+   * The tab calls this when it opens and closes, so a page nobody is looking at
+   * costs the link nothing — the same rule `watchRc` follows. But the timer is
+   * also stopped from *inside*, the moment an answer says the session is no
+   * longer `active`: a session is a thing with an end, and continuing to poll
+   * one that has finished would put four `status` frames a second on the wire
+   * to learn nothing. That is why this reads `active` from the board rather than
+   * trusting a client-side deadline.
+   */
+  watchCalibration(on: boolean): void {
+    if (this.state.calibration.watching === on) return;
+    this.set({ calibration: { ...this.state.calibration, watching: on } });
+
+    if (!on) {
+      if (this.calTimer !== null) clearInterval(this.calTimer);
+      this.calTimer = null;
+      this.publish({ calibration: this.state.calibration });
+      return;
+    }
+
+    this.publish({ calibration: this.state.calibration });
+    // Ask immediately, so a tab opened over a session already running fills in
+    // rather than sitting blank for a poll period.
+    void this.pollCalibration();
+  }
+
+  /**
+   * One `status` exchange against the running session.
+   *
+   * A refusal is stored rather than thrown, for `calibrate`'s reason: `IDLE`
+   * and `NO_SESSION` are the board's answers about itself, and the panel draws
+   * them. A *link* failure is different — it is kept beside the last reading and
+   * the timer keeps trying, the receiver's rule, because a board that answers
+   * nine polls in ten has a session worth watching and replacing its state with
+   * an error every time one times out would make a working link look broken.
+   */
+  private async pollCalibration(): Promise<void> {
+    const client = this.client;
+    if (client === null || client.isClosed) return;
+    // The status poll's rule: a write in flight is a person waiting, and a poll
+    // queued ahead of it would only make the write look slower than it is.
+    if (this.writesInFlight || this.calBusy) return;
+    this.calBusy = true;
+
+    try {
+      const state = await client.calibrate(CalibrateVerb.STATUS);
+      this.set({
+        calibration: {
+          ...this.state.calibration,
+          state,
+          error: null,
+          atMs: this.now(),
+        },
+      });
+      this.followCalibration(state.active);
+      this.publishDerived();
+    } catch (error) {
+      this.set({
+        calibration: { ...this.state.calibration, error: message(error) },
+      });
+      this.publishDerived();
+    } finally {
+      this.calBusy = false;
+    }
+  }
+
+  /**
+   * Arm or disarm the follow timer for a session's `active` flag.
+   *
+   * One place both `calibrate` and `pollCalibration` go through, so "the board
+   * says the session is running" and "a timer is running" cannot drift apart.
+   * The `watching` flag is what the panel draws, and it is moved only here — a
+   * session that ended sets it back to false, which is the fact a wizard's
+   * "finished" state is read from.
+   */
+  private followCalibration(active: boolean): void {
+    if (!active) {
+      if (this.calTimer !== null) clearInterval(this.calTimer);
+      this.calTimer = null;
+      if (this.state.calibration.watching) {
+        this.set({ calibration: { ...this.state.calibration, watching: false } });
+      }
+      return;
+    }
+
+    if (!this.state.calibration.watching) {
+      this.set({ calibration: { ...this.state.calibration, watching: true } });
+    }
+    if (this.calTimer !== null) return;
+    this.calTimer = setInterval(() => {
+      void this.pollCalibration();
+    }, this.calibrationPollMs);
+  }
+
+  /** Whether this board's capability word claims `calibrate`. The same reading
+   *  the mission and the checklist make; `null` — an old board that sent no word
+   *  — is not a yes. */
+  private answersCalibrate(): boolean {
+    const features = this.state.identity?.features;
+    if (features === null || features === undefined) return false;
+    return (features & Feature.CALIBRATE) !== 0;
+  }
+
+  // ---- the blackbox -------------------------------------------------------
+
+  /**
+   * Choose which of the board's logs the next read is about.
+   *
+   * **A refusal is returned, not thrown, and the difference is not stylistic.**
+   * "This device has no flash log" is a fact about the hardware that the
+   * firmware spends a status byte to distinguish from "the flash log is empty";
+   * throwing would collapse both into one error and leave the panel unable to
+   * say which board it is looking at. What *is* thrown is a link failure — the
+   * board never answered, which is a different thing from the board answering
+   * "no".
+   *
+   * **A source that changes invalidates the records already on screen.** They
+   * belong to the previous log, they are indexed within it, and leaving them
+   * under a new source's name would draw one ring's flight under another ring's
+   * heading. Re-selecting the source already selected is not that: it is the
+   * same log, so the transcript stays — a view that asked again before a read
+   * would otherwise wipe what a person had just read.
+   */
+  async selectLog(source: LogSource): Promise<LogSourceReply> {
+    const client = this.client;
+    // A read in flight belongs to the log it started on: switching under it
+    // filed the rest of a stream's frames - and its DONE - under the new
+    // source's name, or mixed two logs in one record-by-record transcript.
+    if (this.state.log.reading) this.stopLog();
+    const previous = this.state.log.source;
+    this.set({ log: { ...this.state.log, wanted: source } });
+
+    if (client === null || client.isClosed) {
+      const refused: LogSourceReply = { status: 1, source: null, count: null };
+      this.set({ log: { ...this.state.log, wanted: source, source: null, count: null } });
+      this.publish({ log: this.state.log });
+      return refused;
+    }
+
+    try {
+      const reply = await client.selectLog(source);
+      this.set({
+        log: {
+          ...this.state.log,
+          wanted: source,
+          source: reply.source,
+          count: reply.count,
+          error:
+            reply.status === 0
+              ? null
+              : `the board refused \`log source ${LOG_SOURCE_NAMES[source]}\` — status ${reply.status}`,
+          atMs: reply.status === 0 ? this.now() : this.state.log.atMs,
+          // Dropped together, and only when the selection actually *changes*.
+          //
+          // Two conditions, and each rules out a different way of losing the
+          // transcript. A refusal leaves the previous log selected on the board,
+          // so its records are still the records of the log named by `source`
+          // and throwing them away would destroy a recording over a request that
+          // did nothing. And re-selecting the log already selected — which is
+          // what the view's refresh does — is the same log, so the records on
+          // screen are still that log's records.
+          ...(reply.status === 0 && reply.source !== previous
+            ? { records: [], holes: [], done: 0, total: null, reading: false, mode: null }
+            : {}),
+        },
+      });
+      this.publishDerived();
+      return reply;
+    } catch (error) {
+      this.set({ log: { ...this.state.log, error: message(error) } });
+      this.publishDerived();
+      throw error;
+    }
+  }
+
+  /**
+   * Read up to `count` records from the selected log, oldest first.
+   *
+   * **Bounded by the board's count, never by the caller's number.** `count` is
+   * clamped to what the board said the log holds, so a view that offered a
+   * number field cannot ask past the end, and a board that answered with a
+   * smaller count than a previous one cannot be read off the end of its own
+   * ring. Without a count from the board there is nothing to clamp against, so
+   * the read does not start at all: a read with no denominator is exactly the
+   * progress bar this app refuses to draw.
+   *
+   * A refusal inside the range is recorded in `holes` and the loop goes on. It
+   * has to: `log get` answers a bad index with a status byte and no body, and a
+   * reader that stopped at the first one would abandon a whole recording over
+   * one lost record. A reader that *skipped* it silently would splice the
+   * records either side together and draw a continuous curve through a gap —
+   * which is why the indices are kept and not merely counted.
+   */
+  async readLog(count: number): Promise<void> {
+    const client = this.client;
+    if (client === null || client.isClosed) return;
+    if (this.state.log.reading) return;
+    const available = this.state.log.count;
+    if (available === null) return;
+
+    const total = Math.max(0, Math.min(Math.floor(count), available));
+    this.logAbort = false;
+    this.logStream = null;
+    this.set({
+      log: {
+        ...this.state.log,
+        reading: true,
+        records: [],
+        holes: [],
+        done: 0,
+        total,
+        mode: 'get',
+        error: null,
+      },
+    });
+    this.publish({ log: this.state.log });
+
+    const records: LogRecord[] = [];
+    const holes: number[] = [];
+    let done = 0;
+    let failure: string | null = null;
+
+    try {
+      for (let index = 0; index < total; index++) {
+        if (this.logAbort || client.isClosed) break;
+        const record = await client.logGet(index);
+        if (record === null) holes.push(index);
+        else records.push(record);
+        done++;
+        if (done % LOG_PROGRESS_EVERY === 0) {
+          this.publish({ log: { ...this.state.log, records: [...records], holes: [...holes], done } });
+        }
+      }
+    } catch (error) {
+      // The whole read stops, because a link failure is not a per-record fact:
+      // every later record would fail the same way, and a hundred identical
+      // events would bury the one that says what happened.
+      failure = message(error);
+      this.event('error', `reading the blackbox stopped: ${failure}`);
+    }
+
+    // Published as a `set` first and a `publish` after, because `reading` must
+    // be false in the state the panel renders from: a view that re-enabled its
+    // Read button one publish later would flash a Stop button over a read that
+    // had already finished.
+    this.set({
+      log: {
+        ...this.state.log,
+        reading: false,
+        records,
+        holes,
+        done,
+        total,
+        error: failure ?? this.state.log.error,
+        atMs: this.now(),
+      },
+    });
+    this.publishDerived();
+  }
+
+  /**
+   * Ask the board to push a range of the selected log.
+   *
+   * The same transcript as `readLog` and the same bounded range; only the
+   * direction differs. Where `readLog` spends a round trip per record, this
+   * asks once and lets the frames arrive — which is the only way the flash
+   * ring's 5 040 records are readable in a sitting.
+   *
+   * **`hz === 0` is an answer, not a failure.** It is what a console link gives
+   * (the firmware will not push frames into a wire somebody is typing at) and
+   * what a range with nothing in it gives. Both are said plainly and the read
+   * ends, because a panel that waited for frames that were never coming would
+   * be showing a progress bar over nothing.
+   */
+  async streamLog(count: number): Promise<void> {
+    const client = this.client;
+    if (client === null || client.isClosed) return;
+    if (this.state.log.reading) return;
+    const source = this.state.log.source;
+    const available = this.state.log.count;
+    if (source === null || available === null) return;
+
+    const total = Math.max(0, Math.min(Math.floor(count), available));
+    this.logAbort = false;
+    this.logStream = {
+      total,
+      records: [],
+      holes: [],
+      done: 0,
+      source,
+      accepted: false,
+      seen: new Set<number>(),
+    };
+    this.set({
+      log: {
+        ...this.state.log,
+        reading: true,
+        records: [],
+        holes: [],
+        done: 0,
+        total,
+        mode: 'stream',
+        error: null,
+      },
+    });
+    this.publish({ log: this.state.log });
+
+    try {
+      const reply = await client.startLogStream(source, 0, total, LOG_STREAM_HZ);
+      if (reply.status !== 0) {
+        this.finishStream(
+          `the board refused \`log stream ${LOG_SOURCE_NAMES[source]}\` — status ${reply.status}`,
+        );
+        return;
+      }
+      if ((reply.hz ?? 0) === 0) {
+        // The board accepted the request and will send nothing. Kept apart from
+        // a refusal because it is a different fact: the range is real and the
+        // link cannot carry it, which is a sentence about the cable.
+        this.finishStream(
+          'this link cannot push frames, so the range was not sent — a console is a wire ' +
+            'somebody types at. Read it a record at a time instead',
+        );
+        return;
+      }
+      if (this.logStream !== null) {
+        this.logStream.accepted = true;
+        this.armLogWatchdog();
+      }
+      // The frames are coming; `onLogFrame` ends this. `total` is taken from
+      // the board's own count rather than the reply's, because a range that was
+      // clamped here and a range that was clamped there are the same range and
+      // one denominator should be doing the arithmetic.
+      this.set({
+        log: {
+          ...this.state.log,
+          total: reply.count ?? total,
+          error: null,
+        },
+      });
+      this.publishDerived();
+    } catch (error) {
+      this.finishStream(message(error));
+      this.event('error', `streaming the blackbox failed: ${message(error)}`);
+    }
+  }
+
+  /**
+   * One pushed frame, accumulated into the range the request opened.
+   *
+   * The index comes off the frame and is never counted here. A frame that
+   * arrived out of order, or a page of them lost on the wire, would land in the
+   * transcript against the wrong timestamps under a counter — and the chart
+   * would draw a continuous curve through it.
+   */
+  private onLogFrame(frame: LogStreamFrame): void {
+    const run = this.logStream;
+    // A frame with no range open is not a client bug to report: it is what a
+    // stream left running by an earlier request looks like after the app moved
+    // on. Dropped, silently, and counted in the stats where it can be seen.
+    if (run === null) return;
+    // Not this range's: a stream an earlier request left running (before this
+    // one was acknowledged), another log, an index outside the range, or one
+    // already filed. Each used to be accepted - a stop and an immediate
+    // restart ended with 102 records for a range of 100.
+    if (!run.accepted || frame.source !== run.source) return;
+    if (frame.status !== LogStreamStatus.DONE) {
+      if (frame.index >= run.total || run.seen.has(frame.index)) return;
+      run.seen.add(frame.index);
+    }
+    this.armLogWatchdog();
+
+    if (frame.status === LogStreamStatus.DONE) {
+      this.finishStream(null);
+      return;
+    }
+    if (frame.status === LogStreamStatus.HOLE) {
+      run.holes.push(frame.index);
+    } else if (frame.record !== null) {
+      run.records.push(frame.record);
+    } else {
+      // A `RECORD` frame whose bytes would not decode. Counted as a hole
+      // rather than dropped: it is a record the board sent and this app could
+      // not read, which is a gap in the transcript either way, and losing it
+      // silently is the one thing the indices exist to prevent.
+      run.holes.push(frame.index);
+    }
+    run.done++;
+    if (run.done % LOG_PROGRESS_EVERY === 0) {
+      this.publish({
+        log: {
+          ...this.state.log,
+          records: [...run.records],
+          holes: [...run.holes],
+          done: run.done,
+        },
+      });
+    }
+  }
+
+  /** Restarted by every frame; fires when the stream has gone quiet. */
+  private armLogWatchdog(): void {
+    this.disarmLogWatchdog();
+    this.logStreamWatchdog = setTimeout(() => {
+      this.logStreamWatchdog = null;
+      if (this.logStream === null) return;
+      // A lost DONE, a stalled board, a link that stopped carrying frames: the
+      // panel used to sit on "reading" for ever, refusing every new read.
+      this.finishStream(
+        `the stream went quiet for ${LOG_STREAM_QUIET_MS / 1000} s before the board said it ` +
+          'was done; the records that arrived are kept and the rest are counted as holes',
+      );
+    }, LOG_STREAM_QUIET_MS);
+  }
+
+  private disarmLogWatchdog(): void {
+    if (this.logStreamWatchdog !== null) clearTimeout(this.logStreamWatchdog);
+    this.logStreamWatchdog = null;
+  }
+
+  /** End a stream, whatever ended it, and say why if it was not the board. */
+  private finishStream(problem: string | null): void {
+    const run = this.logStream;
+    this.logStream = null;
+    this.disarmLogWatchdog();
+    if (run === null) return;
+    // Indices that never arrived as a record or a hole were lost on the wire;
+    // they are holes too, or the transcript would be shorter than the range
+    // with nothing saying where. Only once frames were flowing - a refused or
+    // stopped request has no range to be short of.
+    if (run.accepted && problem !== null) {
+      for (let index = 0; index < run.total; index++) {
+        if (!run.seen.has(index)) run.holes.push(index);
+      }
+    }
+    this.set({
+      log: {
+        ...this.state.log,
+        reading: false,
+        records: run.records,
+        holes: run.holes,
+        done: run.done,
+        total: run.total,
+        error: problem ?? this.state.log.error,
+        atMs: this.now(),
+      },
+    });
+    this.publishDerived();
+  }
+
+  stopLog(): void {
+    if (!this.state.log.reading) return;
+    this.logAbort = true;
+    // A read a record at a time notices between records. A stream has to be
+    // *told*: nothing in this app is waiting on a promise it can break, so the
+    // board would otherwise go on pushing into a transcript nobody is reading.
+    // A zero rate is how the protocol says stop, and it is the same request.
+    if (this.logStream !== null) {
+      const source = this.state.log.source;
+      if (source !== null && this.client !== null && !this.client.isClosed) {
+        void this.client
+          .startLogStream(source, 0, 0, 0)
+          .catch(() => undefined); // the link may be gone; the read stops either way
+      }
+      this.finishStream(null);
+    }
+    this.event('info', 'the blackbox read was stopped, and the records already back were kept');
+  }
+
+  /**
+   * Re-ask how many records the selected log holds.
+   *
+   * Refused outright when no source is confirmed, and that is the whole reason
+   * this is a method rather than a line in the view: `log info`'s reply is two
+   * bytes with no status, so a zero from it cannot be told from "this device has
+   * no such log" — the answer `LOG_SOURCE` spends a status byte to give. Writing
+   * that zero into `count` would replace a null that means "there is no such
+   * log" with a zero that means "there is one and it is empty".
+   */
+  async refreshLogCount(): Promise<void> {
+    const client = this.client;
+    if (client === null || client.isClosed) return;
+    if (this.state.log.source === null) return;
+
+    try {
+      const count = await client.logInfo();
+      this.set({ log: { ...this.state.log, count, error: null, atMs: this.now() } });
+    } catch (error) {
+      this.set({ log: { ...this.state.log, error: message(error) } });
+    }
+    this.publishDerived();
+  }
+
   // ---- polling ------------------------------------------------------------
 
   private startPolling(): void {
@@ -1165,8 +2400,12 @@ export class AerialKitSession implements Session {
     this.pollTimer = null;
     if (this.rcTimer !== null) clearInterval(this.rcTimer);
     this.rcTimer = null;
+    if (this.motorTimer !== null) clearInterval(this.motorTimer);
+    this.motorTimer = null;
     if (this.sensorTimer !== null) clearInterval(this.sensorTimer);
     this.sensorTimer = null;
+    if (this.calTimer !== null) clearInterval(this.calTimer);
+    this.calTimer = null;
     if (this.streamGraceTimer !== null) clearTimeout(this.streamGraceTimer);
     this.streamGraceTimer = null;
   }
@@ -1179,6 +2418,23 @@ export class AerialKitSession implements Session {
    * flight: the client serialises requests anyway, and a status frame queued
    * behind a write would only make the write look slower than it is.
    */
+  /** One STATUS exchange for a caller that is itself writing - the poll's own
+   *  guard would skip it. A failure leaves the state to age as it would. */
+  private async refreshArmedState(): Promise<void> {
+    const client = this.client;
+    if (client === null || client.isClosed) return;
+    try {
+      const status = await client.status();
+      this.lastFrameAt = this.now();
+      this.set({
+        live: { ...this.state.live, status, armed: armedFrom(status), lastSeenMs: 0, stale: false },
+      });
+      this.publishDerived();
+    } catch {
+      // The gate decides on what it has; a missed refresh is a stale state.
+    }
+  }
+
   private async pollOnce(): Promise<void> {
     const client = this.client;
     if (client === null || client.isClosed || this.writesInFlight || this.pollBusy) return;
@@ -1210,6 +2466,11 @@ export class AerialKitSession implements Session {
    * and a shut gate is the consequence, not a warning beside an open one.
    */
   age(): void {
+    // Before the early return below, because a lapsed hold is not a matter of
+    // how stale the link is: it is a deadline the board stated, and it has to
+    // be noticed on a link that is answering perfectly well.
+    this.expireOutputHold();
+
     const last = this.lastFrameAt;
     if (last === null) return;
     const age = this.now() - last;
@@ -1295,6 +2556,71 @@ function armedFrom(status: Status): ArmedState {
 
 function deny(reason: string): Permission {
   return { allowed: false, reason };
+}
+
+/**
+ * The blackbox view before anything has been asked of the board.
+ *
+ * Every field here is a distinct "nothing has happened yet", not a zero that
+ * could be read as a measurement: `count: null` is *no log has been selected*,
+ * which is why the reader will refuse to start rather than draw a progress bar
+ * against zero, and `source: null` is *the board has not confirmed one* — an
+ * empty log and an absent one are different claims, and only the board can make
+ * either.
+ */
+/**
+ * The outputs view with nothing in it.
+ *
+ * `error` is a parameter rather than always null because the link-change path
+ * needs the same blank shape *carrying the reason*, and building it twice is
+ * how the two would drift.
+ */
+function blankOutputs(error: string | null = null): OutputView {
+  return {
+    list: null,
+    error,
+    atMs: null,
+    listing: false,
+    test: null,
+    holding: null,
+    untilMs: null,
+    testError: null,
+  };
+}
+
+function blankPreflight(error: string | null = null): PreflightView {
+  return { lines: null, declared: null, error, atMs: null, reading: false };
+}
+
+/** Nothing read yet, and `state: null` is not "no mission" — it is "this app has
+ *  not asked", which the panel says in those words rather than drawing an idle
+ *  aircraft. */
+function blankMission(): MissionView {
+  return { state: null, error: null, atMs: null, reading: false };
+}
+
+/** Nothing asked yet, and `state: null` is not "no session" — it is "this app
+ *  has not asked", which the wizard says in those words rather than drawing an
+ *  idle board. The first `status` a tab sends is what turns the six zeros into
+ *  a named reading. */
+function blankCalibration(): CalibrationView {
+  return { state: null, error: null, atMs: null, reading: false, watching: false };
+}
+
+function blankLog(): LogView {
+  return {
+    wanted: null,
+    source: null,
+    count: null,
+    error: null,
+    atMs: null,
+    records: [],
+    total: null,
+    done: 0,
+    reading: false,
+    holes: [],
+    mode: null,
+  };
 }
 
 function message(error: unknown): string {

@@ -3,6 +3,8 @@ import { Notice } from './panels';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Loader } from '../firmware/flash';
 import { detectFirmware, type Detection } from '../protocol/detect';
+import { CalibrateVerb, MissionVerb, type LogSource } from '../protocol/constants';
+import type { OutputTestRequest } from '../protocol/messages';
 import { AerialKitSession } from '../session/aerialkit';
 import { MspBoard } from '../session/foreign';
 import { MavBoard } from '../session/mavlink';
@@ -235,7 +237,72 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
   const onReadRc = useCallback(() => void session?.refreshRc(), [session]);
   const onWatchSensors = useCallback((on: boolean) => session?.watchSensors(on), [session]);
   const onReadSensors = useCallback(() => void session?.refreshSensors(), [session]);
+  const onWatchMotors = useCallback((on: boolean) => session?.watchMotors(on), [session]);
+  const onReadMotors = useCallback(() => void session?.refreshMotors(), [session]);
   const onWatchAttitude = useCallback((on: boolean) => session?.watchAttitude(on), [session]);
+  // The checklist is read, not watched: it is a record the board builds when
+  // asked rather than a number that moves, so there is no timer here and this
+  // is a plain one-shot like the outputs' listing.
+  const onReadPreflight = useCallback(() => void session?.readPreflight(), [session]);
+  // The mission's two. The read is a one-shot for the same reason the checklist
+  // is; the verbs are the exception in this file — they are the only controls
+  // in the app that ask an aircraft to *do* something, and their promise is
+  // swallowed because the panel reads the answer out of the snapshot, where the
+  // session has already put it. A refusal is an answer there rather than a
+  // rejection, so there is nothing a `catch` here would be catching.
+  // The calibration wizard's four. The watch is the one that is a timer, and it
+  // is owned by the session rather than by the panel — a session runs for half a
+  // second and a person watching a still screen would conclude nothing happened,
+  // so this page follows it and the session stops the follow when the board says
+  // the session is over. The two one-shots swallow their promise for the reason
+  // the mission's do: a refusal is a *reading* here, already in the snapshot,
+  // and there is nothing a `catch` would be catching.
+  const onCalibrate = useCallback(
+    (verb: CalibrateVerb, face = 0, mv = 0) => void session?.calibrate(verb, face, mv),
+    [session],
+  );
+  const onAbortCalibration = useCallback(
+    () => void session?.calibrate(CalibrateVerb.ABORT),
+    [session],
+  );
+  const onReadCalibration = useCallback(
+    () => void session?.calibrate(CalibrateVerb.STATUS),
+    [session],
+  );
+  const onWatchCalibration = useCallback(
+    (on: boolean) => session?.watchCalibration(on),
+    [session],
+  );
+  const onReadMission = useCallback(() => void session?.mission(MissionVerb.STATUS), [session]);
+  const onMission = useCallback(
+    (verb: MissionVerb) => void session?.mission(verb).catch(() => undefined),
+    [session],
+  );
+  // The outputs' three, and none is a watch: see `WorkspaceProps`. The two
+  // driving ones swallow their promise — the panel reads the answer out of the
+  // snapshot rather than from a return value, so a rejection that the session
+  // has already recorded as `testError` has nowhere useful to go. The stop is
+  // the exception in the other direction: it must *not* be swallowed silently,
+  // but the session's own `testError` is what the panel shows, so its rejection
+  // is caught there rather than here.
+  const onRefreshOutputs = useCallback(() => void session?.refreshOutputs(), [session]);
+  const onOutputTest = useCallback(
+    (request: OutputTestRequest) => void session?.outputTest(request).catch(() => undefined),
+    [session],
+  );
+  const onStopOutputs = useCallback(
+    () => void session?.stopOutputs().catch(() => undefined),
+    [session],
+  );
+  // The blackbox's five, and they are all one-shot: no timer, because a log is
+  // not changing and asking again would return the same bytes. The stream is
+  // the one that goes on arriving, and it ends on the board's own `DONE`
+  // rather than on another click from here.
+  const onSelectLog = useCallback((source: LogSource) => void session?.selectLog(source), [session]);
+  const onRefreshLogCount = useCallback(() => void session?.refreshLogCount(), [session]);
+  const onReadLog = useCallback((count: number) => void session?.readLog(count), [session]);
+  const onStreamLog = useCallback((count: number) => void session?.streamLog(count), [session]);
+  const onStopLog = useCallback(() => session?.stopLog(), [session]);
 
   const phase = snapshot?.phase ?? 'closed';
   const connected = mav !== null || foreign !== null || (session !== null && snapshot !== null);
@@ -501,7 +568,24 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
           onReadRc={onReadRc}
           onWatchSensors={onWatchSensors}
           onReadSensors={onReadSensors}
+          onWatchMotors={onWatchMotors}
+          onReadMotors={onReadMotors}
           onWatchAttitude={onWatchAttitude}
+          onReadPreflight={onReadPreflight}
+          onCalibrate={onCalibrate}
+          onAbortCalibration={onAbortCalibration}
+          onReadCalibration={onReadCalibration}
+          onWatchCalibration={onWatchCalibration}
+          onReadMission={onReadMission}
+          onMission={onMission}
+          onRefreshOutputs={onRefreshOutputs}
+          onOutputTest={onOutputTest}
+          onStopOutputs={onStopOutputs}
+          onSelectLog={onSelectLog}
+          onRefreshLogCount={onRefreshLogCount}
+          onReadLog={onReadLog}
+          onStreamLog={onStreamLog}
+          onStopLog={onStopLog}
           footer={
             <Panel title="Connection limits">
               <Limitations items={snapshot.limitations} permission={snapshot.permission} />

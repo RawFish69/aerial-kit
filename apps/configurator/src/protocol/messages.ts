@@ -1437,7 +1437,41 @@ export interface Status {
   readonly lon: number;
   /** Four outputs. 0..254, as the log record stores them. */
   readonly motors: readonly number[];
+  /**
+   * Why the aircraft would not arm, or `null` when the reply ended before the
+   * tail — this firmware predates `Feature.ARM_FLAGS`.
+   *
+   * **`null` is not "ready".** A board that carries the tail and sets no bits
+   * is reporting "nothing is in the way"; a board that does not carry it has
+   * not been asked. The two render differently in the panel, because collapsing
+   * them would be this app inventing a readiness reading out of a missing byte.
+   */
+  readonly arming: ArmingFlags | null;
 }
+
+/**
+ * The 8-byte arming tail the board appends to every status body.
+ *
+ * The bits are `ak_arm_block_t` values, so there is no second enumeration to
+ * drift — `ARM_BLOCK_NAMES` in `constants.ts` is keyed by the same numbers.
+ * `requested` is what makes the rest readable: with the switch off, only the
+ * hardware gates are ever evaluated, and "nothing in the way" is then a
+ * sentence about a question nobody asked.
+ *
+ * `throttlePct` and `tiltDeg` are the exact integers the console prints, and
+ * they are only meaningful beside `AK_ARM_THROTTLE` (bit 5) and
+ * `AK_ARM_NOT_LEVEL` (bit 7). The board zeroes them otherwise, and the panel
+ * shows them only with their bit so a zero can never be read as a reading.
+ */
+export interface ArmingFlags {
+  readonly flags: number;
+  readonly requested: boolean;
+  readonly throttlePct: number;
+  readonly tiltDeg: number;
+}
+
+/** The arming tail's length: u32 flags, u8 requested, u8 throttle, i16 tilt. */
+export const ARMING_TAIL_BYTES = 8;
 
 export function parseStatus(payload: Uint8Array): Status {
   const reader = new Reader(payload);
@@ -1451,6 +1485,34 @@ export function parseStatus(payload: Uint8Array): Status {
   const lat = reader.i32('status: latitude') / 1e7;
   const lon = reader.i32('status: longitude') / 1e7;
   const motors = Array.from(reader.bytes(4, 'status: motors'));
+
+  // Trailing fields are appended, never inserted, so a body longer than 22 is
+  // either the arming tail or a later firmware's addition after it. A partial
+  // tail is a truncated frame and throws, like every other short read here: a
+  // half-read word is a plausible-looking wrong answer.
+  let arming: ArmingFlags | null = null;
+  if (reader.remaining > 0) {
+    if (reader.remaining < ARMING_TAIL_BYTES) {
+      throw new ProtocolError(
+        `status: arming flags: needed ${ARMING_TAIL_BYTES} bytes, the reply carried ` +
+          `a ${reader.remaining}-byte tail`,
+      );
+    }
+    const flags = reader.u32('status: arming flags');
+    const requestByte = reader.u8('status: arm requested');
+    if (requestByte > 1) {
+      throw new ProtocolError(
+        `status: arm requested: wanted 0 or 1, the reply carried ${requestByte}`,
+      );
+    }
+    arming = {
+      flags,
+      requested: requestByte === 1,
+      throttlePct: reader.u8('status: arm throttle'),
+      tiltDeg: reader.i16('status: arm tilt'),
+    };
+  }
+
   return {
     flightState,
     linkLive,
@@ -1462,6 +1524,7 @@ export function parseStatus(payload: Uint8Array): Status {
     lat,
     lon,
     motors,
+    arming,
   };
 }
 
@@ -1469,7 +1532,13 @@ export interface Telemetry extends Status {
   readonly uptimeMs: number;
 }
 
-/** A pushed telemetry frame: the status body with an uptime in front. */
+/** A pushed telemetry frame: the status body with an uptime in front.
+ *
+ * The uptime is `u32` on the wire (`ak_proto_telemetry_frame` takes a
+ * `uint32_t now_ms`, and `docs/16-protocol.md` spells the field `u32
+ * uptime_ms`). Read as signed it goes negative after 2^31 ms — about 24.8
+ * days of uptime — and every screen that shows it would report an aircraft
+ * that has been flying for three weeks as one whose clock has run backwards. */
 export function parseTelemetry(payload: Uint8Array): Telemetry {
   const reader = new Reader(payload);
   const uptimeMs = reader.u32('telemetry: uptime');
@@ -1644,6 +1713,20 @@ export interface LogRecord {
    *  board had no reading (flag 0x10 clear) — the firmware writes 0 there, and
    *  0 mV is not a pack. */
   readonly vbatMv: number | null;
+  /**
+   * Version 5's columns (roadmap 6.3). The supervisor's state (0 idle, 1
+   * supervising, 2 tripped) and the reason it last tripped (`ak_sup_reason_t`:
+   * 0 none, 1 NaN, 2 invalid, 3 overrun, 4 saturated, 5 rate error, 6 attitude
+   * error, 7 kill switch), both null on an older record.
+   */
+  readonly supervisorState: number | null;
+  readonly supervisorReason: number | null;
+  /** What the shadow controller would have commanded, per axis, in torque
+   *  percent like `torque` — logged, never flown. Null on an older record, when
+   *  no shadow was stepped (flag 0x40 clear), or when it produced nothing
+   *  usable that step (flag 0x80 clear): the firmware writes 0 then, and a
+   *  zero is a command. */
+  readonly shadowTorque: readonly [number, number, number] | null;
 }
 
 /** Version 2's record, which is version 3's first 51 bytes. */
@@ -1651,20 +1734,29 @@ const LOG_RECORD_V2_BYTES = 51;
 /** Version 3's: the above plus the filtering trio (roadmap 2.4). */
 const LOG_RECORD_V3_BYTES = 66;
 /** Version 4's: the above plus the controller's columns (roadmap 4.1). */
-const LOG_RECORD_BYTES = 87;
+const LOG_RECORD_V4_BYTES = 87;
+/** Version 5's: the above plus the supervisor and the shadow (roadmap 6.3). */
+const LOG_RECORD_BYTES = 91;
 /** `AK_LOG_VBAT_VALID`: the record's `vbatMv` is a reading. */
 export const LOG_FLAG_VBAT_VALID = 0x10;
 /** `AK_LOG_ANGLE_MODE`: the pilot had angle mode selected. */
 export const LOG_FLAG_ANGLE_MODE = 0x08;
+/** `AK_LOG_MANUAL`: the manual switch was on, so the torque is the sticks and
+ *  P, I and D read zero (2026-10-14). */
+export const LOG_FLAG_MANUAL = 0x20;
+/** `AK_LOG_SHADOW`: a shadow controller was stepped for this record. */
+export const LOG_FLAG_SHADOW = 0x40;
+/** `AK_LOG_SHADOW_VALID`: and its output that step was finite and valid. */
+export const LOG_FLAG_SHADOW_VALID = 0x80;
 
 /**
  * How many bytes this record is, from how many are actually here.
  *
  * The record carries no version of its own — the ring's header does, and the
  * header is not on this wire — so the frame's length is the only statement
- * about which layout arrived. Roadmap 2.4 appended fifteen bytes and 4.1
- * twenty-one more, so a board running 4.1 answers 87, one before it 66, and one
- * before 2.4 51, and the difference is *reported* (the fields the board did not
+ * about which layout arrived. Roadmap 2.4 appended fifteen bytes, 4.1
+ * twenty-one more and 6.3 four, so a board running 6.3 answers 91, one before
+ * it 87, one before 4.1 66, and one before 2.4 51, and the difference is *reported* (the fields the board did not
  * write come back null) rather than papered over with zeros a person would
  * plot.
  *
@@ -1673,17 +1765,19 @@ export const LOG_FLAG_ANGLE_MODE = 0x08;
  */
 function logRecordBytes(available: number, what: string): number {
   if (available >= LOG_RECORD_BYTES) return LOG_RECORD_BYTES;
+  if (available === LOG_RECORD_V4_BYTES) return LOG_RECORD_V4_BYTES;
   if (available === LOG_RECORD_V3_BYTES) return LOG_RECORD_V3_BYTES;
   if (available === LOG_RECORD_V2_BYTES) return LOG_RECORD_V2_BYTES;
   throw new ProtocolError(
-    `${what}: a record is ${LOG_RECORD_BYTES} bytes, ${LOG_RECORD_V3_BYTES} from a ` +
-      `firmware that predates the controller fields, or ${LOG_RECORD_V2_BYTES} from one ` +
+    `${what}: a record is ${LOG_RECORD_BYTES} bytes, ${LOG_RECORD_V4_BYTES} from a ` +
+      `firmware that predates the supervisor fields, ${LOG_RECORD_V3_BYTES} from one ` +
+      `that predates the controller fields, or ${LOG_RECORD_V2_BYTES} from one ` +
       `that predates the filtering fields; the reply left ${available}`,
   );
 }
 
-/** The 87-byte record from `ak_log.h`, field for field. The layout has grown
- *  five times and every growth changed this decoder *and* the firmware's, on
+/** The 91-byte record from `ak_log.h`, field for field. The layout has grown
+ *  six times and every growth changed this decoder *and* the firmware's, on
  *  purpose: offsets that are wrong on one side produce a CSV that looks right.
  *
  *  Grown at the *end* since version 2, so an older board's shorter record
@@ -1699,7 +1793,9 @@ export function parseLogRecord(payload: Uint8Array, index: number): LogRecord | 
 function decodeLogRecord(body: Uint8Array, index: number): LogRecord {
   const view = new DataView(body.buffer, body.byteOffset, body.byteLength);
   const v3 = body.length >= LOG_RECORD_V3_BYTES;
-  const v4 = body.length >= LOG_RECORD_BYTES;
+  const v4 = body.length >= LOG_RECORD_V4_BYTES;
+  const v5 = body.length >= LOG_RECORD_BYTES;
+  const shadowOk = LOG_FLAG_SHADOW | LOG_FLAG_SHADOW_VALID;
   const flags = body[42]!;
   const i8x3 = (at: number): [number, number, number] => [
     view.getInt8(at),
@@ -1741,6 +1837,9 @@ function decodeLogRecord(body: Uint8Array, index: number): LogRecord {
     pidI: v4 ? i8x3(79) : null,
     pidD: v4 ? i8x3(82) : null,
     vbatMv: v4 && (flags & LOG_FLAG_VBAT_VALID) !== 0 ? view.getUint16(85, true) : null,
+    supervisorState: v5 ? body[87]! & 0x03 : null,
+    supervisorReason: v5 ? (body[87]! >> 2) & 0x0f : null,
+    shadowTorque: v5 && (flags & shadowOk) === shadowOk ? i8x3(88) : null,
   };
 }
 

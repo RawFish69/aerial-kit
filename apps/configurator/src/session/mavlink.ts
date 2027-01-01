@@ -1,10 +1,12 @@
 import type { Transport, TransportInfo } from '../transport/types';
 import {
   MAV_CMD_SET_MESSAGE_INTERVAL,
+  MAVLINK_MESSAGES,
   MavResult,
   MavlinkClient,
   MavProtocolError,
   attitudeOf,
+  bytesBeyondTable,
   autopilotVersionOf,
   commandAckOf,
   globalPositionOf,
@@ -35,7 +37,7 @@ import {
 import type { ArmedState } from './types';
 
 /**
- * A vehicle, listened to — and read-only by construction.
+ * A vehicle, listened to — and the one foreign family this app can write to.
  *
  * The third foreign board, and the one with the most ways to hurt somebody. MSP
  * has no write this app would want; MAVLink has all of them. `COMMAND_LONG`
@@ -43,22 +45,38 @@ import type { ArmedState } from './types';
  * `MAV_CMD_DO_SET_HOME`, `PARAM_SET` writes a parameter the running autopilot
  * acts on, and a mission upload can fly an aircraft to a place it was not going.
  *
- * So this class has no method that could express any of them. That is the same
- * property `MspBoard` has and it is enforced the same way — by the type, not by
- * a flag a caller could forget. What it can do is exactly:
+ * **This class used to have no method that could express any of those three,
+ * and that type-level guarantee was given up on purpose** — the same overturn,
+ * on the same day, as `MspBoard`'s. `PARAM_SET` is now one of the things it can
+ * send, and the other two are still not: there is no `command()` and no way to
+ * reach `COMMAND_LONG` with a command of the caller's choosing. The list of
+ * methods is asserted by a test, so what is left is a list rather than an
+ * absence, and a test that fails if it grows. What it can do is exactly:
  *
  *   - **listen.** The vehicle talks on its own; this class keeps what it says.
  *   - **`readParameters()`** — `PARAM_REQUEST_LIST`, which unlike MSP really
  *     does enumerate a parameter table.
  *   - **`requestStream()`** — ask the vehicle to change a telemetry rate. This
- *     is a write, it is stated as one, and it changes what the vehicle *says*,
- *     never what it does.
+ *     changes what the vehicle *says*, never what it does.
+ *   - **`writeParameter()`** — the one that changes how it flies.
  *
- * And what it deliberately does not have, which is worth saying out loud
- * because a reader will otherwise assume it is an oversight: **there is no
- * parameter writing.** MAVLink has `PARAM_SET` and ArduPilot refuses one while
- * armed. This app does not send it. A parameter write to a running autopilot is
- * a flight action, and nothing here has been qualified to take one.
+ * **The gate on `writeParameter` is this app's own, and that is a correction
+ * rather than a choice.** The sentence that used to stand here — "ArduPilot
+ * refuses one while armed" — is false, and it was checked against the pinned
+ * sources rather than believed. `armed` does not appear anywhere in
+ * `upstream/ardupilot-4.7.1/libraries/GCS_MAVLink/GCS_Param.cpp`, nor in
+ * `upstream/px4-1.17.0/src/modules/mavlink/mavlink_parameters.cpp`. ArduPilot's
+ * `handle_param_set` gates on a per-parameter `allow_set_via_mavlink` flag and
+ * on nothing else, and PX4's gates on the declared type matching the one it
+ * holds. Neither looks at whether the aircraft is flying. So a `PARAM_SET` sent
+ * to an armed ArduPilot is a write the vehicle will *take*, and the only thing
+ * between this app and that is this file. Everything that follows from that is
+ * in `writeParameter`'s own comment.
+ *
+ * There is also **no separate save, and the command that looks like one is a
+ * wipe.** ArduPilot persists on set; the only storage command it accepts is
+ * `MAV_CMD_PREFLIGHT_STORAGE` with `param1 == 2`, which is `AP_Param::erase_all()`.
+ * This app has no method that could send it.
  */
 
 /** The same bound the other two families use. A heartbeat that stopped arriving
@@ -88,6 +106,42 @@ export interface MavParameter {
   readonly type: number;
   readonly index: number;
   readonly atMs: number;
+}
+
+/**
+ * One parameter write, and what became of it.
+ *
+ * The four-fact discipline, on a vehicle that does not help. A `PARAM_SET` is
+ * answered by an ordinary `PARAM_VALUE` — the same message the vehicle streams
+ * on its own — so there is no acknowledgement to read and no correlation to
+ * make. The only thing that can establish a write landed is the vehicle's own
+ * next word on that parameter, and that is what `outcome` records:
+ *
+ *  - `pending` — sent; the vehicle has not said anything about it yet.
+ *  - `agreed` — a `PARAM_VALUE` for this id arrived carrying the value that was
+ *    written. This is the only outcome that means the write took.
+ *  - `disagreed` — a `PARAM_VALUE` for this id arrived carrying a *different*
+ *    value. The vehicle answered and the answer was no, whether it meant to or
+ *    not; a read-only parameter on ArduPilot goes down exactly this path, since
+ *    `handle_param_set` sends the old value back rather than an error.
+ *  - `refused` — this app did not send it, and `detail` says why.
+ */
+export interface MavWrite {
+  readonly id: string;
+  readonly value: number;
+  readonly type: number;
+  readonly sentAtMs: number;
+  /** What the vehicle held before, from the read that preceded the write. Null
+   *  when no read happened, which is itself a fact worth showing. */
+  readonly before: number | null;
+  readonly outcome: 'pending' | 'agreed' | 'disagreed' | 'refused';
+  readonly detail: string | null;
+}
+
+/** A caller waiting on the `PARAM_VALUE` that decides a write. */
+interface MavWriteWaiter {
+  readonly id: string;
+  readonly settle: () => void;
 }
 
 export interface MavEvent {
@@ -145,6 +199,10 @@ export interface MavSnapshot {
   readonly reading: { readonly done: number; readonly total: number } | null;
   readonly acks: readonly MavCommandAck[];
   readonly streamRequests: readonly MavStreamRequest[];
+  /** Parameter writes, newest last. The read-back is the only thing that makes
+   *  one of these `agreed`, so this is where the four-fact discipline lives on
+   *  this family. */
+  readonly writes: readonly MavWrite[];
   readonly events: readonly MavEvent[];
   readonly seen: readonly MavSeenMessage[];
   readonly counts: {
@@ -164,11 +222,16 @@ export interface MavSnapshot {
  * do almost anything.
  */
 export const MAV_LIMITATIONS: readonly string[] = [
-  'Read-only. This app sends exactly two messages — a parameter-list request and a telemetry-rate request — and has no way to arm, change a flight mode, upload a mission or write a parameter. MAVLink can do all four; this app does not.',
-  'MAVLink has PARAM_SET and ArduPilot refuses one while armed. This app never sends it: a parameter write to a running autopilot is a flight action, and nothing here has been qualified to take one.',
+  'This app sends exactly three messages — a parameter-list request, a telemetry-rate request and a parameter write — and has no way to arm, change a flight mode, upload a mission or run an arbitrary command. MAVLink can do all four; this app does not.',
+  '**A parameter write here is gated by this app and not by the vehicle.** Neither ArduPilot 4.7.1 nor PX4 1.17.0 refuses PARAM_SET while armed — checked in the pinned sources, and the sentence that used to stand here said the opposite. So the armed gate is this app\'s own rule, read from the heartbeat and refused while armed, while unknown and while stale; it is not the vehicle protecting itself.',
+  'A parameter write is persisted by ArduPilot as it is set, so there is no separate save here and none is needed. The command that looks like one, MAV_CMD_PREFLIGHT_STORAGE with param1=2, does not save — it calls AP_Param::erase_all(). This app never sends it.',
   'A stream-rate request is a write to the vehicle. It changes what the vehicle reports, never how it flies.',
   'The armed state is the heartbeat\'s own word and goes stale after 2 s. A stale state is shown as unknown, never as disarmed.',
-  'This app carries definitions for twelve messages. Anything else the vehicle streams is counted and named as unread rather than guessed at — MAVLink\'s checksum needs a per-message constant that is not on the wire, so a message this app does not carry cannot be verified and will not be parsed.',
+  // The count is derived rather than typed. It said "twelve" while the table
+  // held fifteen — a number in a sentence that nothing checked, which is the
+  // same rot the app's own `MAV_LIMITATIONS` was opened to stop. Derived, it
+  // cannot disagree with the table it describes.
+  `This app carries definitions for ${MAVLINK_MESSAGES.length} messages. Anything else the vehicle streams is counted and named as unread rather than guessed at — MAVLink's checksum needs a per-message constant that is not on the wire, so a message this app does not carry cannot be verified and will not be parsed.`,
   'Nothing here has been run against a physical vehicle. It is verified against the repository\'s own ArduPilot stand-in and against frames built by pymavlink, the reference implementation.',
 ];
 
@@ -182,6 +245,10 @@ export class MavBoard {
   private status: MavStatusText[] = [];
   private acks: MavCommandAck[] = [];
   private streamRequests: MavStreamRequest[] = [];
+  private writes: MavWrite[] = [];
+  /** Callers waiting on a `PARAM_VALUE` that decides a write. Resolved by
+   *  `onParamValue`, which is where the agreement test lives. */
+  private writeWaiters: MavWriteWaiter[] = [];
   /** Parameters by name, so a second pass that answers out of order cannot
    *  duplicate a row. */
   private readonly byId = new Map<string, MavParameter>();
@@ -193,6 +260,9 @@ export class MavBoard {
   /** Issue kinds already reported, so a loose cable does not produce a thousand
    *  identical lines. */
   private readonly issuesSeen = new Set<MavIssue['kind']>();
+  /** Message ids whose frames carry fields past this app's definition of them,
+   *  reported once each for the same reason. */
+  private readonly beyondSeen = new Set<number>();
 
   constructor(
     private readonly transport: Transport,
@@ -225,6 +295,7 @@ export class MavBoard {
       reading: null,
       acks: [],
       streamRequests: [],
+      writes: [],
       events: [],
       seen: [],
       counts: { frames: 0, issues: 0, unread: 0, signed: 0, sent: 0 },
@@ -369,6 +440,97 @@ export class MavBoard {
   }
 
   /**
+   * Sets one parameter, if this app is willing to and the vehicle agrees.
+   *
+   * **The gate is here because nobody else has one.** The vehicle will take a
+   * `PARAM_SET` while flying — see this file's header for the two source reads
+   * that establish it — so this is not a defence in depth, it is the whole
+   * defence. It refuses, before a frame is spent:
+   *
+   *  - while the vehicle says it is **armed**, from its own heartbeat;
+   *  - while that heartbeat is **stale**, because a heartbeat from four seconds
+   *    ago is not evidence about the aircraft now, and stale is not disarmed;
+   *  - while the armed state is **unknown**, which is the state before the
+   *    first heartbeat and after a link that has gone quiet. An app that
+   *    treats "I have not heard" as "it is on the ground" is an app that will
+   *    eventually be wrong about that in the worst possible way.
+   *
+   * It also refuses a name it has never read. This is not caution for its own
+   * sake: the write carries the parameter's **type**, PX4 silently drops a set
+   * whose type disagrees with the one it holds, and the only honest source for
+   * that byte is the `PARAM_VALUE` the vehicle itself sent. So a write needs a
+   * read first, and a caller that has not read gets a refusal naming that
+   * rather than a frame that quietly does nothing.
+   *
+   * There is **no separate save**. ArduPilot persists on set
+   * (`vp->save(force_save)` in `GCS_Param.cpp`), so `applied` here means both
+   * "the vehicle took it" and "it will survive the battery coming out" —
+   * which is a different pair of facts from the MSP family, where they are two
+   * acts and the second one is a button.
+   */
+  async writeParameter(id: string, value: number, timeoutMs = 2000): Promise<void> {
+    const refusal = (detail: string): void => {
+      this.writes = [...this.writes, {
+        id, value, type: -1, sentAtMs: this.clock(), before: this.byId.get(id)?.value ?? null,
+        outcome: 'refused' as const, detail,
+      }].slice(-20);
+      this.patch({ writes: this.writes });
+      this.log('warn', `refused to write ${id}: ${detail}`);
+    };
+
+    if (this.state.phase !== 'ready') return refusal('the link is not ready');
+    if (this.state.live.armed === 'armed') return refusal('the vehicle is armed');
+    if (this.state.live.stale || this.state.live.lastSeenMs === null) {
+      return refusal('the armed state is stale, and stale is not disarmed');
+    }
+    if (this.state.live.armed !== 'disarmed') return refusal('the armed state is unknown');
+
+    const known = this.byId.get(id);
+    if (known === undefined) {
+      return refusal(
+        `nothing has been read for ${id}, and the write has to carry the type the vehicle ` +
+          'itself reported — read it first',
+      );
+    }
+
+    try {
+      this.client.writeParameter(id, value, known.type);
+    } catch (error) {
+      return refusal(error instanceof Error ? error.message : String(error));
+    }
+
+    const before = known.value;
+    this.writes = [...this.writes, {
+      id, value, type: known.type, sentAtMs: this.clock(), before, outcome: 'pending' as const,
+      detail: null,
+    }].slice(-20);
+    this.patch({ writes: this.writes, counts: { ...this.counts(), sent: this.client.stats.sent } });
+    this.log('info', `asked the vehicle to set ${id} to ${value} (it held ${before})`);
+
+    // The vehicle answers with an ordinary `PARAM_VALUE`, indistinguishable from
+    // one it streams on its own. So the wait is for *a* frame naming this
+    // parameter, and the outcome is decided by what that frame carries — not by
+    // the fact that one arrived. A timeout is not a refusal and is not an
+    // agreement: the write stays `pending` and the screen says so.
+    await new Promise<void>((resolve) => {
+      const entry: MavWriteWaiter = {
+        id,
+        settle: () => {
+          clearTimeout(timer);
+          this.writeWaiters = this.writeWaiters.filter((item) => item !== entry);
+          resolve();
+        },
+      };
+      const timer = setTimeout(() => {
+        this.writeWaiters = this.writeWaiters.filter((item) => item !== entry);
+        this.log('warn', `no answer from the vehicle about ${id}; the write stands unresolved`);
+        resolve();
+      }, timeoutMs);
+      this.writeWaiters.push(entry);
+    });
+  }
+
+  /**
    * The vehicle's answer to the one command this app sends.
    *
    * The ack is filed in `acks` either way, because a table of what the vehicle
@@ -421,6 +583,59 @@ export class MavBoard {
         `the vehicle refused the request for message ${request.msgid} at ${request.hz} Hz: ` +
           `${outcome} (MAV_RESULT ${ack.result})`,
       );
+    }
+  }
+
+  /**
+   * A `PARAM_VALUE`: the vehicle's word on one parameter, and the only thing
+   * that can settle a write.
+   *
+   * The comparison is against `Math.fround`, and that is not a detail. The wire
+   * carries a float32 and the value a caller typed is a float64, so `0.1`
+   * written and `0.1` read back are *different doubles* — comparing them
+   * directly would report every write of a value without an exact binary
+   * representation as `disagreed`. The vehicle holds the float32, so the
+   * float32 is what the question is about.
+   *
+   * The newest pending write for this id is the one this settles, for the same
+   * reason `onCommandAck` takes the newest: nothing on the wire correlates a
+   * `PARAM_VALUE` to a `PARAM_SET`, so a second write to the same parameter
+   * answers the second one.
+   */
+  private onParamValue(parameter: MavParamValue): void {
+    if (parameter.paramId === '') return;
+    let index = -1;
+    for (let i = this.writes.length - 1; i >= 0; i--) {
+      const write = this.writes[i]!;
+      if (write.id === parameter.paramId && write.outcome === 'pending') {
+        index = i;
+        break;
+      }
+    }
+    if (index < 0) return;
+
+    const write = this.writes[index]!;
+    const agreed = parameter.paramValue === Math.fround(write.value);
+    const outcome: MavWrite['outcome'] = agreed ? 'agreed' : 'disagreed';
+    const detail = agreed
+      ? null
+      : `the vehicle answered with ${parameter.paramValue}, not ${Math.fround(write.value)}`;
+    this.writes = this.writes.map((item, at) =>
+      at === index ? { ...item, outcome, detail } : item,
+    );
+    this.patch({ writes: this.writes });
+
+    if (agreed) {
+      this.log('info', `the vehicle set ${write.id} to ${write.value}`);
+    } else {
+      // A read-only parameter takes exactly this path on ArduPilot: its
+      // `handle_param_set` sends the *old* value back rather than an error, so
+      // "the vehicle answered and the answer was no" is the only honest way to
+      // describe what happened.
+      this.log('warn', `the vehicle did not take ${write.id} = ${write.value}: ${detail}`);
+    }
+    for (const waiter of [...this.writeWaiters]) {
+      if (waiter.id === write.id) waiter.settle();
     }
   }
 
@@ -521,6 +736,8 @@ export class MavBoard {
       return;
     }
 
+    this.reportBeyondTable(frame);
+
     try {
       switch (frame.msgid) {
         case 30:
@@ -565,6 +782,7 @@ export class MavBoard {
                 : this.state.reading,
             });
           }
+          this.onParamValue(parameter);
           break;
         }
         case 253: {
@@ -611,7 +829,31 @@ export class MavBoard {
     this.log('warn', `the vehicle sent ${what}`);
   }
 
-  private seenList(): MavSeenMessage[] {    const out: MavSeenMessage[] = [];
+  /** A frame that carries more than this app's copy of the dialect describes.
+   *
+   *  Not a fault and not a warning: the vehicle is simply newer than the table
+   *  this app was built against, which MAVLink is designed to allow - see
+   *  `bytesBeyondTable`. The message decodes from the fields this app knows,
+   *  and this line says so once per message id so that a screen quietly missing
+   *  a field has an explanation on it rather than a silence. Said once and at
+   *  `info` for the same reason `onIssue` says its kinds once: a vehicle
+   *  streaming at 50 Hz would otherwise write this line fifty times a second.
+   */
+  private reportBeyondTable(frame: MavlinkFrame): void {
+    const beyond = bytesBeyondTable(frame);
+    if (beyond === 0 || this.beyondSeen.has(frame.msgid)) return;
+    this.beyondSeen.add(frame.msgid);
+    this.log(
+      'info',
+      `${frame.name} carries ${beyond} bytes past this app's definition of it - ` +
+        `fields its dialect added after the version this app knows. It is read ` +
+        `from the first ${frame.structLength} bytes, and this app will not show ` +
+        `what is in the rest.`,
+    );
+  }
+
+  private seenList(): MavSeenMessage[] {
+    const out: MavSeenMessage[] = [];
     for (const [msgid, count] of this.client.seen) {
       out.push({ msgid, name: mavLayout(msgid)?.name ?? null, count });
     }

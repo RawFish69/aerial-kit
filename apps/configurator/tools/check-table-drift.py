@@ -69,7 +69,13 @@ def main(argv: list[str]) -> int:
     import ak_table  # noqa: E402
 
     stored_path = root / "apps" / "configurator" / "src" / "firmware" / "demo-table.json"
-    stored = json.loads(stored_path.read_text())["parameters"]
+    table = json.loads(stored_path.read_text())
+    # The demo board also models parameters the configurator supports and this
+    # firmware does not have yet. Each one must be named, so a row cannot drift
+    # in unnoticed; the rest must match ak_flight.c exactly and in order.
+    ahead = set(table.get("ahead_of_public_firmware", []))
+    rows = table["parameters"]
+    stored = [row for row in rows if row["name"] not in ahead]
 
     try:
         firmware = ak_table.extract(
@@ -81,7 +87,14 @@ def main(argv: list[str]) -> int:
         return 1
 
     problems: list[str] = []
-    for position, row in enumerate(stored):
+    for name in sorted(ahead - {row["name"] for row in rows}):
+        problems.append(f"{name!r} is listed as ahead of the firmware but has no row")
+    for name in sorted(ahead & {row["name"] for row in firmware}):
+        problems.append(
+            f"{name!r} is listed as ahead of the firmware, but ak_flight.c declares it; "
+            "take it off the list"
+        )
+    for position, row in enumerate(rows):
         if row.get("index") != position:
             problems.append(
                 f"row {position} carries index {row.get('index')}; the file's own "
@@ -149,7 +162,7 @@ def main(argv: list[str]) -> int:
 
     print(
         f"check-table-drift: {len(stored)} row(s) agree with ak_flight.c, "
-        "name and group, index by index"
+        f"name and group, in order; {len(ahead)} more are ahead of this firmware"
     )
     return 0
 

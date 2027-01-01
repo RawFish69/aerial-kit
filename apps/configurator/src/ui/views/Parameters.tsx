@@ -1,6 +1,5 @@
 import { Button, InputGroup, SegmentedControl } from '@blueprintjs/core';
-import { Notice } from '../panels';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Feature, reasonFor } from '../../protocol/features';
 import type { SessionSnapshot } from '../../session/types';
 import { ParametersPanel, type ParameterActions } from '../panels';
@@ -9,12 +8,12 @@ type Filter = 'all' | 'changed' | 'staged';
 
 /**
  * The parameter table with the tools around it: find a row by name or by what
- * it does, narrow to what differs from the build defaults or what is staged,
- * and keep a copy of the board's values in a file.
+ * it does, and narrow to what differs from the build defaults or what is staged.
  *
- * Restoring from a file only **stages** values. Nothing reaches the board until
- * a person presses "Send all staged", and the write gate and range checks apply
- * to a restored value exactly as to a typed one.
+ * **Backing up and restoring is not here.** It was, in a JSON shape this app
+ * made up, and it is on the **Backup** tab now in the firmware's own
+ * `name=value` format — one surface, one format, and a file the console can
+ * read. What is left here is finding and editing.
  */
 export function ParametersView({
   snapshot,
@@ -38,8 +37,6 @@ export function ParametersView({
       onReviewEditsConsumed?.();
     }
   }, [reviewEdits]);
-  const [restoreNote, setRestoreNote] = useState<string | null>(null);
-  const file = useRef<HTMLInputElement>(null);
   const rows = snapshot.parameters;
 
   const counts = useMemo(
@@ -65,56 +62,6 @@ export function ParametersView({
       );
     });
   }, [rows, query, filter, group]);
-
-  const backup = () => {
-    const values: Record<string, string> = {};
-    for (const row of rows) if (row.boardValue !== null && !row.meta?.secret) values[row.name] = row.boardValue;
-    const document = {
-      format: 'aerialkit-parameters/1',
-      product: snapshot.identity?.product ?? null,
-      configHash: snapshot.identity?.configHash ?? null,
-      savedAt: new Date().toISOString(),
-      parameters: values,
-    };
-    const blob = new Blob([JSON.stringify(document, null, 2)], { type: 'application/json' });
-    const link = window.document.createElement('a');
-    link.href = URL.createObjectURL(blob);
-    link.download = `${document.product ?? 'aerialkit'}-parameters-${document.savedAt.slice(0, 19).replace(/[:T]/g, '-')}.json`;
-    link.click();
-    URL.revokeObjectURL(link.href);
-  };
-
-  const restore = async (picked: File) => {
-    try {
-      const parsed = JSON.parse(await picked.text()) as { parameters?: Record<string, unknown> };
-      const values = parsed.parameters;
-      if (values === undefined || typeof values !== 'object' || values === null) {
-        setRestoreNote('That file has no "parameters" object, so nothing was staged.');
-        return;
-      }
-      let staged = 0;
-      const unknown: string[] = [];
-      for (const [name, value] of Object.entries(values)) {
-        const row = rows.find((candidate) => candidate.name === name);
-        if (row === undefined) {
-          unknown.push(name);
-          continue;
-        }
-        const text = String(value);
-        if (text !== row.boardValue) {
-          actions.edit(row.index, text);
-          staged++;
-        }
-      }
-      setFilter(staged > 0 ? 'staged' : 'all');
-      setRestoreNote(
-        `${staged} value${staged === 1 ? '' : 's'} staged from ${picked.name}; nothing is sent until you press “Send all staged”.` +
-          (unknown.length > 0 ? ` ${unknown.length} name${unknown.length === 1 ? '' : 's'} this board does not have: ${unknown.slice(0, 6).join(', ')}${unknown.length > 6 ? '…' : ''}.` : ''),
-      );
-    } catch (error) {
-      setRestoreNote(`That file is not a parameter backup (${String(error)}). Nothing was staged.`);
-    }
-  };
 
   return (
     <div className="params-view">
@@ -145,24 +92,6 @@ export function ParametersView({
             { label: `Staged (${counts.staged})`, value: 'staged' },
           ]}
         />
-        <span className="spacer" />
-        <Button type="button" icon="download" onClick={backup} disabled={rows.length === 0}>
-          Back up to file
-        </Button>
-        <Button type="button" icon="upload" onClick={() => file.current?.click()} disabled={rows.length === 0 || busy}>
-          Restore from file
-        </Button>
-        <input
-          ref={file}
-          type="file"
-          accept="application/json,.json"
-          hidden
-          onChange={(event) => {
-            const picked = event.target.files?.[0];
-            if (picked) void restore(picked);
-            event.target.value = '';
-          }}
-        />
       </div>
 
       <div className="params-summary">
@@ -173,12 +102,6 @@ export function ParametersView({
           }}>Discard all staged</Button>
         )}
       </div>
-
-      {restoreNote !== null && (
-        <Notice intent="none" role="status">
-          {restoreNote}
-        </Notice>
-      )}
 
       {visible.length === 0 && rows.length > 0 ? (
         <p className="empty">

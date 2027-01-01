@@ -1,24 +1,61 @@
 import { Button, HTMLTable } from '@blueprintjs/core';
 import { useCallback, useState, useSyncExternalStore } from 'react';
 
-import { MAV_LIMITATIONS, type MavBoard, type MavSnapshot } from '../session/mavlink';
+import {
+  MAV_LIMITATIONS,
+  type MavBoard,
+  type MavParameter,
+  type MavSnapshot,
+  type MavWrite,
+} from '../session/mavlink';
 import { Panel, fmt } from './panels';
 
 /**
  * A vehicle that is not ours.
  *
  * The third workspace, and the one where what is *missing* matters most. A
- * MAVLink vehicle will accept an arm command, a mode change, a mission upload
- * and a parameter write, and this page offers none of them — not as disabled
- * buttons, which would suggest they are one permission away, but as nothing at
- * all. What is left is a page that watches: what the vehicle says it is, what
- * it is streaming, what it is doing, and what its parameter table contains.
+ * MAVLink vehicle will accept an arm command, a mode change and a mission
+ * upload, and this page offers none of them — not as disabled buttons, which
+ * would suggest they are one permission away, but as nothing at all. What is
+ * left is mostly a page that watches: what the vehicle says it is, what it is
+ * streaming, what it is doing, and what its parameter table contains.
+ *
+ * **It offered no write at all until milestone 13, and now it offers exactly
+ * two** — a telemetry rate, and one named parameter. That is the same trade the
+ * MSP page made, and the sentence that used to stand here ("this page offers
+ * none of them", of a parameter write) is the record of what changed. The
+ * difference from MSP is worth stating on the page as well as in the session:
+ * the armed gate here is *this app's own rule*, not the vehicle's, because
+ * neither ArduPilot 4.7.1 nor PX4 1.17.0 refuses a `PARAM_SET` while armed.
  *
  * The armed banner is the same three states as the other two pages, in the same
  * colours, for the same reason. A vehicle whose heartbeat stopped arriving 30
  * seconds ago is not a disarmed vehicle, and this page refuses to draw it as
- * one.
+ * one. That is also why the gate below is a function of `stale` and not only of
+ * `armed`: the one place on this page where being wrong moves a number the
+ * aircraft acts on is a parameter write.
  */
+
+/**
+ * Why a parameter write is refused right now, or null when it is not.
+ *
+ * Deliberately the same three answers as the MSP page's `writeBlockedBy`, in
+ * the same order, because a person who has learned to read one of these pages
+ * should not have to learn the other. What differs is only where the answer
+ * comes from, and that is the point worth writing down: on MSP the board's own
+ * status frame is an authority on whether it is armed, while here the heartbeat
+ * is a *report* and the refusal is this app declining to send. The session
+ * enforces the same three cases; this function exists so the button can say
+ * which one is in the way before it is pressed.
+ */
+function writeBlockedBy(live: MavSnapshot['live']): string | null {
+  if (live.armed === 'armed') return 'the vehicle is armed';
+  if (live.stale || live.lastSeenMs === null) {
+    return 'the armed state is stale, and stale is not disarmed';
+  }
+  if (live.armed !== 'disarmed') return 'the armed state is unknown';
+  return null;
+}
 
 function useMav(board: MavBoard | null): MavSnapshot | null {
   const subscribe = useCallback(
@@ -54,10 +91,26 @@ export function MavWorkspace({ board }: { board: MavBoard }) {
         ? 'Disarmed'
         : 'Armed state unknown';
 
+  const blocked = writeBlockedBy(live);
+
   const read = async (): Promise<void> => {
     setBusy(true);
     try {
       await board.readParameters();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // The row's own `type` number is deliberately *not* passed down: the session
+  // looks the type up from the value the vehicle itself reported, because a
+  // write declaring a different type than the vehicle holds is a PX4 `param
+  // types mismatch` and an ArduPilot no-op. Threading the row's copy through
+  // here would put a second authority on the wire for no gain.
+  const write = async (id: string, value: number): Promise<void> => {
+    setBusy(true);
+    try {
+      await board.writeParameter(id, value);
     } finally {
       setBusy(false);
     }
@@ -69,7 +122,16 @@ export function MavWorkspace({ board }: { board: MavBoard }) {
     <>
       <div className={`armed ${cls}`}>
         <div className="headline">
-          <span>{word}</span>
+          {/* The space between these two spans is load-bearing, and it is here
+              because its absence was invisible on screen and visible in every
+              extraction of this page's text. Flex `gap` draws a gap; it does not
+              put a character in the DOM, so `innerText` read the two spans
+              together as "Armedfrom a heartbeat 2 s ago" — one glued word, and
+              one that a `\bArmed\b` could not match. That is what made the
+              browser check that asserts this transition fail while the banner
+              was drawing the right thing. The gap is still what a person sees;
+              this is what everything else sees. */}
+          <span>{word}</span>{' '}
           <span className="implication">
             {live.lastSeenMs === null
               ? 'no heartbeat has arrived yet'
@@ -187,22 +249,28 @@ export function MavWorkspace({ board }: { board: MavBoard }) {
           <HTMLTable compact striped className="data-table">
             <tbody>
               {snapshot.parameters.map((parameter) => (
-                <tr key={parameter.id}>
-                  <td className="name">{parameter.id}</td>
-                  <td>{fmt(parameter.value, 6)}</td>
-                  <td className="muted small">
-                    index {parameter.index} of {snapshot.parameters.length}, type {parameter.type}
-                  </td>
-                </tr>
+                <MavParameterRow
+                  key={parameter.id}
+                  parameter={parameter}
+                  total={snapshot.parameters.length}
+                  write={snapshot.writes.filter((item) => item.id === parameter.id).pop() ?? null}
+                  blocked={blocked}
+                  busy={busy}
+                  onWrite={write}
+                />
               ))}
             </tbody>
           </HTMLTable>
         )}
+        <p className="muted small">
+          No writes while armed or while the armed state is unknown. ArduPilot saves a parameter as
+          it is set; a write counts once the vehicle echoes the value.
+        </p>
       </Panel>
 
       <Panel
         title="Telemetry rates"
-        note="the only thing this app sends a vehicle that changes anything"
+        note="a write to the vehicle, and one of the two this page offers"
       >
         <div className="row">
           <label className="small muted">
@@ -230,7 +298,9 @@ export function MavWorkspace({ board }: { board: MavBoard }) {
             </Button>
           ))}
         </div>
-        <p className="muted small">Changes only how often the vehicle reports. Rate 0 is refused.</p>
+        <p className="muted small">
+          Changes only how often the vehicle reports. Rate 0 is refused.
+        </p>
         {snapshot.acks.length > 0 && (
           <HTMLTable compact striped className="data-table">
             <tbody>
@@ -297,6 +367,81 @@ export function MavWorkspace({ board }: { board: MavBoard }) {
         </ol>
       </Panel>
     </>
+  );
+}
+
+/**
+ * One parameter, and the one control on this page that changes the vehicle.
+ *
+ * The outcome cell is the four-fact discipline in a single column, and it is
+ * written so that "pending" cannot be mistaken for "done": a sent-but-unanswered
+ * write says so, and an answered-with-something-else write names both numbers
+ * rather than reporting a failure without saying what the vehicle actually
+ * holds. `disagreed` is the path a genuinely read-only ArduPilot parameter takes
+ * — the write is accepted by the link, refused by the parameter, and the
+ * vehicle answers with its old value — which is exactly the case a page that
+ * only showed "sent" would lose.
+ */
+function MavParameterRow({
+  parameter,
+  total,
+  write,
+  blocked,
+  busy,
+  onWrite,
+}: {
+  parameter: MavParameter;
+  total: number;
+  write: MavWrite | null;
+  blocked: string | null;
+  busy: boolean;
+  onWrite: (id: string, value: number) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState('');
+  const parsed = Number(draft.trim());
+  const canWrite =
+    blocked === null && !busy && draft.trim() !== '' && Number.isFinite(parsed);
+
+  return (
+    <tr>
+      <td className="name">{parameter.id}</td>
+      <td>{fmt(parameter.value, 6)}</td>
+      <td className="muted small">
+        index {parameter.index} of {total}, type {parameter.type}
+      </td>
+      <td>
+        <input
+          type="text"
+          value={draft}
+          placeholder={fmt(parameter.value, 6)}
+          aria-label={`new value for ${parameter.id}`}
+          onChange={(event) => setDraft(event.target.value)}
+        />
+        <Button
+          type="button"
+          disabled={!canWrite}
+          title={blocked ?? undefined}
+          onClick={() => void onWrite(parameter.id, parsed)}
+        >
+          Write
+        </Button>
+      </td>
+      <td className="muted small">
+        {write === null ? null : write.outcome === 'pending' ? (
+          <span className="unknown">sent, and the vehicle has not answered yet</span>
+        ) : write.outcome === 'agreed' ? (
+          <span className="good">the vehicle agreed: {fmt(write.value, 6)}</span>
+        ) : write.outcome === 'disagreed' ? (
+          // Not an error and not a success: the vehicle took the frame and kept
+          // its own value, which on ArduPilot is what a read-only parameter does.
+          <span className="unknown">
+            the vehicle kept its own value — {write.detail}
+          </span>
+        ) : (
+          <span className="unknown">not sent — {write.detail}</span>
+        )}
+      </td>
+    </tr>
   );
 }
 

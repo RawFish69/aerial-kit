@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { LiveView } from '../../session/types';
+import { motorLevel } from '../units';
 import { buildAirframe } from './airframes';
 
 /**
@@ -19,7 +20,6 @@ import { buildAirframe } from './airframes';
 const DEG = Math.PI / 180;
 
 /** STATUS carries each motor output as one byte, 0 to 254 (main.c scales by 254). */
-const MOTOR_FULL = 254;
 
 /** jsdom (the unit tests' browser) has no canvas or WebGL and logs an error for
  *  every attempt; the views draw nothing there instead. */
@@ -262,7 +262,7 @@ function Scene({
       pivot.quaternion.copy(current);
 
       model.props.forEach((prop, i) => {
-        const reported = Math.max(0, Math.min(MOTOR_FULL, t.motors[i] ?? 0)) / MOTOR_FULL;
+        const reported = motorLevel(t.motors[i] ?? 0);
         const level = t.spinPreview ? Math.max(reported, 0.35) : reported;
         if (level > 0 && !reduceMotion) prop.rotateY((model.spins[i] ?? 1) * level * dt * 60);
         // The disc fills in as a prop speeds up, the way a spinning prop reads.

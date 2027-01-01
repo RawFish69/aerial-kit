@@ -22,6 +22,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
@@ -44,6 +45,21 @@ ANALOG = 110
 CLI_SETTING = 0x3010
 CLI_SETTING_INFO = 0x3011
 
+# Betaflight's v1 flash-write command -- and INAV's too, the same number.
+EEPROM_WRITE = 250
+
+# INAV's settings commands, from its `msp_protocol_v2_common.h`. **These are
+# not Betaflight's under other numbers**: the value crosses as its native
+# binary width rather than as `name = value` text, the description is a binary
+# struct rather than a windowed string, and the write is answered with an empty
+# ACK that says nothing about the value. INAV answers none of 0x3010/0x3011.
+COMMON_SETTING = 0x1003
+COMMON_SET_SETTING = 0x1004
+COMMON_SETTING_INFO = 0x1007
+
+# The one setting both variants have, and the type both agree it is.
+SETTING = "failsafe_throttle"
+
 
 def crc8_dvb_s2(data):
     """Poly 0xD5, init 0 -- Betaflight's `crc8_calc`."""
@@ -56,11 +72,14 @@ def crc8_dvb_s2(data):
 
 
 def request_v1(command, payload=b""):
-    value = (len(payload) + 1) & 0xFF
+    # Size is the payload's length alone (Betaflight's mspHeaderV1_t {size,
+    # cmd}); this, msp.py, the fake board and msp.ts all had length + 1 until
+    # 2026-10-06, so the fixtures agreed with each other and with no board.
+    value = len(payload) & 0xFF
     value ^= command
     for byte in payload:
         value ^= byte
-    return b"$M<" + bytes([len(payload) + 1, command]) + payload + bytes([value])
+    return b"$M<" + bytes([len(payload), command]) + payload + bytes([value])
 
 
 def request_v2(function, payload=b""):
@@ -107,7 +126,7 @@ def read_reply(stream, is_v2):
     size = expect(stream, 1)
     if size is None:
         return None
-    body = expect(stream, size[0] + 1)
+    body = expect(stream, size[0] + 2)         # command, payload, checksum
     if body is None:
         return None
     return magic + size + body
@@ -116,10 +135,12 @@ def read_reply(stream, is_v2):
 class Board:
     """The stand-in, as a subprocess that answers one request at a time."""
 
-    def __init__(self, path, inav=False):
+    def __init__(self, path, inav=False, arm_after=None):
         command = [sys.executable, path]
         if inav:
             command.append("--inav")
+        if arm_after is not None:
+            command += ["--arm-after", str(arm_after)]
         # Unbuffered, and that is not a performance choice. `expect()` waits on
         # the file descriptor with `select`, and a `BufferedReader` in front of
         # that descriptor reads *ahead*: the bytes for a frame are in Python's
@@ -149,7 +170,7 @@ def hexed(frame):
     return frame.hex() if frame is not None else None
 
 
-def capture(board, note):
+def capture(board, note, inav=False):
     """Every read a window does, in the order it does them."""
     out = {}
 
@@ -189,17 +210,35 @@ def capture(board, note):
     # The settings half. A v2 command is 16 bits wide, which is why these are
     # not above with the others -- 0x3010 does not fit under an 8-bit command.
     #
-    # The two requests do *not* take the name the same way, and the first draft
-    # sent both with a trailing NUL. `MSP2_CLI_SETTING` takes the bare text --
-    # the board strips whitespace, not NUL, so a copied-over terminator asks
-    # for a setting whose name has a NUL in it and gets a refusal.
-    # `MSP2_CLI_SETTING_INFO` is the one that is `name\0` plus a u16 offset.
-    one("setting_known", request_v2(CLI_SETTING, b"failsafe_throttle"), True,
-        text="ask a setting by name; the board answers 'name = value'")
-    one("setting_info_known", request_v2(CLI_SETTING_INFO, b"failsafe_throttle\x00"), True,
-        text="the same name's description: pgn, type, min, max, default")
-    one("setting_absent", request_v2(CLI_SETTING, b"no_such_setting_at_all"), True,
-        text="a name the board does not have -- a refusal, not an empty answer")
+    # **The two variants are not the same protocol under two name lists.** This
+    # used to send `MSP2_CLI_SETTING` to both and pass, because the stand-in was
+    # one board wearing two hats: it answered Betaflight's command in INAV mode
+    # too. Reading the pinned sources showed that is not what either firmware
+    # does -- INAV has no 0x3010 handler and answers it with silence -- so the
+    # stand-in now declines it, and this capture has to speak each family's own
+    # commands. A fixture capture that agrees with a client about a protocol
+    # neither of them speaks is worth less than no fixture at all.
+    if inav:
+        # INAV's setting name is NUL-terminated here, unlike Betaflight's.
+        one("setting_known", request_v2(COMMON_SETTING, b"failsafe_throttle\x00"), True,
+            text="ask a setting by name; the value comes back in its native width")
+        one("setting_info_known", request_v2(COMMON_SETTING_INFO, b"failsafe_throttle\x00"), True,
+            text="the same name's descriptor: pgn, type, section, mode, min, max, index")
+        one("setting_absent", request_v2(COMMON_SETTING, b"no_such_setting_at_all\x00"), True,
+            text="a name the board does not have -- a refusal, not an empty answer")
+    else:
+        # The two requests do *not* take the name the same way, and the first
+        # draft sent both with a trailing NUL. `MSP2_CLI_SETTING` takes the bare
+        # text -- the board strips whitespace, not NUL, so a copied-over
+        # terminator asks for a setting whose name has a NUL in it and gets a
+        # refusal. `MSP2_CLI_SETTING_INFO` is the one that is `name\0` plus a
+        # u16 offset.
+        one("setting_known", request_v2(CLI_SETTING, b"failsafe_throttle"), True,
+            text="ask a setting by name; the board answers 'name = value'")
+        one("setting_info_known", request_v2(CLI_SETTING_INFO, b"failsafe_throttle\x00"), True,
+            text="the same name's description: pgn, type, min, max, default")
+        one("setting_absent", request_v2(CLI_SETTING, b"no_such_setting_at_all"), True,
+            text="a name the board does not have -- a refusal, not an empty answer")
 
     out["_captured"] = {
         "from": "firmware/tools/msp_fake_board.py",
@@ -207,6 +246,90 @@ def capture(board, note):
         "protocol": "MSP v1 for state, MSP v2 for settings",
     }
     return out
+
+
+def capture_write(fake, key, text, steps, inav=False, arm_after=None):
+    """One write case, from a board in its *starting* state.
+
+    Every case gets a fresh board, and that is not tidiness. A write changes
+    what the board holds, so cases captured from one process would bake in the
+    order they happen to be listed in: the second case's "before" would be the
+    first case's "after", and a test replaying the second alone would be told
+    the board started somewhere it never started. A fixture has to mean the
+    same thing on its own as it does in sequence.
+
+    `steps` is the whole exchange, and the *last* reply is what is kept. Most
+    cases are one frame; the read-back case is a write followed by a read,
+    because on INAV the write's own reply is an empty ACK and the read is the
+    only thing that can say what the board holds.
+    """
+    board = Board(fake, inav=inav, arm_after=arm_after)
+    try:
+        if arm_after is not None:
+            # The stand-in arms itself on a timer, so the bit is set when the
+            # question arrives rather than at the moment it starts.
+            time.sleep(arm_after + 0.1)
+        reply = None
+        for frame, is_v2 in steps:
+            reply = board.ask(frame, is_v2)
+            if reply is None:
+                raise SystemExit("the stand-in did not answer %s" % key)
+        return {"note": text, "request": hexed(steps[-1][0]), "reply": hexed(reply)}
+    finally:
+        board.close()
+
+
+def write_cases(inav):
+    """The write half, as `key -> (note, frame, is_v2, arm_after)`.
+
+    Both families are here because both are on the wire and only one of them
+    can be checked by looking at the reply. Betaflight answers a set with the
+    value it now holds, so the echo *is* the read-back; INAV answers with an
+    empty ACK that says nothing, and the client has to re-read. A capture that
+    only had the easy family would let a client that assumes an ACK is proof
+    pass every test and then silently misreport a real INAV board.
+    """
+    setter = COMMON_SET_SETTING if inav else CLI_SETTING
+    reader = COMMON_SETTING if inav else CLI_SETTING
+    # INAV crosses the value in its native width; Betaflight crosses `name = value`.
+    good = (b"failsafe_throttle\x00" + (1200).to_bytes(2, "little")) if inav \
+        else b"failsafe_throttle = 1200"
+    bad = (b"failsafe_throttle\x00" + (9999).to_bytes(2, "little")) if inav \
+        else b"failsafe_throttle = 9999"
+    back = b"failsafe_throttle\x00" if inav else b"failsafe_throttle"
+    return {
+        "setting_write": (
+            "a write, answered with what the board holds -- or in INAV's case, "
+            "with nothing at all, which is why the read-back exists",
+            [(request_v2(setter, good), True)], None,
+        ),
+        "setting_read_after_write": (
+            "the same setting read back after that write -- the board really "
+            "does hold 1200 now, so a read-back can agree or disagree with a "
+            "captured fact rather than with the app's own optimism",
+            [(request_v2(setter, good), True), (request_v2(reader, back), True)], None,
+        ),
+        "setting_write_refused": (
+            "the same write with a value outside the board's own range -- the "
+            "board refuses rather than clamping to a number nobody asked for",
+            [(request_v2(setter, bad), True)], None,
+        ),
+        "eeprom_write": (
+            "put the running configuration into flash -- a separate command, "
+            "never a side effect of a write",
+            [(request_v1(EEPROM_WRITE), False)], None,
+        ),
+        "eeprom_write_refused": (
+            "the same command on an armed board, which both firmwares refuse in "
+            "their own code -- and the refusal is a frame, not silence",
+            [(request_v1(EEPROM_WRITE), False)], 0.01,
+        ),
+        "status_armed": (
+            "the arming flags with the armed bit set -- the gate reads this and "
+            "nothing else",
+            [(request_v1(STATUS), False)], 0.01,
+        ),
+    }
 
 
 def main():
@@ -222,9 +345,12 @@ def main():
     for variant, inav in (("betaflight", False), ("inav", True)):
         board = Board(args.fake_board, inav=inav)
         try:
-            every[variant] = capture(board, "%s stand-in" % variant)
+            every[variant] = capture(board, "%s stand-in" % variant, inav=inav)
         finally:
             board.close()
+        for key, (note, steps, arm_after) in write_cases(inav).items():
+            every[variant][key] = capture_write(
+                args.fake_board, key, note, steps, inav=inav, arm_after=arm_after)
 
     # The two variants must actually differ, or the capture has proved nothing
     # about the string that selects a setting-name table.
