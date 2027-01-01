@@ -120,7 +120,8 @@ what sets `busy` back to zero so the next frame can be handed over.
 ## Bidirectional DShot: speed back from the ESC
 
 Off by default. `set dshot_bidir 1` turns it on for the Feather F405; `save`
-keeps it. The ESP32 boards refuse it (below). **It has only been checked on a
+keeps it. `AERIALKIT_F405` does not offer it, although it has the same motor pads,
+and the ESP32 boards refuse it (below). **It has only been checked on a
 host. No board has driven an ESC this way and no waveform has been measured.**
 
 The ESC has to be set to the same mode. One that is not rejects every frame, so

@@ -2,11 +2,12 @@
 
 [Source and quick start](../firmware/README.md) - [Web configurator](web-configurator.md)
 
-AK firmware is the custom flight-controller runtime in `firmware/`. This public tree includes five profiles:
+AK firmware is the custom flight-controller runtime in `firmware/`. This public tree includes six profiles:
 
 | Target | Build | Hardware status |
 | --- | --- | --- |
 | Feather F405 (`FEATHER_F405`) | ARM GNU Toolchain + Make | Pin map and LSM6DSO support; verify the physical sensor/address/wiring on your board |
+| WeAct STM32F405RGT6 core board (`AERIALKIT_F405`) | ARM GNU Toolchain + Make | Builds and passes the image check; see `firmware/src/boards/AERIALKIT_F405/board.h` for the pins and what has been checked on a board |
 | ESP32 devkit (`ESP32DEV`) | ESP-IDF | ESP32 runtime port; physical devkit validation remains separate from recorded emulator results |
 | ESP32-C3 and S3 devkits (`ESP32C3DEV`, `ESP32S3DEV`) | ESP-IDF | Same port; built in CI, not run on hardware |
 
