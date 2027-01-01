@@ -53,6 +53,18 @@ same body frame: *"Body axes are FRD (x-forward, y-right, z-down) — the standa
 convention for the alpha/beta/lift/drag formulas below"*
 (`aerial_kit/dynamics/fixed_wing.py:3`).
 
+**The accelerometer is the gravity direction, not what a chip reports.** A chip
+measures specific force: +1 g on the axis that points up. The line above is the
+opposite sign, because the estimator reads `accel` as "down"
+(`ak_estimator.c`, `est_body_up()`). The two differ by a minus sign that no
+alignment can supply (a proper rotation never flips handedness), so **every IMU
+driver negates the accelerometer on the way out** and nothing else does
+(`src/core/sensors/ak_imu.h`). Without it a real chip is read upside down: pitch
+and yaw mirrored at zero alignment, and a level board reading as roll 180 at the
+alignment that is right for the gyro. A source that is not a chip (a simulator's
+plant, the self-test's synthetic samples) crosses at the contract's sign and must
+not be negated. `make check-imu` reads every driver with a chip's sign.
+
 **Sign conventions that are part of the contract**, because they are the ones a
 reader guesses wrong:
 

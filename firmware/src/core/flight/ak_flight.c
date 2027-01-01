@@ -491,6 +491,7 @@ void ak_flight_default_config(ak_flight_config_t *cfg)
     cfg->wing_descend_bank_deg = 30.0f;
     cfg->wing_descend_pitch_deg = 8.0f;
     cfg->wing_descend_throttle = 0.15f;
+    cfg->wing_cruise_mps = AK_WING_CRUISE_DEFAULT_M_S;
 }
 
 static void outputs_safe(ak_outputs_t *out)
@@ -1487,6 +1488,7 @@ void ak_flight_step(ak_flight_t *flight, const ak_imu_sample_t *imu,
         flight->est.in_flight = flight->state != AK_FLIGHT_DISARMED;
         flight->est.fixed_wing =
             flight->mixer != 0 && flight->mixer->fixed_wing;
+        flight->est.cruise_m_s = flight->cfg.wing_cruise_mps;
         /* A wing with its motors stopped has a launch, or a climb away, to
          * come. The outputs are the last pass's, which is soon enough. */
         if (flight->est.fixed_wing &&
@@ -2041,6 +2043,10 @@ unsigned ak_flight_param_table(ak_flight_t *flight, ak_param_t *items,
                 "receiver channel that selects velocity hold (0 = none)",
                 &flight->rc_cfg.velocity_channel, 0u, AK_RC_CHANNELS,
                 AK_PARAM_GROUP_RECEIVER);
+    n = add_float(items, n, "wing_cruise_mps",
+                  "fixed wing without GPS: assumed air speed, m/s; unverified "
+                  "until measured, see docs/06-console.md",
+                  &cfg->wing_cruise_mps, 1, 5.0f, 60.0f, AK_PARAM_GROUP_AIRFRAME);
 
     return n;
 }

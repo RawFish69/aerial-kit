@@ -147,6 +147,73 @@ static void signal_loss(void)
           "signal loss while aligning");
 }
 
+/* One frame with the given throttle, good or with a wrong checksum. */
+static void one_frame(rig_t *r, uint16_t throttle, int good)
+{
+    uint32_t edges[AK_ESC_DSHOT_EDGES];
+    uint16_t word = (uint16_t)(throttle << 5);
+
+    word |= (uint16_t)(((word >> 4) ^ (word >> 8) ^ (word >> 12)) & 0x0Fu);
+    if (!good) {
+        word ^= 1u;
+    }
+    rig_frame_edges(word, 600u, r->now * 40u, edges);
+    ak_esc_on_edges(&r->esc, r->now, edges, RIG_CAPTURE_HZ);
+}
+
+/* A link that mostly fails its checksum is not trusted. */
+static void bad_link(void)
+{
+    rig_t r;
+    uint16_t held;
+
+    /* After a rejected frame, a higher throttle needs three good ones; a
+     * lower one is taken at once. */
+    running(&r);
+    r.link_on = 0;
+    held = r.esc.throttle;
+    one_frame(&r, 1500u, 0);
+    one_frame(&r, 1500u, 1);
+    one_frame(&r, 1500u, 1);
+    CHECK(r.esc.throttle == held, "raised after %u good frames",
+          r.esc.good_frames);
+    one_frame(&r, 1500u, 1);
+    CHECK(r.esc.throttle == 1500u, "not raised: %u", r.esc.throttle);
+    one_frame(&r, 1500u, 0);
+    one_frame(&r, 100u, 1);
+    CHECK(r.esc.throttle == 100u, "not lowered: %u", r.esc.throttle);
+
+    /* Two bad frames in three: tolerated. */
+    running(&r);
+    r.link_on = 0;
+    for (unsigned i = 0u; i < 600u; i++) {
+        one_frame(&r, 600u, i % 3u == 2u);
+        rig_run_ms(&r, 1u);
+    }
+    CHECK(r.esc.state == AK_ESC_RUN && !r.esc.link_bad, "state %d score %u",
+          r.esc.state, r.esc.link_errors);
+
+    /* Seven in eight: the link is lost, although good frames keep coming, and
+     * their throttle is not applied. */
+    running(&r);
+    r.link_on = 0;
+    held = r.esc.throttle;
+    for (unsigned i = 0u; i < 200u; i++) {
+        one_frame(&r, i < 50u ? held : 2047u, i % 8u == 7u);
+        rig_run_ms(&r, 1u);
+    }
+    CHECK(r.esc.state == AK_ESC_DISARMED &&
+              r.esc.fault == AK_ESC_FAULT_SIGNAL_LOST && rig_bridge_off(&r),
+          "state %d fault %d", r.esc.state, r.esc.fault);
+    CHECK(r.esc.throttle == 0u, "throttle %u", r.esc.throttle);
+
+    /* A clean link recovers and arms as usual. */
+    rig_throttle(&r, 0u);
+    r.link_on = 1;
+    rig_run_ms(&r, 400u);
+    CHECK(r.esc.state == AK_ESC_IDLE, "did not re-arm: state %d", r.esc.state);
+}
+
 static void protections(void)
 {
     rig_t r;
@@ -247,6 +314,7 @@ int main(void)
 {
     arming();
     signal_loss();
+    bad_link();
     protections();
     zero_throttle_and_config();
     return check_result("test_safety");

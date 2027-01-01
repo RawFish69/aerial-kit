@@ -27,7 +27,9 @@ typedef struct {
     double prop_nm;     /* load torque = prop_nm * w^2 */
 } motor_t;
 
-typedef struct {
+typedef struct rig rig_t;
+
+struct rig {
     ak_esc_t esc;
     motor_t m;
 
@@ -71,7 +73,13 @@ typedef struct {
     double angle_err_abs;
     unsigned angle_count;
     int last_state;
-} rig_t;
+    unsigned peak_duty; /* most duty the bridge was given while driven */
+
+    /* fault injection, each optional */
+    int (*bemf_hook)(rig_t *r, int above);   /* <0: the sample is lost */
+    int (*sense_hook)(rig_t *r, ak_esc_sense_t *s);      /* 0: lost */
+    int (*frame_hook)(rig_t *r, uint32_t *edges);        /* 0: lost */
+};
 
 #define RIG_TRUE_MA INT32_MIN /* force_ma: report the real current */
 

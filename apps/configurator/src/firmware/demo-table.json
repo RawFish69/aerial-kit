@@ -556,6 +556,18 @@
       "group": 4,
       "value": "0",
       "default": "0"
+    },
+    {
+      "index": 46,
+      "name": "wing_cruise_mps",
+      "help": "fixed wing without GPS: assumed air speed, m/s; unverified until measured, see docs/06-console.md",
+      "type": "float",
+      "decimals": 1,
+      "min": 5.0,
+      "max": 60.0,
+      "group": 5,
+      "value": "20.0",
+      "default": "20.0"
     }
   ]
 }
