@@ -14,6 +14,7 @@ void ak_rc_default_config(ak_rc_config_t *cfg)
     cfg->mode_channel = (uint32_t)AK_RC_MODE + 1u;
     cfg->velocity_channel = 0;
     cfg->manual_channel = 0u;
+    cfg->ctrl_channel = 0u;
 }
 
 /* A switch channel the configuration names, as an index, or -1 when it names
@@ -136,6 +137,7 @@ int ak_rc_decode(const ak_rc_input_t *input, const ak_rc_config_t *cfg,
     out->angle_mode = 0;
     out->velocity_mode = 0;
     out->manual = 0;
+    out->ctrl_switch = -1;
     out->arm_request = 0;
 
     if (!input->valid) {
@@ -192,5 +194,13 @@ int ak_rc_decode(const ak_rc_input_t *input, const ak_rc_config_t *cfg,
     out->velocity_mode =
         !out->manual && velocity >= 0 && velocity != mode &&
         input->channel[velocity] > cfg->mode_threshold;
+    const int ctrl = (cfg->ctrl_channel == cfg->arm_channel ||
+                      cfg->ctrl_channel == cfg->mode_channel ||
+                      cfg->ctrl_channel == cfg->velocity_channel ||
+                      cfg->ctrl_channel == cfg->manual_channel)
+                         ? -1
+                         : switch_index(cfg->ctrl_channel, 0u);
+    out->ctrl_switch =
+        ctrl < 0 ? -1 : (input->channel[ctrl] > cfg->mode_threshold ? 1 : 0);
     return 1;
 }

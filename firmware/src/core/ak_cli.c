@@ -767,6 +767,31 @@ static void print_status(ak_cli_t *cli)
 
     cli->io.out("state:     %s\n",
                 ak_flight_state_name(ak_flight_state(flight)));
+    /* The controller slot and its supervisor: which
+     * controller drives, and - when it is not the PID - what the supervisor
+     * says, with the last trip's reason kept after a re-enable. */
+    if (flight->ctrl_shadow_ptr != 0 || flight->cfg.ctrl_shadow != 0u) {
+        /* The shadow: stepped and logged, never flown. */
+        cli->io.out("shadow:    %s%s\n",
+                    flight->ctrl_shadow_ptr != 0
+                        ? flight->ctrl_shadow_ptr->name
+                        : ak_ctrl_name(flight->cfg.ctrl_shadow - 1u),
+                    flight->ctrl_shadow_ptr != 0 ||
+                            ak_ctrl_built(flight->cfg.ctrl_shadow - 1u)
+                        ? ", logged beside the active controller"
+                        : " - not built, so not stepped");
+    }
+    if (flight->ctrl_active == 0) {
+        cli->io.out("control:   pid (supervisor idle)\n");
+    } else {
+        cli->io.out("control:   %s, supervisor %s, %u trip(s)%s%s\n",
+                    flight->ctrl_active->name,
+                    ak_sup_state_name(flight->sup.state),
+                    (unsigned)flight->sup.trips,
+                    flight->sup.trips ? ", last: " : "",
+                    flight->sup.trips ? ak_sup_reason_name(flight->sup.reason)
+                                      : "");
+    }
     if (cli->io.now_ms != 0) {
         cli->io.out("uptime:    %u ms\n", cli->io.now_ms());
     }

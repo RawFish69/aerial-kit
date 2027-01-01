@@ -20,7 +20,7 @@ from akproto import (Client, HELLO, LOG_FIELDS, LOG_INFO, LOG_SOURCES, LOG_STREA
                      LOG_STREAM_DONE, LOG_STREAM_MAX_HZ,
                      LOG_STREAM_RECORD, OUTPUT_INFO, OUTPUT_INFO_OK,
                      OUTPUT_MOTOR, LOG_RECORD_BYTES, LOG_RECORD_V2_BYTES,
-                     LOG_RECORD_V3_BYTES, parse_log_record,
+                     LOG_RECORD_V3_BYTES, LOG_RECORD_V4_BYTES, parse_log_record,
                      OUTPUT_SERVO, OUTPUT_TEST, OUTPUT_TEST_ARMED,
                      OUTPUT_TEST_HOLD, OUTPUT_TEST_NO_OP, OUTPUT_TEST_NO_OUTPUT,
                      OUTPUT_TEST_OK, OUTPUT_TEST_STOP, OUTPUT_TEST_STOPPED,
@@ -263,28 +263,34 @@ def check_sensor_replies():
 
 
 def check_record_versions():
-    """A record's length is its version: 87, 66 and 51 decode, nothing else.
+    """A record's length is its version: 91, 87, 66 and 51 decode, nothing else.
 
-    The simulator only speaks version 4, so the older lengths are checked here
-    on the bytes of a version 4 record cut to them - which is exactly what an
+    The simulator only speaks version 5, so the older lengths are checked here
+    on the bytes of a version 5 record cut to them - which is exactly what an
     older board sends, because every version appended to the one before."""
     body = bytes(range(1, LOG_RECORD_BYTES + 1))
     full = parse_log_record(b"\0" + body)
+    v4 = parse_log_record(b"\0" + body[:LOG_RECORD_V4_BYTES])
     v3 = parse_log_record(b"\0" + body[:LOG_RECORD_V3_BYTES])
     v2 = parse_log_record(b"\0" + body[:LOG_RECORD_V2_BYTES])
-    expect("a version 4 record fills every column",
+    expect("a version 5 record fills every column",
            len(full) == len(LOG_FIELDS) and "" not in full)
+    expect("a version 4 record decodes to the same first 49 columns and "
+           "leaves the supervisor's five empty",
+           v4[:49] == full[:49] and v4[49:] == [""] * 5)
     expect("a version 3 record decodes to the same first 35 columns and "
-           "leaves the controller's fourteen empty",
-           v3[:35] == full[:35] and v3[35:] == [""] * 14)
-    expect("a version 2 record leaves the last 23 empty",
-           v2[:26] == full[:26] and v2[26:] == [""] * 23)
-    try:
-        parse_log_record(b"\0" + body[:70])
-        cut = False
-    except IOError:
-        cut = True
-    expect("a record cut between versions is a fault, not a version", cut)
+           "leaves the last nineteen empty",
+           v3[:35] == full[:35] and v3[35:] == [""] * 19)
+    expect("a version 2 record leaves the last 28 empty",
+           v2[:26] == full[:26] and v2[26:] == [""] * 28)
+    cut_ok = True
+    for length in (70, 89):
+        try:
+            parse_log_record(b"\0" + body[:length])
+            cut_ok = False
+        except IOError:
+            pass
+    expect("a record cut between versions is a fault, not a version", cut_ok)
 
 
 def check_reply_shapes():
@@ -488,7 +494,7 @@ def main():
     # the rate curve and TPA, to 62 with RC smoothing, and to 69 with the
     # setpoint-speed feed-forward, to 74 with D_MAX, and to 77 with
     # anti-gravity.
-    expect("and reports the parameter table", count == 77)
+    expect("and reports the parameter table", count == 86)
 
     # ---- the capability word, on the stand-in -----------------------------
     #
@@ -623,7 +629,7 @@ def main():
            first[LOG_FIELDS.index("notch_hz_z")] == "257" and
            first[LOG_FIELDS.index("notch_engaged_x")] == "1" and
            last[LOG_FIELDS.index("gyro_fx")] == "95")
-    # And version 4's tail past that (roadmap 4.1), by name for the same
+    # And version 4's tail past that, by name for the same
     # reason: the controller's columns are what a tuning session reads, and the
     # clock is the one field wider than 16 bits that a decoder could truncate.
     col = {name: LOG_FIELDS.index(name) for name in LOG_FIELDS}
@@ -638,9 +644,18 @@ def main():
            == ["-7", "9", "-11"] and
            [first[col[n]] for n in ("d_roll", "d_pitch", "d_yaw")]
            == ["3", "-127", "127"] and
-           first[col["vbat_mv"]].strip() == "15987" and
+           first[col["vbat_mv"]] == "15987" and
            last[col["time_us"]] == "4020123" and
-           last[col["vbat_mv"]].strip() == "15992")
+           last[col["vbat_mv"]] == "15992")
+    # And version 5's past that: the supervisor's byte unpacked
+    # into its two halves, and the shadow's torques with both saturations, by
+    # name for the same reason.
+    expect("and the supervisor and shadow columns decode past version 4's end",
+           first[col["sup_state"]] == "2" and first[col["sup_reason"]] == "6" and
+           [first[col[n]] for n in ("shadow_roll", "shadow_pitch")]
+           == ["-128", "127"] and
+           first[col["shadow_yaw"]].strip() == "-21" and
+           last[col["shadow_yaw"]].strip() == "-26")
 
     # The log in flash, over the same two commands: this is the whole path a
     # tool uses to pull the log that survived the crash - source, count, and

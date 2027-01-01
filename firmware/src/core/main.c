@@ -75,8 +75,9 @@
  * programmed one at a time, so this is the rate at which the writing fits in
  * a 1 kHz loop without the loop noticing; the region is four 128 KB sectors -
  * six until the configuration took one for a second bank and the image took
- * another - so it holds about 18 minutes at this rate (22 until log version 4
- * grew the slot to 96 bytes on 2026-10-05).
+ * another - so it holds about 17 minutes at this rate (18 until log version 5
+ * grew the slot to 104 bytes with log version 5, and 22 until log version 4 grew it
+ * to 96).
  *
  * That duration said "a bit under an hour" until 2026-10-02, which was the
  * arithmetic of a different part: eighteen thousand records over six sectors at
@@ -1207,7 +1208,7 @@ static void log_iteration(uint32_t now)
     }
 
     /*
-     * And where the notches have moved to (roadmap 2.4). The two gyro triples
+     * And where the notches have moved to. The two gyro triples
      * above are the same quantity either side of the chain - the driver's
      * reading and what the controller flew on - and subtracting one from the
      * other in a spreadsheet is what the chain's own contribution looks like.
@@ -1216,7 +1217,7 @@ static void log_iteration(uint32_t now)
     ak_flight_log_notch(&flight, record.notch_hz, record.notch_engaged);
 
     /*
-     * And the controller (roadmap 4.1): the sample's own timestamp, what the
+     * And the controller: the sample's own timestamp, what the
      * rate loop was asked for and the three terms it answered with, the pack,
      * and the mode switch. A pack this board cannot measure is 0 with its flag
      * clear, never a voltage a reader would take for an empty battery.
@@ -1235,6 +1236,11 @@ static void log_iteration(uint32_t now)
     if (decoded && cmd.manual) {
         record.flags |= AK_LOG_MANUAL;
     }
+    /* And the controller slot: the supervisor's
+     * state and reason, and the shadow's answer with the flags that say
+     * whether it means anything. */
+    ak_flight_log_supervisor(&flight, &record.supervisor, record.shadow_torque,
+                             &record.flags);
 
     ak_log_push(&blackbox, &record);
     /* Every tenth of the fast log's records: the long one is about what
@@ -1556,6 +1562,11 @@ static void arm_block_words(ak_arm_block_t block, const ak_arm_state_t *state)
     case AK_ARM_SWITCH_HELD:
         pf_write("the arm switch was already on: off, then on");
         break;
+    case AK_ARM_CONTROLLER:
+        pf_write("ctrl_active selects ");
+        pf_write(ak_ctrl_name(flight.cfg.ctrl_active));
+        pf_write(", which this build cannot fly: set ctrl_active 0 (pid)");
+        break;
     case AK_ARM_THROTTLE:
         pf_write("the throttle is at ");
         pf_int((int)(state->throttle * 100.0f + 0.5f));
@@ -1625,7 +1636,7 @@ static void arm_list_report(ak_printf_fn out)
     unsigned count = 0u;
 
     ak_flight_arm_state(&flight, &cmd, &state);
-    for (unsigned b = 1u; b <= (unsigned)AK_ARM_SWITCH_HELD; b++) {
+    for (unsigned b = 1u; b <= (unsigned)AK_ARM_LAST; b++) {
         if ((state.flags & AK_ARM_FLAG((ak_arm_block_t)b)) != 0u) {
             count++;
         }
@@ -1644,7 +1655,7 @@ static void arm_list_report(ak_printf_fn out)
         count == 1u ? "thing is" : "things are",
         state.requested ? "" : " before it is asked to arm");
 
-    for (unsigned b = 1u; b <= (unsigned)AK_ARM_SWITCH_HELD; b++) {
+    for (unsigned b = 1u; b <= (unsigned)AK_ARM_LAST; b++) {
         ak_arm_block_t block = (ak_arm_block_t)b;
 
         if ((state.flags & AK_ARM_FLAG(block)) == 0u) {
@@ -6035,6 +6046,10 @@ int ak_firmware_main(void)
      */
     ak_perf_init();
     ak_flight_phase_hook(flight_phase);
+    /* The supervisor's clock: a controller's step is timed
+     * against sup_deadline_us with the same microsecond counter the flight
+     * path stamps its samples with. */
+    ak_flight_clock_hook(ak_time_us);
 
     ak_flight_init(&flight, &ak_mixer_quad_x);
     /*

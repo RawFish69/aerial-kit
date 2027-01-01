@@ -262,6 +262,7 @@ ARM_BLOCKS = {
     7: "not level",
     8: "no imu",
     9: "switch held",
+    10: "controller",
 }
 
 
@@ -899,16 +900,23 @@ LOG_FIELDS = ["time_ms", "gyro_x", "gyro_y", "gyro_z", "accel_x", "accel_y",
               # spells them, for the same reason as above.
               "time_us", "setpoint_roll", "setpoint_pitch", "setpoint_yaw",
               "p_roll", "p_pitch", "p_yaw", "i_roll", "i_pitch", "i_yaw",
-              "d_roll", "d_pitch", "d_yaw", "vbat_mv"]
+              "d_roll", "d_pitch", "d_yaw", "vbat_mv",
+              # Version 5's tail: the supervisor's state and the
+              # reason it last tripped, unpacked from its one byte the way
+              # `log dump` unpacks it, and the shadow controller's torque.
+              "sup_state", "sup_reason",
+              "shadow_roll", "shadow_pitch", "shadow_yaw"]
 
 # The record's length on the wire, and the lengths versions 2 and 3 were.
 #
 # **A record carries no version of its own: its length is the version
-# statement.** 87 is a record with the controller's columns, exactly 66 is one
-# from a board that predates them, exactly 51 one that predates the filtering
-# fields too, and anything else is a record that was cut short - a fault, not a
-# version, and reported as one.
-LOG_RECORD_BYTES = 87
+# statement.** 91 is a record with the supervisor and shadow columns, exactly 87
+# one from a board that predates them, exactly 66 one that predates the
+# controller's columns too, exactly 51 one that predates the filtering fields,
+# and anything else is a record that was cut short - a fault, not a version,
+# and reported as one.
+LOG_RECORD_BYTES = 91
+LOG_RECORD_V4_BYTES = 87
 LOG_RECORD_V3_BYTES = 66
 LOG_RECORD_V2_BYTES = 51
 
@@ -932,15 +940,17 @@ def parse_log_record(payload, offset=1):
     available = len(payload) - offset
     if available >= LOG_RECORD_BYTES:
         length = LOG_RECORD_BYTES
-    elif available in (LOG_RECORD_V3_BYTES, LOG_RECORD_V2_BYTES):
+    elif available in (LOG_RECORD_V4_BYTES, LOG_RECORD_V3_BYTES,
+                       LOG_RECORD_V2_BYTES):
         length = available
     else:
         raise IOError(
             "a log record is %d bytes, or %d from a firmware that predates the "
-            "controller fields, or %d from one that predates the filtering "
-            "fields; this frame left %d"
-            % (LOG_RECORD_BYTES, LOG_RECORD_V3_BYTES, LOG_RECORD_V2_BYTES,
-               available))
+            "supervisor fields, %d from one that predates the controller "
+            "fields, or %d from one that predates the filtering fields; this "
+            "frame left %d"
+            % (LOG_RECORD_BYTES, LOG_RECORD_V4_BYTES, LOG_RECORD_V3_BYTES,
+               LOG_RECORD_V2_BYTES, available))
     body = payload[offset:offset + length]
 
     def u16(at):
@@ -969,11 +979,14 @@ def parse_log_record(payload, offset=1):
         values += [i16(51), i16(53), i16(55)]       # gyro_filtered
         values += [u16(57), u16(59), u16(61)]       # the notch centres, in Hz
         values += list(body[63:66])                 # which axes each engaged
-    if length >= LOG_RECORD_BYTES:
+    if length >= LOG_RECORD_V4_BYTES:
         values += [int.from_bytes(body[66:70], "little")]  # time_us
         values += [i16(70), i16(72), i16(74)]       # rate setpoints, 0.1 dps
         values += [b - 0x100 if b & 0x80 else b for b in body[76:85]]  # P, I, D
         values += [u16(85)]                         # vbat_mv
+    if length >= LOG_RECORD_BYTES:
+        values += [body[87] & 0x03, (body[87] >> 2) & 0x0F]  # supervisor
+        values += [b - 0x100 if b & 0x80 else b for b in body[88:91]]  # shadow
     if len(values) < len(LOG_FIELDS):
         values += [""] * (len(LOG_FIELDS) - len(values))
     return values
@@ -997,10 +1010,15 @@ LOG_UNITS = (
     "# setpoint_* is the rate loop's target in 0.1 dps; p_*, i_*, d_* are its "
     "terms in torque percent (P + I - D is the torque before its clamp, "
     "+/-127 is saturated); vbat_mv is 0 unless flags has 0x10; flags 0x08 is "
-    "angle mode\n"
-    "# the last fourteen columns are empty on a record from firmware that "
-    "predates the controller fields, and the nine before them too on one that "
-    "predates the filtering fields\n")
+    "angle mode, 0x20 manual\n"
+    "# sup_state is the supervisor's (0 idle - the PID is active - 1 "
+    "supervising, 2 tripped) and sup_reason why it last tripped; shadow_* is "
+    "the shadow controller's torque, meaningful only with flags 0x40 (a "
+    "shadow ran) and 0x80 (its answer was valid)\n"
+    "# the last five columns are empty on a record from firmware that predates "
+    "the supervisor fields, the fourteen before them too on one that predates "
+    "the controller fields, and the nine before those on one that predates "
+    "the filtering fields\n")
 
 LOG_HEADER = ("# aerialkit blackbox, pulled over the config protocol\n"
               + LOG_UNITS + ",".join(LOG_FIELDS) + "\n")
@@ -1991,7 +2009,7 @@ def main():
     parser.add_argument("--pull", action="store_true",
                         help="read `log` one record per round trip. The default "
                              "asks the device to push the range instead, which "
-                             "is what makes the 5 460-record flash log "
+                             "is what makes the 5 040-record flash log "
                              "practical; --pull is the old way and the way that "
                              "works against firmware predating LOG_STREAM")
     parser.add_argument("args", nargs="*")

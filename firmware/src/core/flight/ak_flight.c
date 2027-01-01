@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "ak_log.h"
 #include "ak_math.h"
 #include "ak_params.h"
 
@@ -10,6 +11,12 @@
  * `ak_flight_dyn_notch_report` - which sits above it - has to bring the module
  * in line before it can say what the module is doing. */
 static void dyn_notch_configure(ak_flight_t *flight);
+
+/* The `pid` controller behind the slot; defined beside
+ * control_armed(), which steps it. */
+static void pid_ctrl_step(ak_controller_t *c, const ak_ctrl_input_t *in,
+                          const ak_ctrl_setpoint_t *sp, ak_ctrl_output_t *out);
+static void pid_ctrl_reset(ak_controller_t *c);
 
 /*
  * The throttle curve a dynamic low pass follows, and the cutoff it resolves
@@ -603,6 +610,26 @@ void ak_flight_log_control(const ak_flight_t *flight, int16_t setpoint[3],
     }
 }
 
+void ak_flight_log_supervisor(const ak_flight_t *flight, uint8_t *supervisor,
+                              int8_t shadow[3], uint8_t *flags)
+{
+    if (flight == NULL || supervisor == NULL || shadow == NULL || flags == NULL) {
+        return;
+    }
+    *supervisor = AK_LOG_SUP_PACK(flight->sup.state, flight->sup.reason);
+    for (int axis = 0; axis < 3; axis++) {
+        shadow[axis] = flight->shadow_valid
+                           ? log_percent(flight->shadow_out.torque[axis])
+                           : 0;
+    }
+    if (flight->shadow_ran) {
+        *flags |= AK_LOG_SHADOW;
+        if (flight->shadow_valid) {
+            *flags |= AK_LOG_SHADOW_VALID;
+        }
+    }
+}
+
 unsigned ak_flight_filter_clamps(const ak_flight_t *flight,
                                  ak_flight_filter_clamp_t *out, unsigned max)
 {
@@ -656,6 +683,16 @@ void ak_flight_default_config(ak_flight_config_t *cfg)
     cfg->manual_rate = 1.0f;
     cfg->fs_recover_ms = 700u;        /* INAV: 200 ms + recovery_delay 5 */
     cfg->fs_stick_threshold = 0.10f;  /* INAV: 50 of a 500 us half-throw */
+    cfg->ctrl_active = (uint32_t)AK_CTRL_PID;
+    /* The supervisor's thresholds. None is a measurement of this aircraft;
+     * each is a bound a controller that is flying at all stays inside. */
+    cfg->sup_sat_level = 0.95f;     /* of the mix's +/-1 */
+    cfg->sup_sat_ms = 500u;
+    cfg->sup_rate_err_dps = 200.0f;
+    cfg->sup_rate_ms = 300u;
+    cfg->sup_att_err_deg = 45.0f;
+    cfg->sup_deadline_us = 500u;    /* half of the 1 kHz loop's period */
+    cfg->ctrl_shadow = 0u;          /* no shadow */
     /* Off: a configuration that does not ask for these flies as it did before
      * they existed. */
     cfg->rate_ff[0] = 0.0f;
@@ -822,6 +859,25 @@ static void phase(ak_flight_phase_t which)
     }
 }
 
+static ak_flight_clock_fn clock_hook;
+
+void ak_flight_clock_hook(ak_flight_clock_fn fn)
+{
+    clock_hook = fn;
+}
+
+void ak_flight_set_shadow(ak_flight_t *flight, ak_controller_t *ctrl)
+{
+    flight->ctrl_shadow_ptr = ctrl == &flight->ctrl_pid ? 0 : ctrl;
+}
+
+void ak_flight_set_controller(ak_flight_t *flight, ak_controller_t *ctrl)
+{
+    flight->ctrl_active = ctrl == &flight->ctrl_pid ? 0 : ctrl;
+    ak_sup_reset(&flight->sup);
+}
+
+
 void ak_flight_phase_hook(ak_flight_phase_fn fn)
 {
     phase_hook = fn;
@@ -958,6 +1014,9 @@ void ak_flight_arm_state(const ak_flight_t *flight, const ak_rc_command_t *cmd,
     if (flight->state == AK_FLIGHT_FAILSAFE) {
         out->flags |= AK_ARM_FLAG(AK_ARM_FAILSAFE);
     }
+    if (!ak_ctrl_built(flight->cfg.ctrl_active)) {
+        out->flags |= AK_ARM_FLAG(AK_ARM_CONTROLLER);
+    }
 
     /* The request-level gates need a request to be about. Betaflight evaluates
      * its arming-disable flags on the arm request for the same reason: with the
@@ -1018,6 +1077,11 @@ ak_arm_block_t ak_flight_arm_check(const ak_flight_t *flight,
          * three cannot disagree. Without it an IMU that converged the estimate
          * and then stopped answering read as "would arm". */
         return AK_ARM_NO_IMU;
+    }
+    if (state.flags & AK_ARM_FLAG(AK_ARM_CONTROLLER)) {
+        /* Third: a configuration, like the outputs, and one a pilot clears
+         * with a parameter rather than a stick. */
+        return AK_ARM_CONTROLLER;
     }
     if (state.flags & AK_ARM_FLAG(AK_ARM_NO_LINK)) {
         return AK_ARM_NO_LINK;
@@ -1236,6 +1300,25 @@ void ak_flight_init(ak_flight_t *flight, const ak_mixer_t *mixer)
     /* No link rate measured, no cutoff, filters unbuilt. */
     memset(&flight->rc_smooth, 0, sizeof flight->rc_smooth);
     memset(&flight->stick_ff, 0, sizeof flight->stick_ff);
+    memset(&flight->ctrl_out, 0, sizeof flight->ctrl_out);
+    flight->ctrl_pid.name = ak_ctrl_name(AK_CTRL_PID);
+    flight->ctrl_pid.rate_hz = 0u;
+    flight->ctrl_pid.init = 0;
+    flight->ctrl_pid.reset = pid_ctrl_reset;
+    flight->ctrl_pid.step = pid_ctrl_step;
+    flight->ctrl_pid.state = flight;
+    flight->ctrl_active = 0;
+    memset(&flight->sup, 0, sizeof flight->sup);
+    flight->ctrl_switch_prev = -1;
+    flight->now_ms = 0u;
+    for (int i = 0; i < 3; i++) {
+        flight->sup_offset[i] = 0.0f;
+    }
+    memset(&flight->pid_fallback_out, 0, sizeof flight->pid_fallback_out);
+    memset(&flight->shadow_out, 0, sizeof flight->shadow_out);
+    flight->ctrl_shadow_ptr = 0;
+    flight->shadow_ran = 0;
+    flight->shadow_valid = 0;
     memset(&flight->ag, 0, sizeof flight->ag);
     flight->link_live_since_ms = 0u;
     flight->link_was_live = 0;
@@ -1598,6 +1681,13 @@ static void control_manual(ak_flight_t *flight, const ak_rc_command_t *cmd)
 {
     phase(AK_FLIGHT_PHASE_PID);
     control_reset(flight);
+    /* The supervisor watches the controller, which manual does not run: its
+     * runs and any transfer offset start again afterwards. A trip stays. */
+    flight->sup.sat_run = 0;
+    flight->sup.rate_run = 0;
+    for (int i = 0; i < 3; i++) {
+        flight->sup_offset[i] = 0.0f;
+    }
     const float k = ak_clampf(flight->cfg.manual_rate, 0.0f, 1.0f);
     flight->torque[0] = ak_clampf(cmd->roll * k, -1.0f, 1.0f);
     flight->torque[1] = ak_clampf(cmd->pitch * k, -1.0f, 1.0f);
@@ -1612,55 +1702,206 @@ static void control_manual(ak_flight_t *flight, const ak_rc_command_t *cmd)
 /* The gyro this uses is the filtered one (`flight->gyro`), which is why it is
  * not handed the raw sample: the filter is applied once, in the step, before
  * anything reads a rate. */
-static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
-                          float dt)
+/*
+ * One step of a controller that is not the PID, under the supervisor
+ * in the simplex shape:
+ *
+ *  - the active controller is stepped and timed, unless a trip is latched;
+ *  - the PID is stepped every time, beside it, so it is warm when needed;
+ *  - the active output is checked, and on a trip the PID takes the mixer in
+ *    this same step.
+ *
+ * The transfer is bumpless: the PID's integrators are moved by the difference
+ * between the torque the mixer was last given and what the PID would give
+ * now (initialised from the current torque), so on the trip step its
+ * output is the torque the aircraft was already flying - the active
+ * controller's last good one, which a NaN step never replaced. When that
+ * difference is more than an integrator's limit can take - a stalled
+ * controller with the PID's P term already large, measured at 0.32 of the mix
+ * in a host test - the remainder is carried as an offset on the PID's
+ * output that decays over AK_SUP_OFFSET_TAU_S, so the output is continuous at
+ * the transfer either way and the PID's own law takes over within a few
+ * tenths of a second.
+ *
+ * The trip latches. Disarming releases it, and so does the pilot's controller
+ * switch going low then high again: low is "the PID" (the kill switch), and a
+ * switch that was low at the trip, or was put low after it, re-enables the
+ * active controller on its next rising edge, from a reset.
+ */
+#define AK_SUP_OFFSET_TAU_S 0.1f
+
+static void supervised_step(ak_flight_t *flight, const ak_ctrl_input_t *in,
+                            const ak_ctrl_setpoint_t *sp, ak_ctrl_output_t *out,
+                            float att_err, int ctrl_switch)
 {
-    /* The rate loop's phase begins here, at the first thing that is the control
-     * law rather than the arming state. Everything before it in
-     * ak_flight_step() - the link, the failsafes, the plan - is not stamped,
-     * and shows up as the loop's un-owned time. */
-    phase(AK_FLIGHT_PHASE_PID);
+    ak_controller_t *active = flight->ctrl_active;
+    ak_supervisor_t *sup = &flight->sup;
 
-    const float dterm_lpf1_hz =
-        ak_flight_chain_cutoff(cmd->throttle, flight->cfg.dterm_lpf1_static_hz,
-                               flight->cfg.dterm_lpf1_dyn_min_hz,
-                               flight->cfg.dterm_lpf1_dyn_max_hz);
-
-    if (cmd->angle_mode) {
-        float max_tilt = ak_deg2rad(flight->cfg.max_tilt_deg);
-        float roll_target = ak_clampf(cmd->roll * max_tilt, -max_tilt, max_tilt);
-        float pitch_target = ak_clampf(cmd->pitch * max_tilt, -max_tilt, max_tilt);
-        flight->rate_setpoint[0] =
-            ak_clampf(flight->cfg.angle_kp[0] * (roll_target - flight->est.roll),
-                      -flight->cfg.angle_rate_limit, flight->cfg.angle_rate_limit);
-        flight->rate_setpoint[1] =
-            ak_clampf(flight->cfg.angle_kp[1] * (pitch_target - flight->est.pitch),
-                      -flight->cfg.angle_rate_limit, flight->cfg.angle_rate_limit);
-    } else {
-        const float center = flight->cfg.rate_center_dps;
-        for (int i = 0; i < 2; i++) {
-            const float stick = i == 0 ? cmd->roll : cmd->pitch;
-            /* With the curve off, the product stays as it always was: going
-             * through degrees and back rounds differently. */
-            flight->rate_setpoint[i] =
-                center > 0.0f
-                    ? ak_deg2rad(ak_flight_rate_curve(
-                          stick, center, flight->cfg.max_rate_dps,
-                          flight->cfg.rate_expo))
-                    : stick * ak_deg2rad(flight->cfg.max_rate_dps);
+    if (sup->state == AK_SUP_TRIPPED && ctrl_switch == 1 &&
+        flight->ctrl_switch_prev == 0) {
+        sup->state = AK_SUP_ACTIVE;
+        sup->sat_run = 0;
+        sup->rate_run = 0;
+        for (int i = 0; i < 3; i++) {
+            flight->sup_offset[i] = 0.0f;
+        }
+        if (active->reset != 0) {
+            active->reset(active);
         }
     }
-    /* The pilot's rudder, plus the turn the airframe is already making: the
-     * loop's job is to damp what the bank has started, not to argue with it. */
-    flight->rate_setpoint[2] = cmd->yaw * ak_deg2rad(flight->cfg.yaw_rate_dps) +
-                               flight->yaw_rate_ff;
+    flight->ctrl_switch_prev = ctrl_switch;
+    if (sup->state == AK_SUP_IDLE) {
+        sup->state = AK_SUP_ACTIVE;
+    }
+
+    ak_ctrl_output_t active_out = { { 0.0f, 0.0f, 0.0f }, 0.0f, 0u };
+    uint32_t step_us = UINT32_MAX;
+    if (sup->state == AK_SUP_ACTIVE) {
+        uint32_t t0 = clock_hook != 0 ? clock_hook() : 0u;
+        active->step(active, in, sp, &active_out);
+        if (clock_hook != 0) {
+            step_us = clock_hook() - t0;
+        }
+    }
+
+    ak_ctrl_output_t pid_out;
+    flight->ctrl_pid.step(&flight->ctrl_pid, in, sp, &pid_out);
+    flight->pid_fallback_out = pid_out;
+    if (sup->state == AK_SUP_TRIPPED) {
+        /* After a trip: the PID drives, with what is left of the transfer
+         * offset. */
+        float keep = 1.0f - in->dt_s / AK_SUP_OFFSET_TAU_S;
+        keep = keep < 0.0f ? 0.0f : keep;
+        for (int i = 0; i < 3; i++) {
+            flight->sup_offset[i] *= keep;
+            pid_out.torque[i] = ak_clampf(pid_out.torque[i] + flight->sup_offset[i],
+                                          -1.0f, 1.0f);
+        }
+    }
+
+    if (sup->state == AK_SUP_ACTIVE) {
+        const ak_sup_config_t cfg = {
+            .sat_level = flight->cfg.sup_sat_level,
+            .sat_ms = flight->cfg.sup_sat_ms,
+            .rate_err = ak_deg2rad(flight->cfg.sup_rate_err_dps),
+            .rate_ms = flight->cfg.sup_rate_ms,
+            .att_err = ak_deg2rad(flight->cfg.sup_att_err_deg),
+            .deadline_us = flight->cfg.sup_deadline_us,
+        };
+        const ak_sup_sample_t sample = {
+            .out = &active_out,
+            .rate_sp = sp->rate_sp,
+            .rate = in->rate,
+            .att_err = att_err,
+            .step_us = step_us,
+            .kill = ctrl_switch == 0,
+            .now_ms = flight->now_ms,
+        };
+        const ak_sup_reason_t why = ak_sup_check(sup, &cfg, &sample);
+        if (why == AK_SUP_NONE) {
+            *out = active_out;
+            return;
+        }
+        sup->state = AK_SUP_TRIPPED;
+        sup->reason = why;
+        sup->trips++;
+        sup->tripped_ms = flight->now_ms;
+        for (int i = 0; i < 3; i++) {
+            ak_pid_t *pid = &flight->rate[i];
+            const float before = pid->integral;
+            const float want = flight->torque[i] - pid_out.torque[i];
+            pid->integral = ak_clampf(before + want, -pid->i_limit, pid->i_limit);
+            /* What the PID will give from here: its unclamped sum with the
+             * moved integral, through its own output clamp - the clamp is
+             * why moving the integral alone is not enough, measured at a
+             * 0.3 jump the step after the trip before this was added. The
+             * offset is the rest, so this step's output is exactly the torque
+             * already applied, and the next differs by the PID's own motion. */
+            const float raw = pid->p_term + pid->integral - pid->d_term +
+                              pid->ff_term;
+            const float will = ak_clampf(raw, -pid->out_limit, pid->out_limit);
+            flight->sup_offset[i] = flight->torque[i] - will;
+            pid_out.torque[i] = flight->torque[i];
+        }
+    }
+    *out = pid_out;
+}
+
+static int output_usable(const ak_ctrl_output_t *o)
+{
+    if (!o->valid) {
+        return 0;
+    }
+    for (int i = 0; i < 3; i++) {
+        /* A NaN fails every comparison; an infinity fails the bound. */
+        if (!(o->torque[i] >= -1.0e6f && o->torque[i] <= 1.0e6f)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/*
+ * The shadow slot: a controller stepped
+ * on the same input and setpoint as the active one, logged next to it, and
+ * never handed to the mixer - the way a new controller is evaluated on this
+ * airframe before it is trusted with it.
+ *
+ * Which shadow: a controller put there by ak_flight_set_shadow (the host
+ * tests' fault injector, today), else `ctrl_shadow`. Of the families that
+ * names only the PID is built, and the PID as shadow costs nothing: beside a
+ * supervised controller it is already stepped as the fallback, and beside
+ * itself its answer is the active one. A family the build does not carry is
+ * not stepped, and the log says there was no shadow.
+ *
+ * Nothing the shadow does reaches the aircraft: its output is copied into the
+ * log and nowhere else, and a NaN from it is logged as "invalid", not
+ * supervised - a shadow is not flying anything to fall back from.
+ */
+static void shadow_step(ak_flight_t *flight, const ak_ctrl_input_t *in,
+                        const ak_ctrl_setpoint_t *sp,
+                        const ak_ctrl_output_t *active_out)
+{
+    ak_ctrl_output_t s = { { 0.0f, 0.0f, 0.0f }, 0.0f, 0u };
+
+    if (flight->ctrl_shadow_ptr != 0) {
+        flight->ctrl_shadow_ptr->step(flight->ctrl_shadow_ptr, in, sp, &s);
+    } else if (flight->cfg.ctrl_shadow == (uint32_t)AK_CTRL_PID + 1u) {
+        s = flight->ctrl_active == 0 ? *active_out : flight->pid_fallback_out;
+    } else {
+        return;
+    }
+    flight->shadow_out = s;
+    flight->shadow_ran = 1;
+    flight->shadow_valid = output_usable(&s);
+}
+
+/*
+ * The `pid` controller: the rate loop this firmware has always flown, behind
+ * the controller slot and with the same arithmetic - the three ak_pid_t's and
+ * the upgrades that belong to a PID (TPA, anti-gravity, the stick
+ * feed-forward, D_MAX through the PID itself, the D-term chain's cutoff).
+ *
+ * Its state is the flight core, set on every step by control_armed() rather
+ * than once at init: `ak_flight_t` is copied by value (the tests do it, and a
+ * board could), and a pointer stored at init would step the original's PIDs.
+ */
+static void pid_ctrl_step(ak_controller_t *c, const ak_ctrl_input_t *in,
+                          const ak_ctrl_setpoint_t *sp, ak_ctrl_output_t *out)
+{
+    ak_flight_t *flight = (ak_flight_t *)c->state;
+    const float dt = in->dt_s;
+    const float dterm_lpf1_hz =
+        ak_flight_chain_cutoff(sp->throttle, flight->cfg.dterm_lpf1_static_hz,
+                               flight->cfg.dterm_lpf1_dyn_min_hz,
+                               flight->cfg.dterm_lpf1_dyn_max_hz);
 
     /* TPA, once per sample from the commanded throttle. Multirotor TPA leaves
      * yaw alone, as INAV's does by default (`tpa_on_yaw` off); the wing's
      * applies to every axis, because airspeed moves every surface. */
     float tpa_i = 1.0f;
     const int wing = flight->mixer != 0 && flight->mixer->fixed_wing;
-    const float tpa = ak_flight_tpa(cmd->throttle,
+    const float tpa = ak_flight_tpa(sp->throttle,
                                     flight->mixer != 0 ? flight->mixer->motor_idle
                                                        : 0.0f,
                                     flight->cfg.tpa_breakpoint,
@@ -1672,7 +1913,7 @@ static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
      * to this PID's torque-per-rad by 57.3 / 1000; P is multiplied by
      * 1 + d * gain * 0.0034 * p_gain / 100 (ANTIGRAVITY_KP), attenuated past
      * 50 deg/s of setpoint. Roll and pitch; yaw gets neither, as there. */
-    const float ag_d = anti_gravity_throttle_d(flight, cmd->throttle, dt) *
+    const float ag_d = anti_gravity_throttle_d(flight, sp->throttle, dt) *
                        flight->cfg.anti_gravity_gain;
     const float ag_i = ag_d * 0.34f * (57.29578f / 1000.0f);
 
@@ -1705,7 +1946,7 @@ static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
              * this wing does have.
              */
             flight->rate_setpoint[i] = 0.0f;
-            flight->torque[i] = 0.0f;
+            out->torque[i] = 0.0f;
             ak_pid_reset(&flight->rate[i]);
             continue;
         }
@@ -1730,7 +1971,7 @@ static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
             ak_pid_set_gain_scale(&flight->rate[i], tpa, tpa_i);
         }
         if (i < 2) {
-            float att = ak_absf(ak_rad2deg(flight->rate_setpoint[i])) / 50.0f;
+            float att = ak_absf(ak_rad2deg(sp->rate_sp[i])) / 50.0f;
             if (att < 1.0f) {
                 att = 1.0f;
             }
@@ -1742,9 +1983,114 @@ static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
             ak_pid_set_anti_gravity(&flight->rate[i], 0.0f, 1.0f);
         }
         ak_pid_set_ff_input(&flight->rate[i], flight->stick_ff.now[i]);
-        flight->torque[i] = ak_pid_update(&flight->rate[i],
-                                          flight->rate_setpoint[i],
-                                          flight->gyro[i], dt);
+        out->torque[i] = ak_pid_update(&flight->rate[i],
+                                          sp->rate_sp[i],
+                                          in->rate[i], dt);
+    }
+
+    out->thrust = sp->throttle;
+    out->valid = 1u;
+}
+
+static void pid_ctrl_reset(ak_controller_t *c)
+{
+    ak_flight_t *flight = (ak_flight_t *)c->state;
+    for (int i = 0; i < 3; i++) {
+        ak_pid_reset(&flight->rate[i]);
+    }
+}
+
+static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
+                          float dt)
+{
+    /* The rate loop's phase begins here, at the first thing that is the control
+     * law rather than the arming state. Everything before it in
+     * ak_flight_step() - the link, the failsafes, the plan - is not stamped,
+     * and shows up as the loop's un-owned time. */
+    phase(AK_FLIGHT_PHASE_PID);
+
+
+    /* The attitude error the supervisor reads in angle mode:
+     * the larger of roll's and pitch's, and -1 in rate mode, where no attitude
+     * is being asked for. */
+    float att_err = -1.0f;
+    if (cmd->angle_mode) {
+        float max_tilt = ak_deg2rad(flight->cfg.max_tilt_deg);
+        float roll_target = ak_clampf(cmd->roll * max_tilt, -max_tilt, max_tilt);
+        float pitch_target = ak_clampf(cmd->pitch * max_tilt, -max_tilt, max_tilt);
+        att_err = ak_absf(roll_target - flight->est.roll);
+        if (ak_absf(pitch_target - flight->est.pitch) > att_err) {
+            att_err = ak_absf(pitch_target - flight->est.pitch);
+        }
+        flight->rate_setpoint[0] =
+            ak_clampf(flight->cfg.angle_kp[0] * (roll_target - flight->est.roll),
+                      -flight->cfg.angle_rate_limit, flight->cfg.angle_rate_limit);
+        flight->rate_setpoint[1] =
+            ak_clampf(flight->cfg.angle_kp[1] * (pitch_target - flight->est.pitch),
+                      -flight->cfg.angle_rate_limit, flight->cfg.angle_rate_limit);
+    } else {
+        const float center = flight->cfg.rate_center_dps;
+        for (int i = 0; i < 2; i++) {
+            const float stick = i == 0 ? cmd->roll : cmd->pitch;
+            /* With the curve off, the product stays as it always was: going
+             * through degrees and back rounds differently. */
+            flight->rate_setpoint[i] =
+                center > 0.0f
+                    ? ak_deg2rad(ak_flight_rate_curve(
+                          stick, center, flight->cfg.max_rate_dps,
+                          flight->cfg.rate_expo))
+                    : stick * ak_deg2rad(flight->cfg.max_rate_dps);
+        }
+    }
+    /* The pilot's rudder, plus the turn the airframe is already making: the
+     * loop's job is to damp what the bank has started, not to argue with it. */
+    flight->rate_setpoint[2] = cmd->yaw * ak_deg2rad(flight->cfg.yaw_rate_dps) +
+                               flight->yaw_rate_ff;
+
+    /* The controller slot: what the loop knows, what it is
+     * asked for, and what comes back. Only the PID is built; ctrl_active
+     * selecting anything else is refused at the arming gate, so an armed
+     * aircraft always gets here with the PID. */
+    ak_ctrl_input_t in;
+    ak_ctrl_setpoint_t sp;
+    ak_ctrl_output_t out;
+    for (int i = 0; i < 3; i++) {
+        in.rate[i] = flight->gyro[i];
+        /* Not carried to the loop: the step does not keep the sample, and
+         * the arm gate's filtered copy is not this. No controller reads it
+         * yet; the first that does brings it. */
+        in.accel_g[i] = 0.0f;
+        sp.rate_sp[i] = flight->rate_setpoint[i];
+    }
+    for (int i = 0; i < 4; i++) {
+        in.att_q[i] = flight->est.q[i];
+        sp.att_sp_q[i] = i == 0 ? 1.0f : 0.0f;
+    }
+    for (int i = 0; i < 8; i++) {
+        in.motor_rpm[i] = 0.0f;
+    }
+    in.vbat_v = 0.0f;
+    in.dt_s = dt;
+    sp.throttle = cmd->throttle;
+    sp.mode = cmd->angle_mode ? AK_CTRL_MODE_ANGLE : AK_CTRL_MODE_RATE;
+    out.torque[0] = out.torque[1] = out.torque[2] = 0.0f;
+    out.thrust = 0.0f;
+    out.valid = 0u;
+
+    flight->ctrl_pid.state = flight;
+    if (flight->ctrl_active == 0) {
+        /* The PID is the active controller: the supervisor has nothing to
+         * fall back to and is idle, and this is the path every armed aircraft
+         * takes today. */
+        flight->sup.state = AK_SUP_IDLE;
+        flight->ctrl_pid.step(&flight->ctrl_pid, &in, &sp, &out);
+    } else {
+        supervised_step(flight, &in, &sp, &out, att_err, cmd->ctrl_switch);
+    }
+    flight->ctrl_out = out;
+    shadow_step(flight, &in, &sp, &out);
+    for (int i = 0; i < 3; i++) {
+        flight->torque[i] = out.torque[i];
     }
 
     /* Armed, so the mixer takes care of the authority limit: what the control
@@ -1771,6 +2117,10 @@ void ak_flight_step(ak_flight_t *flight, const ak_imu_sample_t *imu,
                     const ak_rc_input_t *rc, uint32_t now_us, uint32_t now_ms)
 {
     flight->steps++;
+    flight->now_ms = now_ms;
+    /* A shadow is logged only for the steps it actually ran on. */
+    flight->shadow_ran = 0;
+    flight->shadow_valid = 0;
     flight->imu_valid = imu != 0 && imu->valid;
 
     /* `now_ms` is the caller's, not `now_us / 1000u`. Both are readings of the
@@ -2269,6 +2619,16 @@ void ak_flight_step(ak_flight_t *flight, const ak_imu_sample_t *imu,
     if (flight->state == AK_FLIGHT_DISARMED) {
         outputs_safe(&flight->out);
         control_reset(flight);
+        /* Disarmed is the one place a supervisor trip is released without
+         * the pilot's switch, and the active controller starts
+         * its next flight from nothing. */
+        ak_sup_reset(&flight->sup);
+        for (int i = 0; i < 3; i++) {
+            flight->sup_offset[i] = 0.0f;
+        }
+        if (flight->ctrl_active != 0 && flight->ctrl_active->reset != 0) {
+            flight->ctrl_active->reset(flight->ctrl_active);
+        }
 
         /*
          * Arming needs the switch, the throttle down, an attitude estimate
@@ -2635,6 +2995,38 @@ unsigned ak_flight_param_table(ak_flight_t *flight, ak_param_t *items,
     n = add_float(items, n, "fs_stick_threshold",
                   "stick movement that takes a descent back (sum of |r|+|p|+|y|)",
                   &cfg->fs_stick_threshold, 2, 0.0f, 3.0f, AK_PARAM_GROUP_FAILSAFE);
+    n = add_u32(items, n, "ctrl_active",
+                "controller family: 0 pid (1 lqr, 2 mpc, 3 rl not built)",
+                &cfg->ctrl_active, 0u, (uint32_t)AK_CTRL_FAMILIES - 1u,
+                AK_PARAM_GROUP_RATES);
+    /* The supervisor: its thresholds, and the pilot's switch
+     * that kills and re-enables the active controller. */
+    n = add_float(items, n, "sup_sat_level",
+                  "supervisor: a torque this close to the limit is saturated",
+                  &cfg->sup_sat_level, 2, 0.5f, 1.0f, AK_PARAM_GROUP_FAILSAFE);
+    n = add_u32(items, n, "sup_sat_ms",
+                "supervisor: saturated this long trips to the PID, ms",
+                &cfg->sup_sat_ms, 10u, 5000u, AK_PARAM_GROUP_FAILSAFE);
+    n = add_float(items, n, "sup_rate_err_dps",
+                  "supervisor: rate error that counts, deg/s",
+                  &cfg->sup_rate_err_dps, 0, 20.0f, 2000.0f, AK_PARAM_GROUP_FAILSAFE);
+    n = add_u32(items, n, "sup_rate_ms",
+                "supervisor: rate error this long trips to the PID, ms",
+                &cfg->sup_rate_ms, 10u, 5000u, AK_PARAM_GROUP_FAILSAFE);
+    n = add_float(items, n, "sup_att_err_deg",
+                  "supervisor: angle-mode attitude error that trips, deg",
+                  &cfg->sup_att_err_deg, 0, 5.0f, 180.0f, AK_PARAM_GROUP_FAILSAFE);
+    n = add_u32(items, n, "sup_deadline_us",
+                "supervisor: a step longer than this trips (0 = unchecked), us",
+                &cfg->sup_deadline_us, 0u, 100000u, AK_PARAM_GROUP_FAILSAFE);
+    n = add_u32(items, n, "ctrl_channel",
+                "receiver channel: high = ctrl_active, low = the PID (0 = none)",
+                &flight->rc_cfg.ctrl_channel, 0u, AK_RC_CHANNELS,
+                AK_PARAM_GROUP_RECEIVER);
+    n = add_u32(items, n, "ctrl_shadow",
+                "shadow controller, logged never flown: 0 none, 1 pid (2-4 not built)",
+                &cfg->ctrl_shadow, 0u, (uint32_t)AK_CTRL_FAMILIES,
+                AK_PARAM_GROUP_RATES);
 
     /* Appended so that no existing index moves. All off at 0. */
     n = add_float(items, n, "rate_ff_roll",

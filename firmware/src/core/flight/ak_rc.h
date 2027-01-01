@@ -54,6 +54,15 @@ typedef struct {
      * out of a mode that is flying wrong, so it wins over velocity mode.
      */
     uint32_t manual_channel;
+    /*
+     * The controller switch: high asks for `ctrl_active`, low hands the mixer
+     * to the PID - the supervisor's kill switch - and low then high again
+     * re-enables a controller the supervisor tripped. 0, the default, is no
+     * switch: the active controller is always asked for and a trip is only
+     * released by disarming. Like the manual channel, an aux channel no other
+     * switch is on; anything else is read as no switch.
+     */
+    uint32_t ctrl_channel;
 } ak_rc_config_t;
 
 /* The aux channels a switch may be on: the four sticks come first. */
@@ -67,6 +76,7 @@ typedef struct {
     int   angle_mode; /* 1 = angle/stabilized, 0 = rate */
     int   velocity_mode; /* sticks are normalized velocity setpoints */
     int   manual;     /* 1 = the manual switch is on: sticks straight to the mix */
+    int   ctrl_switch;/* the controller switch: 1 high, 0 low, -1 none */
     int   arm_request;
 } ak_rc_command_t;
 

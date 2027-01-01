@@ -1,5 +1,5 @@
 /*
- * The blackbox's delta encoder (roadmap 4.2).
+ * The blackbox's delta encoder.
  *
  * Phase 4's acceptance clause for this half is one sentence - "host test
  * round-trips encoder -> decoder bit-exactly" - and that sentence is the easy
@@ -123,6 +123,16 @@ static void make_record(ak_log_record_t *r, unsigned i, int noise)
     }
     r->vbat_mv = (uint16_t)(16400u - i / 8u);
     r->flags |= AK_LOG_VBAT_VALID;
+    /* Version 5's, the way a supervised flight fills them: the supervisor
+     * supervising and tripping once a third of the way in, and a shadow that
+     * follows the torque with an offset of its own, so the ratios are not
+     * measured on four columns of constants. */
+    r->supervisor = AK_LOG_SUP_PACK(i < 170u ? 1u : 2u, i < 170u ? 0u : 5u);
+    for (int a = 0; a < 3; a++) {
+        r->shadow_torque[a] = (int8_t)(r->torque[a] / 2 + a -
+                                       (noise ? rnd_between(-3, 3) : 0));
+    }
+    r->flags |= AK_LOG_SHADOW | AK_LOG_SHADOW_VALID;
 }
 
 /* Encodes `count` records and returns the bytes written. When `out_records` is
@@ -356,6 +366,10 @@ static void make_hostile_record(ak_log_record_t *r)
         r->pid_d[a] = (int8_t)rnd();
     }
     r->vbat_mv = (uint16_t)rnd();
+    r->supervisor = (uint8_t)rnd();
+    for (int a = 0; a < 3; a++) {
+        r->shadow_torque[a] = (int8_t)rnd();
+    }
 }
 
 static void test_le_a_log_that_never_repeats_falls_back(void)

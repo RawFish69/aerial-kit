@@ -2,6 +2,19 @@
 
 # AerialKit - the blackbox
 
+## Log version 5
+
+A record is 91 bytes on the wire and in a flash slot of 104 bytes. The 87-byte
+record before it is an unmoved prefix; the four new bytes are the supervisor's
+state (bits 0-1) and last trip reason (bits 2-5), then the shadow controller's
+roll, pitch and yaw torque. `flags` 0x40 says a shadow ran on that step and 0x80
+that its answer was usable; without both the shadow columns mean nothing.
+
+**Pull any flash log you want to keep before you flash this.** Flash sectors
+written with the earlier 96-byte slot are not read by this build. It treats them
+as used space and erases them, while disarmed, as soon as it needs the sector:
+the first one within a second of power-up.
+
 There are three logs, because there are three questions. Every fourth loop
 iteration one record goes into a **fast ring in RAM**; every fortieth, the same
 record goes into a **long ring** as well; and every two hundredth, it goes into

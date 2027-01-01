@@ -139,17 +139,20 @@ static void test_ring(void)
     captured[0] = '\0';
     captured_len = 0;
     ak_log_dump(&log, capture_printf);
-    /* Seven lines of header and nothing else: the record count, the sampling,
-     * the four comment lines naming what is in a record, and the column line. */
+    /* Eight lines of header and nothing else: the record count, the sampling,
+     * the five comment lines naming what is in a record, and the column line. */
     expect("an empty log dumps its header and nothing else",
            capture_has("time_ms,gyro_x") &&
                capture_has("gyro_* is the driver's reading") &&
                capture_has("gyro_fx,gyro_fy,gyro_fz") &&
                capture_has("setpoint_roll,setpoint_pitch,setpoint_yaw,"
                            "p_roll,p_pitch,p_yaw,i_roll,i_pitch,i_yaw,"
-                           "d_roll,d_pitch,d_yaw,vbat_mv\n") &&
+                           "d_roll,d_pitch,d_yaw,vbat_mv,"
+                           "sup_state,sup_reason,shadow_roll,shadow_pitch,"
+                           "shadow_yaw\n") &&
                capture_has("P + I - D is the torque before its clamp") &&
-               capture_count_lines() == 7);
+               capture_has("sup_state is the supervisor's") &&
+               capture_count_lines() == 8);
 
     /* Fill it past capacity: the newest data has to survive, because that is
      * the data you want after something went wrong. */
@@ -168,7 +171,7 @@ static void test_ring(void)
     expect("the dump says it starts part way through",
            capture_has("overwritten, so this starts part way through"));
     expect("and writes one line per record",
-           capture_count_lines() == (int)AK_LOG_CAPACITY + 7);
+           capture_count_lines() == (int)AK_LOG_CAPACITY + 8);
 
     /* Oldest first means the first record printed is the one 10 pushes ago. */
     char first[64];
@@ -216,6 +219,13 @@ static void test_units(void)
     record.pid_d[1] = 5;
     record.vbat_mv = 12600u;
     record.flags |= AK_LOG_ANGLE_MODE | AK_LOG_VBAT_VALID;
+    /* And version 5's: a supervisor tripped (2) for a NaN (reason 1), and a
+     * shadow whose answer was valid, at a saturation, zero and a middle. */
+    record.supervisor = AK_LOG_SUP_PACK(2u, 1u);
+    record.shadow_torque[0] = -100;
+    record.shadow_torque[1] = 0;
+    record.shadow_torque[2] = 55;
+    record.flags |= AK_LOG_SHADOW | AK_LOG_SHADOW_VALID;
     ak_log_push(&log, &record);
 
     captured[0] = '\0';
@@ -227,10 +237,10 @@ static void test_units(void)
     expect("and says how often it sampled", capture_has("every 4 loop"));
     expect("a record prints its exact values",
            capture_has("12345,-1234,0,0,0,0,1000,-455,0,0,0,0,500,0,0,0,0,"
-                       "-7,254,0,0,0,1,27,0,0,"
+                       "-7,254,0,0,0,1,219,0,0,"
                        "-1200,9,34,220,300,0,1,2,0,"
                        "3000000123,-2505,0,77,127,-3,0,-127,0,12,0,5,0,"
-                       "12600\n"));
+                       "12600,2,1,-100,0,55\n"));
 
     ak_log_reset(&log);
     captured[0] = '\0';
@@ -338,7 +348,7 @@ static void test_wire_records(void)
  * modelled controller in tests/test_arch.c.
  */
 
-#define FAKE_SECTOR_BYTES 416u /* 32-byte header + 4 slots of 96 */
+#define FAKE_SECTOR_BYTES 448u /* 32-byte header + 4 slots of 104 */
 #define FAKE_SECTORS 2u
 
 static uint8_t fake_flash[FAKE_SECTORS][FAKE_SECTOR_BYTES];
@@ -552,6 +562,10 @@ static void test_flash_round_trip(void)
     original.pid_i[1] = 127;
     original.pid_d[2] = -1;
     original.vbat_mv = 0xBEEFu;
+    original.supervisor = AK_LOG_SUP_PACK(2u, 7u);
+    original.shadow_torque[0] = -128;
+    original.shadow_torque[1] = 127;
+    original.shadow_torque[2] = -5;
 
     uint8_t wire[AK_LOG_WIRE_BYTES];
     ak_log_record_t decoded;
@@ -576,7 +590,27 @@ static void test_flash_round_trip(void)
                decoded.pid_p[0] == original.pid_p[0] &&
                decoded.pid_i[1] == original.pid_i[1] &&
                decoded.pid_d[2] == original.pid_d[2] &&
-               decoded.vbat_mv == original.vbat_mv);
+               decoded.vbat_mv == original.vbat_mv &&
+               decoded.supervisor == original.supervisor &&
+               AK_LOG_SUP_STATE(decoded.supervisor) == 2u &&
+               AK_LOG_SUP_REASON(decoded.supervisor) == 7u &&
+               decoded.shadow_torque[0] == -128 &&
+               decoded.shadow_torque[1] == 127 &&
+               decoded.shadow_torque[2] == -5);
+    /* And version 4's record is a prefix of version 5's: a client that stops
+     * reading at 87 bytes reads every field it knows. */
+    {
+        ak_log_record_t v4 = original;
+        uint8_t v4_wire[AK_LOG_WIRE_BYTES];
+        v4.supervisor = 0u;
+        v4.shadow_torque[0] = v4.shadow_torque[1] = v4.shadow_torque[2] = 0;
+        (void)ak_log_encode_record(&v4, v4_wire, sizeof v4_wire);
+        expect("the first 87 bytes are version 4's record, unmoved",
+               AK_LOG_WIRE_BYTES_V4 == 87u && AK_LOG_WIRE_BYTES == 91u &&
+                   memcmp(wire, v4_wire, AK_LOG_WIRE_BYTES_V4) == 0 &&
+                   wire[87] == original.supervisor &&
+                   (int8_t)wire[88] == -128 && (int8_t)wire[90] == -5);
+    }
     /* And version 3's record is a prefix of version 4's, byte for byte: a
      * client that stops reading at 66 bytes reads the fields it knows. */
     {
@@ -589,6 +623,8 @@ static void test_flash_round_trip(void)
         older.pid_i[1] = 0;
         older.pid_d[2] = 0;
         older.vbat_mv = 0u;
+        older.supervisor = 0u;
+        older.shadow_torque[0] = older.shadow_torque[1] = older.shadow_torque[2] = 0;
         (void)ak_log_encode_record(&older, v3_wire, sizeof v3_wire);
         expect("the first 66 bytes are version 3's record, unmoved",
                AK_LOG_WIRE_BYTES_V3 == 66u &&

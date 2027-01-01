@@ -465,6 +465,51 @@ A gate's bit is `AK_ARM_FLAG(AK_ARM_x)`, which is `1u << AK_ARM_x`.
   until the estimate has seen the accelerometer.
 - The throttle and tilt numbers are zero unless their bit is set.
 
+## The controller slot and the supervisor
+
+Everything between the setpoints and the mixer is
+one controller behind `ak_controller_t` (`src/core/flight/ak_controller.h`), and
+the rate loop this firmware has always flown is the controller called `pid`.
+`ctrl_active` names the family (0 pid, 1 lqr, 2 mpc,
+3 rl), and anything but pid is refused at the arming gate
+(`AK_ARM_CONTROLLER`) until a build carries it.
+
+A controller that is not the PID is **supervised** - runtime assurance
+in the simplex shape. The PID is stepped beside it every step, and the PID takes
+the mixer *in the same step* on the first of: a NaN or an infinity in the output;
+`valid = 0`; a step longer than `sup_deadline_us` (timed by the board's
+microsecond clock, `ak_flight_clock_hook`); a torque within `sup_sat_level` of
+the limit for longer than `sup_sat_ms`; a rate error past `sup_rate_err_dps` for
+longer than `sup_rate_ms`; in angle mode, an attitude error past
+`sup_att_err_deg`; or the pilot's controller switch (`ctrl_channel`) going low.
+
+The transfer is bumpless. The PID's integrators are moved so that its output is
+the torque the aircraft was already flying, and whatever the integrator and output limits refuse is carried as an
+offset that decays over 0.1 s. In the host tests the largest step-to-step torque
+change around a trip is 0.006 of the mix, against a stated bound of 0.02.
+
+The trip latches. Disarming releases it, and so does the controller switch going
+low and then high again: an edge, not a level, so a switch held high does not
+re-enable a controller that keeps failing. `status` says `control: pid
+(supervisor idle)`, or names the active controller, the supervisor's state and
+the last trip's reason. While the PID is itself active, which is the only case a
+real aircraft can arm today, the supervisor is idle and nothing changes. What
+exercises it is the host tests' fault injector, `chaos`, which exists only in
+`tests/`.
+
+A second controller can ride along as a **shadow**: `ctrl_shadow` (0
+none, else the family's number plus one) names it, it is stepped every armed step
+on the same input and setpoint as the active controller, and its output is
+written into the blackbox (`shadow_*`, with the supervisor's state and last trip
+reason beside it, log version 5) and **never reaches the mixer** - the test
+asserts the flown torque is identical with and without one. A shadow that is the
+active controller is not stepped twice: it reports what the active one, or the
+PID fallback, already computed. A NaN or invalid shadow output is logged as zeros
+with flag 0x80 clear, never as a number. A family that is not built is reported
+by `status` (`shadow: lqr - not built, so not stepped`) and logged as no shadow
+at all (flag 0x40 clear). This is the evidence a candidate controller earns before it may fly: how
+far it disagrees with what flew, sample for sample, on this airframe.
+
 ## Known limits, stated rather than implied
 
 - **Yaw drifts, and the only correction is the track the aircraft makes through
