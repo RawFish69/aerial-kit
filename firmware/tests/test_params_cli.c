@@ -108,6 +108,25 @@ static void fake_reboot(void)
 static int bootloader_attempts;
 static int bootloader_answers;
 
+static int flashlog_clears;
+
+static void fake_flashlog_dump(ak_printf_fn out)
+{
+    out("fake flash log\n");
+}
+
+static void fake_flashlog_reset(void)
+{
+    flashlog_clears++;
+}
+
+static int console_disarmed = 1;
+
+static int fake_disarmed(void)
+{
+    return console_disarmed;
+}
+
 static int fake_bootloader(void)
 {
     bootloader_attempts++;
@@ -225,6 +244,9 @@ static void setup(void)
         .home_clear = fake_home_clear,
         .preflight = fake_preflight,
         .on_change = fake_on_change,
+        .log_dump = fake_flashlog_dump,
+        .flashlog_dump = fake_flashlog_dump,
+        .flashlog_reset = fake_flashlog_reset,
     };
     ak_cli_init(&cli, &io, &params, &flight);
 
@@ -1051,6 +1073,37 @@ static void test_cli_persistence(void)
     capture_reset();
     run("load");
     expect("armed, load refuses", capture_has("load: refusing"));
+
+    /* `log flash clear` erases the log's sectors, one after another, with the
+     * processor stopped for each. */
+    static const ak_flight_state_t flying[3] = {
+        AK_FLIGHT_ARMED, AK_FLIGHT_FAILSAFE, AK_FLIGHT_MANAGED};
+    flashlog_clears = 0;
+    for (unsigned i = 0; i < 3u; i++) {
+        flight.state = flying[i];
+        run("log flash clear");
+        expect("flying, log flash clear erases nothing", flashlog_clears == 0);
+        expect("and says why",
+               capture_has("log flash clear: refusing - this erases flash"));
+        expect("and does not claim to have cleared",
+               !capture_has("flash log cleared"));
+    }
+    flight.state = AK_FLIGHT_ARMED;
+    run("log flash");
+    expect("reading the log is still allowed", capture_has("fake flash log"));
+
+    /* The board's own answer refuses too, as it does for `save`. */
+    ak_cli_io_t asked = cli.io;
+    asked.disarmed = fake_disarmed;
+    ak_cli_init(&cli, &asked, &params, &flight);
+    flight.state = AK_FLIGHT_DISARMED;
+    console_disarmed = 0;
+    run("log flash clear");
+    expect("the board says armed, so nothing is erased", flashlog_clears == 0);
+    console_disarmed = 1;
+    run("log flash clear");
+    expect("disarmed, log flash clear erases",
+           flashlog_clears == 1 && capture_has("flash log cleared"));
 
     flight.state = AK_FLIGHT_DISARMED;
 }
