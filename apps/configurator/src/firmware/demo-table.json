@@ -592,6 +592,30 @@
       "group": 1,
       "value": "1.00",
       "default": "1.00"
+    },
+    {
+      "index": 49,
+      "name": "fs_recover_ms",
+      "help": "link good this long + sticks moved takes a descent back (0 = never)",
+      "type": "u32",
+      "decimals": 0,
+      "min": 0,
+      "max": 20000,
+      "group": 8,
+      "value": "700",
+      "default": "700"
+    },
+    {
+      "index": 50,
+      "name": "fs_stick_threshold",
+      "help": "stick movement that takes a descent back (sum of |r|+|p|+|y|)",
+      "type": "float",
+      "decimals": 2,
+      "min": 0.0,
+      "max": 3.0,
+      "group": 8,
+      "value": "0.10",
+      "default": "0.10"
     }
   ]
 }

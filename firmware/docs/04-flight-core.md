@@ -273,7 +273,7 @@ Six states, and the state says who is in charge:
 | `on autopilot` | the navigator, with the link still up | a stick moved past a fifteenth of travel, `mission stop`, the arm switch, disarming, a breach of the fence, or a pack gone critical |
 | `returning home` | the navigator, because the link is gone | the link coming back, or the arm switch |
 | `failsafe` | nobody, and it stays that way | the arm switch cycled off and on again |
-| `circling down` | the flight core, flying a fixed wing down | the ground (the landing detector disarms it), or the arm switch cycled off and on again |
+| `circling down` | the flight core, flying a fixed wing down | the ground (the landing detector disarms it), the pilot taking it back (link good for `fs_recover_ms` and the sticks moved), or the arm switch cycled off and on again |
 
 The rule underneath them is the one that makes a navigator an autopilot instead
 of a hazard: **guidance never overrides a live link unless the pilot has handed
@@ -330,6 +330,15 @@ with no rudder and a twin-motor elevon ship are not the same animal):
 `wing_descend_bank_deg` (30), `wing_descend_pitch_deg` (8) and
 `wing_descend_throttle` (0.15 - the one that matters most, because a wing at
 zero throttle has no working control surfaces at all).
+
+**And the pilot can take it back**, by INAV's rule: once the link has been good for `fs_recover_ms` (700, INAV's
+200 ms plus its default recovery delay) without a dropout, and the roll, pitch
+and yaw sticks together are at least `fs_stick_threshold` (0.10, INAV's 50 of a
+500 us half-throw) from centre, with the arm switch still on, the wing is
+`armed` again and flies the pilot's sticks on that step. Centred sticks never
+take it back - a pilot who has not touched them may not know the link is back -
+and a second dropout restarts the count. `fs_recover_ms 0` is the old latch.
+The arm switch still ends it the old way.
 
 It is checked twice, and the two are different kinds of evidence. The boot
 self-test - the same function a board runs at every power-on - arms a wing,

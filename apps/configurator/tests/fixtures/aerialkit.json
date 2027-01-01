@@ -2,11 +2,11 @@
   "captured_from": "aerialkit-sim",
   "protocol_version": 1,
   "product": "aerialkit-f405",
-  "parameter_count": 49,
+  "parameter_count": 51,
   "frames": {
     "hello": {
       "request": "aa550101009dc8",
-      "reply": "aa5501811c0161657269616c6b69742d663430350031003000c1010000920638cf6387",
+      "reply": "aa5501811c0161657269616c6b69742d663430350033003000c1010000920638cf8981",
       "note": "version, product, parameter count"
     },
     "status": {
@@ -20,7 +20,7 @@
       "note": "the first parameter"
     },
     "param_get_past_end": {
-      "request": "aa55010201315789",
+      "request": "aa550102013315a9",
       "reply": "aa55018201015e84",
       "note": "an index one past the table: status 1, and nothing else"
     },
@@ -315,6 +315,16 @@
       "index": 48,
       "name": "manual_rate",
       "value": "1.00"
+    },
+    {
+      "index": 49,
+      "name": "fs_recover_ms",
+      "value": "700"
+    },
+    {
+      "index": 50,
+      "name": "fs_stick_threshold",
+      "value": "0.10"
     }
   ],
   "anomalies": [

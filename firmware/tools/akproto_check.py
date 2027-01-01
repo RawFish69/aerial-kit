@@ -482,8 +482,9 @@ def main():
     # It moved to 46 with `velocity_channel`, the optional AUX selector for
     # firmware-side velocity hold. To 47 with `wing_cruise_mps`, the air speed a
     # wing without GPS is assumed to fly at. To 49 with the manual switch's
-    # `manual_channel` and `manual_rate`.
-    expect("and reports the parameter table", count == 49)
+    # `manual_channel` and `manual_rate`, and to 51 with `fs_recover_ms` and
+    # `fs_stick_threshold`, which take a wing's lost-link descent back.
+    expect("and reports the parameter table", count == 51)
 
     # ---- the capability word, on the stand-in -----------------------------
     #
