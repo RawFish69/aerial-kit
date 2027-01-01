@@ -407,7 +407,10 @@ void ak_output_init(uint32_t timer, const ak_servo_out_t *servos, unsigned count
         uint32_t hz = t == TIM8_BASE ? 2u * AK_SERVO_TIMER_HZ : AK_SERVO_TIMER_HZ;
         TIM_PSC(t) = (hz / AK_SERVO_TICK_HZ) - 1u;
         TIM_ARR(t) = AK_SERVO_PERIOD_US - 1u;
-        *channel_ccr(t, servo_channel[i]) = AK_SERVO_CENTER_US;
+        /* No pulse until the first ak_output_write(), which carries the trim.
+         * Starting at 1500 would throw a servo whose trimmed centre is far
+         * from it, past its linkage's range, on every power-up. */
+        *channel_ccr(t, servo_channel[i]) = 0u;
         timer_channel_pwm(t, servo_channel[i], 0);
         gpio_af(servos[i].port, servos[i].pin, servos[i].af, GPIO_SPEED_HIGH);
     }

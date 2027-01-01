@@ -262,7 +262,8 @@ DShot and bidirectional changes. It is not a scope on a pin.
 The board's servo timer - TIM4 on the Feather, on
 APB1 and so at 84 MHz - counts microseconds (prescaler 83), the period is
 20 ms, and a compare value *is* the pulse width: 1000 to 2000 microseconds,
-1500 at centre, clamped by the pure encoder in `ak_output.c`. A servo channel is
+1500 at centre (no pulse at all until the first command, so a trimmed servo
+never sees 1500 at power-up), clamped by the pure encoder in `ak_output.c`. A servo channel is
 therefore the same numbers a servo datasheet uses, and the scope should agree
 with the register. `output` names the timer from the base the board handed in,
 so the banner cannot say TIM2 while the pulses come out of TIM4.
@@ -315,7 +316,7 @@ cannot be moved, with three parameters per servo:
 | Parameter | What it is for |
 | --- | --- |
 | `servo1_reverse` / `servo2_reverse` | a linkage that moves the surface the other way from the one the airframe's table assumes. **This is the one that stops a wing flying**: with one elevon's linkage mirrored, a roll command moves both surfaces the same way and the aircraft does not turn at all |
-| `servo1_trim_us` / `servo2_trim_us` | a centre that is not 1500, from -200 to +200 |
+| `servo1_trim_us` / `servo2_trim_us` | a centre that is not 1500, from -600 to +600; `output` and `preflight` say so when the trim and the travel together meet the 750-2250 us limit and leave uneven throw |
 | `servo1_travel_us` / `servo2_travel_us` | how far the linkage moves at full stick, 100 to 900 us, which is how two elevons with different geometry are made to deflect by the same amount |
 
 The defaults are the neutral linkage - not reversed, no trim, 500 us each way -
@@ -344,7 +345,7 @@ and an ESC wired, disarmed DShot frames keep it disarmed.
 | Bit period on any motor pin | 3.33 us at DShot300, 1.67 us at 600, 6.67 us at 150 | the timer clock assumption is wrong: check `output` against the scope |
 | '1' and '0' duties | 70% and 35% of the bit time | the burst wrote to the wrong registers, or the preload is off |
 | One frame | 16 pulses then a low gap, repeating at about 1 kHz | the DMA is not restarting, or the trigger is wrong |
-| Servo pins | a 1500 us pulse every 20 ms | the servo timer or its alternate function is wrong |
+| Servo pins | a pulse every 20 ms, 1500 us plus that servo's trim | the servo timer or its alternate function is wrong |
 | `output` | frames sent climbing, skipped near zero | the loop is running slower than the frames, or the DMA never completes |
 
 A disarmed DShot frame is all zeros, so the motor pins show sixteen short pulses

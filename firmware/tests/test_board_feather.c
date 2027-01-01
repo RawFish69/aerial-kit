@@ -513,8 +513,25 @@ void test_board_feather(void)
                AK_BOARD_SERVO1_PIN.pin == 6u &&
                AK_BOARD_SERVO2_PIN.port == GPIOB_BASE &&
                AK_BOARD_SERVO2_PIN.pin == 9u);
-    expect("with both compare registers centred",
-           TIM_CCR1(TIM8_BASE) == 1500u && TIM_CCR4(TIM4_BASE) == 1500u);
+    expect("with no pulse on either before the first command",
+           TIM_CCR1(TIM8_BASE) == 0u && TIM_CCR4(TIM4_BASE) == 0u);
+    {
+        /* A wing with its arms fitted off centre: the first pulse each servo
+         * ever sees is its own trimmed centre, never 1500. */
+        ak_servo_trim_t trims[AK_MAX_SERVOS];
+        ak_outputs_t still;
+        ak_output_frame_t first;
+
+        memset(&still, 0, sizeof still);
+        ak_servo_trim_defaults(trims, AK_MAX_SERVOS);
+        trims[0].trim_us = -50.0f;
+        trims[1].trim_us = -400.0f;
+        trims[1].reversed = 1u;
+        ak_output_encode(&still, trims, 0, &first);
+        ak_board_output_write(&first);
+        expect("and the first pulse is the trimmed centre",
+               TIM_CCR1(TIM8_BASE) == 1450u && TIM_CCR4(TIM4_BASE) == 1100u);
+    }
     expect("both counting microseconds at fifty hertz",
            TIM_PSC(TIM8_BASE) == 168u - 1u && TIM_PSC(TIM4_BASE) == 84u - 1u &&
                TIM_ARR(TIM8_BASE) == 20000u - 1u &&

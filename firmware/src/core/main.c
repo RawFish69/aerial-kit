@@ -1903,6 +1903,25 @@ static int preflight_build(void)
     }
     pf_end();
 
+    /* A fact rather than a failure: the aircraft flies, with less throw one way
+     * than the other near full stick. Said only when it is so. */
+    for (unsigned i = 0; i < AK_MAX_SERVOS; i++) {
+        unsigned down = 0;
+        unsigned up = 0;
+
+        if (ak_servo_travel_cut(&servo_trim[i], &down, &up)) {
+            pf_begin(AK_PROTO_PREFLIGHT_VERDICT_FACT, "servo travel");
+            pf_write("servo ");
+            pf_uint(i + 1u);
+            pf_write(" travel is uneven: ");
+            pf_uint(down);
+            pf_write(" us one way, ");
+            pf_uint(up);
+            pf_write(" us the other");
+            pf_end();
+        }
+    }
+
     /* Big enough for the largest record the firmware can write, which is what
      * makes this a question whose answer can be trusted: a board reads the
      * whole record or reports a failure, so a buffer smaller than a real
@@ -4576,6 +4595,14 @@ static int output_command(ak_printf_fn out, int argc, const char *const *argv)
         out("servo %u:   %s, trim %s us, %u us at full stick\n",
             i + 1u, servo_trim[i].reversed ? "reversed" : "normal", trim,
             (unsigned)servo_trim[i].travel_us);
+
+        unsigned down = 0;
+        unsigned up = 0;
+        if (ak_servo_travel_cut(&servo_trim[i], &down, &up)) {
+            out("           uneven: the servo limits leave %u us one way and "
+                "%u us the other - lower servo%u_travel_us to %u\n",
+                down, up, i + 1u, down < up ? down : up);
+        }
     }
     out("test:      %s\n", output_test_active ? "running" : "not running");
     return 0;

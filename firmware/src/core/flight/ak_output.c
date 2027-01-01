@@ -85,6 +85,21 @@ uint16_t ak_servo_pulse_trimmed(float servo, const ak_servo_trim_t *trim)
     return (uint16_t)pulse;
 }
 
+int ak_servo_travel_cut(const ak_servo_trim_t *trim, unsigned *down,
+                        unsigned *up)
+{
+    unsigned centre = ak_servo_pulse_trimmed(0.0f, trim);
+    unsigned one = ak_servo_pulse_trimmed(1.0f, trim);
+    unsigned other = ak_servo_pulse_trimmed(-1.0f, trim);
+    unsigned low = one < other ? one : other;
+    unsigned high = one < other ? other : one;
+
+    *down = centre - low;
+    *up = high - centre;
+    /* One microsecond of difference is the rounding of a fractional trim. */
+    return *down > *up + 1u || *up > *down + 1u;
+}
+
 void ak_output_encode(const ak_outputs_t *out, const ak_servo_trim_t *trims,
                       int telemetry, ak_output_frame_t *frame)
 {
