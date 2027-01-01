@@ -20,13 +20,14 @@ LANGUAGES = {
     ".js": "JavaScript", ".jsx": "JavaScript", ".mjs": "JavaScript",
     ".sh": "Shell", ".rs": "Rust", ".go": "Go", ".S": "Assembly",
 }
-# The public boards: the Feather, which the Makefile builds, and the ESP-IDF
-# ones.
+# The public boards: the ARM ones the Makefile builds, and the ESP-IDF ones.
+ARM_BOARDS = ("FEATHER_F405", "AERIALKIT_F405", "AERIALKIT_GHF435")
 ESP_BOARDS = ("ESP32DEV", "ESP32C3DEV", "ESP32S3DEV")
-BOARDS = ("FEATHER_F405",) + ESP_BOARDS
+BOARDS = ARM_BOARDS + ESP_BOARDS
+LINKERS = ("linker/stm32f405rg.ld", "linker/at32f435rg.ld")
 ALLOWED_RUNTIME = (
     "src/core/", "src/arch/arm/cortex-m4/", "src/arch/stm32f405/",
-    "src/arch/esp32/",
+    "src/arch/at32f435/", "src/arch/esp32/",
     *(f"src/boards/{board}/" for board in BOARDS),
 )
 
@@ -57,7 +58,7 @@ def main():
         if (rel.startswith("tools/") and not rel.startswith("tools/host/") and
                 path.suffix in {".c", ".h", ".cpp"}):
             failures.append("C simulator/harness outside public scope: " + name)
-        if rel.startswith("linker/") and rel != "linker/stm32f405rg.ld":
+        if rel.startswith("linker/") and rel not in LINKERS:
             failures.append("linker outside public scope: " + name)
 
     firmware = ROOT / "firmware"
@@ -76,9 +77,11 @@ def main():
     if f"set(AK_BOARDS {' '.join(ESP_BOARDS)})" not in cmake:
         failures.append("ESP32 board guard missing")
     make = (firmware / "Makefile").read_text()
-    for variable, value in [("BOARD", "FEATHER_F405"), ("ARCH", "stm32f405"),
-                            ("PART", "stm32f405rg")]:
-        if "ifneq ($(" + variable + ")," + value + ")" not in make:
+    for board in ARM_BOARDS:
+        if f"ifeq ($(BOARD),{board})" not in make:
+            failures.append(board + " missing from the Makefile")
+    for variable in ("ARCH", "PART"):
+        if f"ifneq ($({variable}),$(BOARD_{variable}))" not in make:
             failures.append(variable + " Makefile guard missing")
     print("Source bytes (tracked + nonignored untracked, no generated builds):")
     for language, size in totals.most_common():

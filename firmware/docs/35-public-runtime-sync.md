@@ -2,8 +2,8 @@
 
 Runtime source snapshot: `aa47204069b2781e3fd216d230a800927697d97a`.
 The public targets remain Feather F405 and ESP32DEV. Legacy projects are unchanged.
-(The ESP32 C3, S2 and S3 boards were added later; see the
-[firmware guide](../../docs/flight-controller-firmware.md).)
+(The AERIALKIT_F405, AERIALKIT_GHF435 and ESP32 C3 and S3 boards were added
+later; see the [firmware guide](../../docs/flight-controller-firmware.md).)
 Older documents in this directory describe historical builds and a larger
 development tree; commands such as `make host`, `make test`, and
 `make contract-vectors` are not targets in the trimmed public Makefile.
