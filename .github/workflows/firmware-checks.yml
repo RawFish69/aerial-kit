@@ -107,6 +107,15 @@ jobs:
         run: |
           python -c "import serial"
           python tools/bench_read_check.py
+      - name: System identification fit
+        working-directory: firmware
+        run: python tools/sysid_check.py
+      - name: IMU orientation page
+        working-directory: firmware
+        run: python tools/imu_orient_check.py
+      - name: Feather pin map check
+        working-directory: firmware
+        run: python tools/feather_pinmap_check.py --self-test
       - name: Legacy wing mixer
         run: bash firmware/legacy/wing/host_test/run.sh
 
