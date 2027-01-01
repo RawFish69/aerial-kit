@@ -254,6 +254,13 @@
 #define TIM3_BASE 0x40000400UL
 #define TIM4_BASE 0x40000800UL
 
+/* TIM8 is an advanced timer on APB2 (RM0090 17.4): its outputs stay off until
+ * BDTR.MOE is set. */
+#define TIM8_BASE 0x40010400UL
+#define TIM_BDTR(base)  AK_REG32((base) + 0x44)
+#define TIM_BDTR_MOE    (1u << 15)
+#define RCC_APB2ENR_TIM8EN (1u << 1)
+
 #define TIM_CR1(base)   AK_REG32((base) + 0x00)
 #define TIM_DIER(base)  AK_REG32((base) + 0x0C)
 #define TIM_SR(base)    AK_REG32((base) + 0x10)

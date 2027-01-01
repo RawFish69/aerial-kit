@@ -30,7 +30,7 @@ not cosmetic: the boards bring out different pads.
 | Board | Servo 1 | Servo 2 | Alternate function |
 | --- | --- | --- | --- |
 | WeAct `AERIALKIT_F405` | PA0, TIM2_CH1 | PA1, TIM2_CH2 | AF1 |
-| Adafruit Feather `FEATHER_F405` | PB8, TIM4_CH3 | PB9, TIM4_CH4 | AF2 (Feather pins 9 and 10) |
+| Adafruit Feather `FEATHER_F405` | PC6, TIM8_CH1 | PB9, TIM4_CH4 | AF3 and AF2 (Feather pins 6 and 10) |
 
 The Feather is the board where the distinction has teeth: its breakout brings
 out neither of the WeAct's servo pads, so a Feather built against the arch's own
@@ -62,7 +62,7 @@ the answer is a board contract entry and not a weaker check:
 
 | Board | `ak_board_default_airframe()` | Why |
 | --- | --- | --- |
-| `FEATHER_F405` | `7` - the single-motor elevon wing | brings out 2 motor pads (PA6/PA7) and 2 servo pads (PB8/PB9) |
+| `FEATHER_F405` | `7` - the single-motor elevon wing | brings out 2 motor pads (PA6/PA7) and 2 servo pads (PC6/PB9) |
 | `AERIALKIT_F405`, `AERIALKIT_GHF435`, the four ESP32 devkits | `0` - the quad-X, the core's own default | four motor pads, which is what the quad-X mix needs |
 
 It is a *default* and not an override: a saved configuration still wins, and
