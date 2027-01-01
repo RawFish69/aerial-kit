@@ -52,7 +52,7 @@ third target: the wing's board is an AT32F435, and the only reference
 implementation for that chip is Artery's own library inside the pinned INAV
 checkout, whose header says the code is Artery's copyrighted work. So it is
 read for the clock and the register arithmetic, cited by file above, and never
-copied - and the port it describes has not been written.
+copied. The port in `src/arch/at32f435/` was written from it.
 
 ## When something is added
 
