@@ -44,6 +44,11 @@
 static int led_lit;
 static char clock_summary[96];
 
+/* The background IMU read, further down with the IMU's bus. */
+static uint32_t imu_bg_reads;
+static uint32_t imu_bg_failed;
+static int      loop_turned; /* set by ak_board_rc_poll, once a pass */
+
 /* Defined with the barometer's bus further down, and wanted by the init above
  * it: the bus is configured at boot whether or not a part is fitted. */
 static void baro_bus_init(void);
@@ -827,6 +832,8 @@ static void report_replies(ak_printf_fn out)
 
 void ak_board_output_report(ak_printf_fn out)
 {
+    out("imu reads: %u finished in the background, %u timed out\n",
+        (unsigned)imu_bg_reads, (unsigned)imu_bg_failed);
     out("dshot:     %u kHz, one timer period per bit\n",
         ak_output_dshot_hz() / 1000u);
     out("           TIM3 ARR %u ticks, ccr '0' %u, ccr '1' %u\n",
@@ -880,6 +887,10 @@ int ak_board_rc_send(const char *data, unsigned len)
 
 int ak_board_rc_poll(uint8_t *byte)
 {
+    /* Called every pass of the loop, which is what the background IMU read is
+     * stepped by. */
+    loop_turned = 1;
+    ak_i2c_bg_step();
     return ak_uart_rx_pop(AK_BOARD_RC_USART, byte);
 }
 
@@ -929,9 +940,78 @@ static const uint8_t imu_candidates[] = {
 static uint8_t imu_address = AK_BOARD_IMU_BNO055_ADDRESS;
 static int     imu_address_found;
 
+/*
+ * The BNO055's sample burst is read in the background: it stretches the clock
+ * for milliseconds, and a blocking read held the whole loop to about 180 Hz.
+ * The core gets the newest finished sample, which may be the one it got last
+ * time. Only the loop's own reads work this way. A caller that reads again
+ * without the loop having turned (the calibrations) gets the blocking read.
+ */
+#define IMU_BURST_REG     0x08u /* BNO055 ACC_DATA */
+#define IMU_BURST_LEN     18u
+#define IMU_STALE_MS      100u  /* older than this is no sample at all */
+
+static uint8_t  imu_latest[IMU_BURST_LEN];
+static uint32_t imu_latest_ms;
+static uint32_t imu_started_ms;
+static int      imu_have_latest;
+
+static int imu_burst_read(uint8_t *buf)
+{
+    uint8_t fresh[IMU_BURST_LEN];
+    uint32_t now = ak_time_ms();
+
+    ak_i2c_bg_step();
+    int got = ak_i2c_bg_take(fresh);
+    if (got == 1) {
+        for (unsigned i = 0; i < IMU_BURST_LEN; i++) {
+            imu_latest[i] = fresh[i];
+        }
+        imu_latest_ms = now;
+        imu_have_latest = 1;
+        imu_bg_reads++;
+    } else if (got == 0 && now - imu_started_ms > IMU_STALE_MS) {
+        ak_i2c_bg_abort();
+        imu_bg_failed++;
+        got = -1;
+    }
+    if (got != 0 && ak_i2c_bg_start(AK_BOARD_IMU_I2C, imu_address,
+                                    IMU_BURST_REG, IMU_BURST_LEN) == 0) {
+        imu_started_ms = now;
+    }
+
+    if (!imu_have_latest || now - imu_latest_ms > IMU_STALE_MS) {
+        return -1;
+    }
+    for (unsigned i = 0; i < IMU_BURST_LEN; i++) {
+        buf[i] = imu_latest[i];
+    }
+    return 0;
+}
+
 static int imu_bus_read(void *ctx, uint8_t reg, uint8_t *buf, unsigned len)
 {
     (void)ctx;
+    if (reg == IMU_BURST_REG && len == IMU_BURST_LEN &&
+        (imu_address == 0x28u || imu_address == 0x29u)) {
+        int turned = loop_turned;
+        loop_turned = 0;
+        if (turned && imu_have_latest) {
+            return imu_burst_read(buf);
+        }
+        int result = ak_i2c_read_reg(AK_BOARD_IMU_I2C, imu_address, reg, buf,
+                                     len);
+        /* A background read that finished before this one is older than it. */
+        ak_i2c_bg_abort();
+        if (result == 0) {
+            for (unsigned i = 0; i < IMU_BURST_LEN; i++) {
+                imu_latest[i] = buf[i];
+            }
+            imu_latest_ms = ak_time_ms();
+            imu_have_latest = 1;
+        }
+        return result;
+    }
     return ak_i2c_read_reg(AK_BOARD_IMU_I2C, imu_address, reg, buf, len);
 }
 
@@ -995,6 +1075,8 @@ void ak_board_imu_init(void)
 {
     ak_i2c_init(AK_BOARD_IMU_I2C, AK_BOARD_IMU_SCL, AK_BOARD_IMU_SDA,
                 AK_BOARD_IMU_AF, AK_BOARD_IMU_SPEED);
+    ak_i2c_bg_abort();
+    imu_have_latest = 0;
 
     imu_address = AK_BOARD_IMU_BNO055_ADDRESS;
     imu_address_found = 0;

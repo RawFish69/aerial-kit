@@ -377,6 +377,174 @@ static int start(uint32_t i2c, uint8_t address, int read)
     return 0;
 }
 
+/* --- a read that does not wait ------------------------------------------
+ *
+ * The same register read as below, cut into steps that each look at one flag
+ * and return. A part that stretches the clock (the BNO055 does, for
+ * milliseconds) then costs the caller nothing while it does.
+ *
+ * Only BTF is used for the data, so a step may come arbitrarily late: with a
+ * byte in DR and another in the shift register the master holds SCL until one
+ * is taken (RM0090 27.3.3, the N > 2 receiver sequence). One read at a time.
+ */
+enum { BG_IDLE, BG_BEGIN, BG_SB, BG_ADDR, BG_REG, BG_SENT, BG_RSB, BG_RADDR,
+       BG_DATA, BG_DONE, BG_FAILED };
+
+static struct {
+    uint32_t i2c;
+    uint8_t  address, reg, phase;
+    unsigned len, got;
+    uint8_t  data[AK_I2C_BG_MAX];
+} bg;
+
+static void bg_cr1(uint32_t set, uint32_t clear)
+{
+    i2c_write(bg.i2c, I2C_OFF_CR1,
+              (i2c_read(bg.i2c, I2C_OFF_CR1) & ~clear) | set);
+}
+
+static void bg_byte(void)
+{
+    bg.data[bg.got++] = (uint8_t)(i2c_read(bg.i2c, I2C_OFF_DR) & 0xFFu);
+}
+
+static int bg_busy(void)
+{
+    return bg.phase > BG_IDLE && bg.phase < BG_DONE;
+}
+
+void ak_i2c_bg_abort(void)
+{
+    if (bg_busy()) {
+        reset_keeping_settings(bg.i2c);
+    }
+    bg.phase = BG_IDLE;
+}
+
+int ak_i2c_bg_start(uint32_t i2c, uint8_t address, uint8_t reg, unsigned len)
+{
+    if (!ak_i2c_known_controller(i2c) || len < 3u || len > AK_I2C_BG_MAX ||
+        bg_busy()) {
+        return -1;
+    }
+    bus_unstick(i2c);
+    bg.i2c = i2c;
+    bg.address = address;
+    bg.reg = reg;
+    bg.len = len;
+    bg.got = 0;
+    bg.phase = BG_BEGIN;
+    return 0;
+}
+
+void ak_i2c_bg_step(void)
+{
+    if (!bg_busy()) {
+        return;
+    }
+    uint32_t sr1 = i2c_read(bg.i2c, I2C_OFF_SR1);
+    if ((sr1 & I2C_SR1_AF) != 0u) {
+        i2c_write(bg.i2c, I2C_OFF_SR1, sr1 & ~I2C_SR1_AF);
+        reset_keeping_settings(bg.i2c);
+        bg.phase = BG_FAILED;
+        return;
+    }
+
+    switch (bg.phase) {
+    case BG_BEGIN:
+        /* The last transaction's STOP must have gone out before CR1 is
+         * written again, or a second one is queued. */
+        if ((i2c_read(bg.i2c, I2C_OFF_CR1) & I2C_CR1_STOP) == 0u) {
+            bg_cr1(I2C_CR1_ACK | I2C_CR1_START, I2C_CR1_POS);
+            bg.phase = BG_SB;
+        }
+        break;
+    case BG_SB:
+        if ((sr1 & I2C_SR1_SB) != 0u) {
+            i2c_write(bg.i2c, I2C_OFF_DR, (uint32_t)(bg.address << 1));
+            bg.phase = BG_ADDR;
+        }
+        break;
+    case BG_ADDR:
+        if ((sr1 & I2C_SR1_ADDR) != 0u) {
+            clear_address(bg.i2c);
+            bg.phase = BG_REG;
+        }
+        break;
+    case BG_REG:
+        if ((sr1 & I2C_SR1_TXE) != 0u) {
+            i2c_write(bg.i2c, I2C_OFF_DR, bg.reg);
+            bg.phase = BG_SENT;
+        }
+        break;
+    case BG_SENT:
+        if ((sr1 & I2C_SR1_TXE) != 0u) {
+            bg_cr1(I2C_CR1_START, 0u);
+            bg.phase = BG_RSB;
+        }
+        break;
+    case BG_RSB:
+        if ((sr1 & I2C_SR1_SB) != 0u) {
+            i2c_write(bg.i2c, I2C_OFF_DR, (uint32_t)((bg.address << 1) | 1u));
+            bg.phase = BG_RADDR;
+        }
+        break;
+    case BG_RADDR:
+        if ((sr1 & I2C_SR1_ADDR) != 0u) {
+            clear_address(bg.i2c);
+            bg.phase = BG_DATA;
+        }
+        break;
+    default: /* BG_DATA */
+        if ((sr1 & I2C_SR1_BTF) == 0u) {
+            break;
+        }
+        if (bg.len - bg.got > 2u) {
+            if (bg.len - bg.got == 3u) {
+                bg_cr1(0u, I2C_CR1_ACK); /* NACK the last byte */
+            }
+            bg_byte();
+        } else {
+            bg_cr1(I2C_CR1_STOP, 0u);
+            bg_byte();
+            bg_byte();
+            bg.phase = BG_DONE;
+        }
+        break;
+    }
+}
+
+int ak_i2c_bg_take(uint8_t *buf)
+{
+    if (bg.phase == BG_FAILED) {
+        bg.phase = BG_IDLE;
+        return -1;
+    }
+    if (bg.phase != BG_DONE) {
+        return bg_busy() ? 0 : -1;
+    }
+    for (unsigned i = 0; i < bg.len; i++) {
+        buf[i] = bg.data[i];
+    }
+    bg.phase = BG_IDLE;
+    return 1;
+}
+
+/* A blocking transaction on the same controller lets the background one
+ * finish first, and drops it if it does not. */
+static void bg_finish(uint32_t i2c)
+{
+    if (bg.i2c != i2c || !bg_busy()) {
+        return;
+    }
+    for (uint32_t guard = AK_I2C_GUARD; guard > 0u && bg_busy(); guard--) {
+        ak_i2c_bg_step();
+    }
+    if (bg_busy()) {
+        ak_i2c_bg_abort();
+    }
+}
+
 int ak_i2c_read_reg(uint32_t i2c, uint8_t address, uint8_t reg, uint8_t *buf,
                     unsigned len)
 {
@@ -387,6 +555,7 @@ int ak_i2c_read_reg(uint32_t i2c, uint8_t address, uint8_t reg, uint8_t *buf,
         return 0;
     }
 
+    bg_finish(i2c);
     bus_unstick(i2c);
 
     i2c_write(i2c, I2C_OFF_CR1,
@@ -497,6 +666,7 @@ int ak_i2c_read_reg(uint32_t i2c, uint8_t address, uint8_t reg, uint8_t *buf,
 
 int ak_i2c_write_reg(uint32_t i2c, uint8_t address, uint8_t reg, uint8_t value)
 {
+    bg_finish(i2c);
     if (!ak_i2c_known_controller(i2c)) {
         return -1;
     }

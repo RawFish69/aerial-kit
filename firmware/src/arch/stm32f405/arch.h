@@ -115,6 +115,15 @@ int  ak_i2c_read_reg(uint32_t i2c, uint8_t address, uint8_t reg, uint8_t *buf,
                      unsigned len);
 int  ak_i2c_write_reg(uint32_t i2c, uint8_t address, uint8_t reg, uint8_t value);
 
+/* A register read in the background: start, then step often, then take.
+ * take answers 1 with the data, 0 while it runs, -1 if it failed or none was
+ * started. */
+#define AK_I2C_BG_MAX 24u
+int  ak_i2c_bg_start(uint32_t i2c, uint8_t address, uint8_t reg, unsigned len);
+void ak_i2c_bg_step(void);
+int  ak_i2c_bg_take(uint8_t *buf);
+void ak_i2c_bg_abort(void);
+
 /*
  * Free a bus a slave is holding SDA down on. Returns 1 if the bus was stuck
  * and is now free, 0 if it was not stuck (the usual case, and free to ask),

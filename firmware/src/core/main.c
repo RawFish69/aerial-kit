@@ -6811,7 +6811,8 @@ int ak_firmware_main(void)
         drained = 0u;
         while (ak_board_rc_poll(&rc_byte)) {
             (void)ak_rc_receiver_feed(&receiver, rc_byte, ak_time_ms());
-            if (drain_count(AK_LINK_RC, &drained)) {
+            (void)drain_count(AK_LINK_RC, &drained);
+            if (drained >= AK_RC_DRAIN_QUOTA) {
                 break;
             }
         }
