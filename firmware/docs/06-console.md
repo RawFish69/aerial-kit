@@ -345,3 +345,9 @@ Two kilobytes of RAM for the serialisation buffers (one in the console, one in
 the board's record) and about 10 KB of flash for the text, the table, the
 console and the flash driver. Measured, not estimated: the image is 20 KB of
 1 MB and RAM use is 4 KB of 128 KB, which is what `make` reports.
+
+## `tasks`
+
+`tasks` prints the scheduler's table: each task's period, how often it has run,
+and its timing in microseconds against a slack of a twentieth of its period. A
+task that has never run shows its period and zeros.

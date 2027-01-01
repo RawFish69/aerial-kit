@@ -49,7 +49,7 @@ See [current runtime and protocol notes](docs/35-public-runtime-sync.md) and the
 - [Source](src/) - portable core, STM32F405/ESP32 ports and five board profiles
 - [Historical design/evidence](docs/) - records from the full verification tree
 
-Run the C unit tests with `make -C firmware/tests -j2` from the repository root; they need only a host C compiler. Python protocol clients are under `tools/`; the simulator-based ones need a simulator that is not in this repository.
+Run the C unit tests with `make -C firmware/tests -j2` from the repository root; they need only a host C compiler. Python protocol clients are under `tools/`; the simulator-based ones run against the simulated firmware, which `make -C firmware host` builds. Some quadrotor simulator sessions are still marked as known failures.
 
 Supported boards are the Feather F405 and the ESP32, ESP32-C3 and ESP32-S3 devkits.
 

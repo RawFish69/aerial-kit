@@ -92,40 +92,32 @@ and any other version is unverified.
 
 ## The stages
 
-`make ci` runs these in this order, and `make ci CI_ARGS=--list` prints the
-same list. `make ci CI_ARGS="--only test"` runs one stage; `--only suite` runs
-the ten suite stages — `host`, `test`, `estimator-oracle`,
-`attitude-kinematics`, `config-policy`, `config-recycle`, `timing`,
-`boards`, `contract` and `control`; `--only protocol`
-runs all four client halves. An
-`--only` that matches nothing — a typo, or a name that used to exist — is an
-error and exits 2, because a selection of zero stages would otherwise report
-itself as a green run.
+`scripts/ci.sh` (or `make ci`) runs these in this order, and `--list` prints the
+names. `--only test` runs one stage; `--only suite` runs the nine suite stages —
+`host`, `test`, `estimator-oracle`, `attitude-kinematics`, `config-policy`,
+`config-recycle`, `timing`, `boards` and `contract`; `--only protocol` runs the
+one client stage. An `--only` that matches nothing exits 2. This section
+describes the public tree; the rest of this page is historical.
 
 | Stage | Command | Needs | What it adds over the one before |
 | --- | --- | --- | --- |
-| *(manifest)* | - | - | written **first, before anything is built** - the revision, toolchain and source hashes, so a run that dies in stage one still says what it died on |
-| `host` | `make host` | `cc` | the host build alone, which is the failure worth seeing on its own |
-| `test` | `make test` | `cc`, `python3` | the largest single stage: the 2,000-odd checks, every SIL session, the fuzzer, the bench checklist, the docs check, the command smoke test and the suite-scope check. It is **not** the whole suite, which this page said until 2026-09-24: of the ten stages `--only suite` declares it reaches five, itself, `host`, and `boards`, `contract` and `control` through the checks in its own body. The other five are the oracles, and they are stages of their own so that a failure names which of them |
-| `estimator-oracle` | `make estimator-oracle` | `cc` | the estimator against an independent quaternion truth, which is the one thing its own tests cannot be |
-| `attitude-kinematics` | `make attitude-kinematics` | `cc` | the plant's attitude step against the same kind of truth - one layer down from the estimator's, and with the control that shows the old arithmetic fails |
-| `config-policy` | `make config-policy` | `cc` | every route into the configuration, and who may persist while armed |
-| `config-recycle` | `make config-recycle` | `cc` | the configuration ring through a power cut inside its erase |
-| `timing` | `make timing` | `cc` | what the control loop does with a sensor interval it did not expect |
-| `boards` | `make boards-check` | `make`, `python3` | the six board manifests read against each other, pin by pin, and the validator against fixtures - [30-boards.md](30-boards.md) |
-| `contract` | `make contract-check` | `python3` | the cross-repository numbers - attitude units, the telemetry frame, the blackbox record, the NED→ENU rotation - recomputed by an implementation sharing no code with either producer - [31-contract.md](31-contract.md) |
-| `control` | `make control-check python-syntax` | `cc`, `python3` | the control core through the host ABI a Python simulation drives it by: the C compiler's struct layouts against ctypes', the boundary rules, and a closed-loop experiment's reproducibility. The only stage that crosses a language boundary. Also compiles every tool, which is how the experiment - which cannot run here, needing numpy and the sibling checkout - is kept from rotting unread - [32-control-in-the-loop.md](32-control-in-the-loop.md) |
-| `proto-test` | `make proto-test` | `cc`, `python3` | the protocol client against the firmware, over a pipe, plus the MSP and MAVLink clients |
-| `window-test` | `make window-test` | `cc`, `python3` | the configurator window against a fake aircraft |
-| `net-window-test` | `make net-window-test` | `python3` | the same window over a socket |
-| `firmware-proto` | `make firmware-proto-check` | `cc`, `python3` | the firmware-side half of the client pair |
-| `sanitize` | `make sanitize` | `cc`, `python3` | asan/ubsan over the suite: the host build, `make test` in its two halves - the register-model tests in their own process, under the shadow-gap concession, see finding 1 - the protocol checker, the fuzzer, and the five oracles. It reaches all ten stages `--only suite` declares; until 2026-09-24 it reached five, because like `coverage` it said "the whole suite" and meant `make test`, and the five it missed had never been under the sanitizers at all |
-| `coverage` | `make coverage` | `cc`, `python3`, `gcov` | `make test` and the five oracles under `--coverage`, plus the two protocol checks, and the line map it leaves. All ten suite stages, because the map is read as a work queue and a stage left out puts lines on it that a test already covers - measured on 2026-09-24, the five oracles were worth six lines, and the six were the flight core's clock-reset branch |
-| `profiles` | the five-image matrix | the ARM toolchain | every image built, measured against its own linker script, and compared with the linker's own arithmetic |
-| `stack` | `make stack-check` | the ARM toolchain | the one question the host suite cannot be asked about a built image: how much stack it needs when it runs. The host build has eight megabytes and the F405 has tens of kilobytes, so an overflow is invisible here and presents on the bench as a board that stopped saying anything. The compiler's call graph gives a deepest resolved chain of 2,472 bytes and 8,584 with one largest-frame call charged at each of the 516 sites it cannot follow, against a 12,288-byte ceiling (`STACK_LIMIT`); the pessimistic reading is the one that fails the stage. It builds **one** image where `profiles` builds five, and that is a measurement rather than a saving: the fitted, tell-tale and GHF435 images read 2,472 and 8,584 too, and their function counts (426, 428, 433 against 423) are what show they are different images whose variants join neither the deepest chain nor the largest frame - [21-port-on-the-host.md](21-port-on-the-host.md) |
-| `configurator` | `make configurator-check` | `node`, `npm`, and the app's own installed `node_modules` | the web app's own suite, and the only stage here that runs a program outside this subtree. `apps/configurator` is self-contained by design - its own package.json, its own vitest, its own README - and until this stage existed **nothing in this repository ran its tests**: `window-test` drives the Python window against a fake aircraft and `proto-test` drives the protocol client against the firmware over a pipe, and neither loads a line of the app's TypeScript. Measured when it was wired in, 2026-09-20: 186 tests passed, 10 skipped (`sitl.test.ts`, which needs a live SITL), 12 files, 5.6 s, and `tsc --noEmit` clean. It deliberately does **not** assert that count - a number written into a gate goes stale exactly the way the one in the app's own `docs/BUILD-AND-DEPLOY.md` did - and asserts instead the invariant a count cannot express: **the number of test files vitest collects equals the number of test files on disk**. A suite that is green about less than it says it is, because a renamed glob stopped matching, is the failure a green run hides, and this project has hit it twice in other instruments. `node_modules` is gitignored, so on a fresh checkout the stage is recorded as **not run** and names the path it lacks, the way `profiles` and `stack` name the ARM programs they are missing, and `make configurator-check` run by hand refuses and says `npm ci`. It is last because it shares nothing with the eighteen stages before it, and appending it keeps the order those are quoted in unchanged |
+| `host` | `make host` | `cc` | the simulator and host programs build |
+| `test` | `make test` | `cc`, `python3` | unit tests, the `check-*` programs, every simulator session, the fuzzer, the checkers and the protocol clients |
+| `estimator-oracle` | `make estimator-oracle` | `cc` | the estimator against an independent quaternion truth |
+| `attitude-kinematics` | `make attitude-kinematics` | `cc` | the simulated aircraft's attitude step against the same kind of truth |
+| `config-policy` | `make config-policy` | `cc` | every route into the configuration, and who may save while armed |
+| `config-recycle` | `make config-recycle` | `cc` | power lost while the configuration sector is erased |
+| `timing` | `make timing` | `cc` | the loop against a sensor interval it did not expect |
+| `boards` | `make boards-check` | `python3` | the board headers pin by pin, and the validator against fixtures |
+| `contract` | `make contract-check` | `python3` | units and record layouts shared with other code |
+| `proto-test` | `make proto-test` | `cc`, `python3` | the protocol clients against the simulated firmware |
+| `sanitize` | `make sanitize` | `cc`, `python3` | the suite and the client stage under asan and ubsan |
+| `image` | `make all check image-report` | the ARM toolchain | the Feather F405 image, reported as not run without its toolchain |
 
-### Four ways a stage can end
+Some simulator sessions are marked as known failures in `scripts/sil.sh` and
+are reported as `KNOWN`, not as passes.
+
+## Four ways a stage can end
 
 The report distinguishes them, and the distinction is the point. Collapsing any
 two of them is how a build report starts lying.

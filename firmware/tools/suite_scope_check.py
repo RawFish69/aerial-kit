@@ -46,9 +46,10 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CI = ROOT / "scripts" / "ci.sh"
 MAKEFILE = ROOT / "Makefile"
+SIM_MK = ROOT / "sim.mk"  # the host targets, included by the Makefile
 
 # The targets that claim to run the suite.
-AGGREGATES = ("coverage", "sanitize")
+AGGREGATES = ("sanitize",)
 
 # A stage that genuinely cannot be reached has to be written here with the
 # reason, which is the point: the failure mode being guarded against is a
@@ -217,7 +218,8 @@ def main():
               % ("ok" if not failures else "FAILED"))
         return 1 if failures else 0
 
-    failures, notes = check(CI.read_text(), MAKEFILE.read_text())
+    failures, notes = check(CI.read_text(),
+                            MAKEFILE.read_text() + SIM_MK.read_text())
     for note in notes:
         print("suite scope: %s" % note)
     for failure in failures:

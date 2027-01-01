@@ -59,3 +59,17 @@ Image checks verify layout and symbols. They do not verify I2C, output waveforms
 ## Licence
 
 The runtime is [GPL-3.0-or-later](../firmware/LICENSE), separate from the root MIT-licensed Python/ROS package and existing archived link projects.
+
+## Simulated firmware
+
+`make -C firmware test` runs the unit tests, the host checks, every simulator
+session, the parser fuzzer and the protocol clients against the simulated
+firmware. `make -C firmware sil` runs the sessions alone, `make -C firmware
+sanitize` repeats them under asan and ubsan, and `firmware/scripts/ci.sh` runs
+every stage and writes `ci-report/`. The simulator sources are in
+`firmware/tools/host/`.
+
+Ten sessions are known failures, marked in `firmware/scripts/sil.sh`: nine
+where a quadrotor does not confirm its heading in time, or at all, to fly a
+return or a mission, and one where a wing yaws harder in a turn than the check
+allows. They are reported as `KNOWN`, not as passes.

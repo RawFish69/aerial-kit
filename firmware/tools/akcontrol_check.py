@@ -195,7 +195,7 @@ def check_identity(core):
     check(core.abi_version == akcontrol.AKC_ABI_VERSION,
           "the ABI version is the one this binding was written against",
           "abi=%d" % core.abi_version)
-    check(core.product == "aerialkit-f405",
+    check(core.product == "aerialkit-feather-f405",
           "the product is the one the sources build for", core.product)
     for name in ("board", "revision", "built"):
         check(bool(getattr(core, name)), "the %s is stamped" % name,
