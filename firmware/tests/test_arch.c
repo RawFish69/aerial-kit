@@ -670,8 +670,8 @@ static void test_the_servo_timer(void)
            TIM_PSC(TIM2_BASE) == (84000000u / 1000000u) - 1u);
     expect("it wraps at twenty milliseconds",
            TIM_ARR(TIM2_BASE) == 20000u - 1u);
-    expect("and both servos start centred at 1500 microseconds",
-           TIM_CCR1(TIM2_BASE) == 1500u && TIM_CCR2(TIM2_BASE) == 1500u);
+    expect("and neither servo gets a pulse before the first command",
+           TIM_CCR1(TIM2_BASE) == 0u && TIM_CCR2(TIM2_BASE) == 0u);
 
     expect("the timer clocks are on",
            (RCC_APB1ENR & RCC_APB1ENR_TIM2EN) != 0u &&
@@ -712,8 +712,8 @@ static void test_the_servo_bank_on_another_timer(void)
     expect("the second timer counts microseconds as the first does",
            TIM_PSC(TIM4_BASE) == (84000000u / 1000000u) - 1u &&
                TIM_ARR(TIM4_BASE) == 20000u - 1u);
-    expect("channels three and four start centred",
-           TIM_CCR3(TIM4_BASE) == 1500u && TIM_CCR4(TIM4_BASE) == 1500u);
+    expect("channels three and four start without a pulse",
+           TIM_CCR3(TIM4_BASE) == 0u && TIM_CCR4(TIM4_BASE) == 0u);
     expect("and channels one and two, which this bank does not use, stay zero",
            TIM_CCR1(TIM4_BASE) == 0u && TIM_CCR2(TIM4_BASE) == 0u);
 

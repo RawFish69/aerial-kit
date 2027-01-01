@@ -68,7 +68,10 @@ uint16_t ak_servo_pulse_us(float servo, uint16_t min_us, uint16_t center_us,
 #define AK_SERVO_DEFAULT_TRAVEL_US 500u
 #define AK_SERVO_MIN_TRAVEL_US     100u
 #define AK_SERVO_MAX_TRAVEL_US     900u
-#define AK_SERVO_MAX_TRIM_US       200
+/* 600 is about 55 degrees on a hobby servo: enough for an arm fitted a few
+ * teeth off in an airframe nobody wants to open again. A trim this large needs
+ * a smaller travel_us beside it, or one end meets the hard limit below. */
+#define AK_SERVO_MAX_TRIM_US       600
 /* What a servo can survive, rather than what the linkage wants: a driving
  * command outside this is a parameter or an arithmetic mistake, and a servo
  * held against its stop is a servo that burns. */
@@ -91,6 +94,13 @@ void ak_servo_trim_defaults(ak_servo_trim_t *trims, unsigned count);
 /* One servo's pulse width with its own plumbing applied: `servo` is -1..1 from
  * the mixer, and the result is clamped to what the servo survives. */
 uint16_t ak_servo_pulse_trimmed(float servo, const ak_servo_trim_t *trim);
+
+/* How far the servo really moves from its centre each way, in microseconds of
+ * pulse: `down` toward shorter pulses, `up` toward longer. Nonzero when the
+ * hard limits above cut one side short, which on an elevon is uneven throw that
+ * shows only near full stick. */
+int ak_servo_travel_cut(const ak_servo_trim_t *trim, unsigned *down,
+                        unsigned *up);
 
 /* The whole output frame for one loop iteration, in the form a board would
  * hand to its timers. */

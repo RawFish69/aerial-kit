@@ -2860,14 +2860,42 @@ static void test_output_encoding(void)
 
         /* And a parameter or an arithmetic mistake cannot drive a servo into
          * its stop: the mapping clamps at what the hardware survives. The
-         * trim moves the whole range with it - 1500 + 200 +/- 900 is 800 to
-         * 2600, and the top end is not a pulse any servo wants. */
+         * trim moves the whole range with it - 1500 + 600 +/- 900 is 1200 to
+         * 3000, and the top end is not a pulse any servo wants. */
         trims[1].travel_us = 900u;
         trims[1].trim_us = (float)AK_SERVO_MAX_TRIM_US;
         expect("a travel and a trim together cannot exceed what a servo survives",
                ak_servo_pulse_trimmed(1.0f, &trims[1]) ==
                    AK_SERVO_HARD_MAX_US &&
-                   ak_servo_pulse_trimmed(-1.0f, &trims[1]) == 800u);
+                   ak_servo_pulse_trimmed(-1.0f, &trims[1]) == 1200u);
+        trims[1].trim_us = (float)-AK_SERVO_MAX_TRIM_US;
+        expect("nor the other way",
+               ak_servo_pulse_trimmed(-1.0f, &trims[1]) ==
+                   AK_SERVO_HARD_MIN_US);
+
+        /* A trim and a travel that meet the limit leave uneven throw, and the
+         * firmware has to be able to say how much. */
+        unsigned down = 0;
+        unsigned up = 0;
+        trims[1].trim_us = -400.0f;
+        trims[1].travel_us = 500u;
+        expect("a cut side is reported with what is left each way",
+               ak_servo_travel_cut(&trims[1], &down, &up) != 0 &&
+                   down == 350u && up == 500u);
+        trims[1].reversed = 1u;
+        expect("the same for a reversed servo",
+               ak_servo_travel_cut(&trims[1], &down, &up) != 0 &&
+                   down == 350u && up == 500u);
+        trims[1].trim_us = 400.0f;
+        expect("and for a trim the other way",
+               ak_servo_travel_cut(&trims[1], &down, &up) != 0 &&
+                   down == 500u && up == 350u);
+        trims[1].trim_us = -420.0f;
+        trims[1].travel_us = 300u;
+        expect("a travel that fits is not reported",
+               ak_servo_travel_cut(&trims[1], &down, &up) == 0 &&
+                   down == 300u && up == 300u);
+        trims[1].reversed = 0u;
 
         /* And in a frame, which is where the flight loop reads it. */
         ak_servo_trim_defaults(trims, AK_MAX_SERVOS);
