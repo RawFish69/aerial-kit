@@ -38,7 +38,7 @@ LDFLAGS := -T $(LDSCRIPT) -nostdlib -Wl,--gc-sections -Wl,-Map=$(OUT)/$(PRODUCT)
 LIBS := -lgcc
 
 .DEFAULT_GOAL := all
-.PHONY: all check check-estimator check-imu size clean FORCE
+.PHONY: all check check-estimator check-nav check-imu size clean FORCE
 all: $(OUT)/$(PRODUCT).bin $(OUT)/$(PRODUCT).hex size
 -include $(DEPS)
 
@@ -69,6 +69,11 @@ check-estimator:
 	@mkdir -p build/host
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Isrc/core -Isrc/core/flight -Isrc/core/filter -Isrc/core/sensors tools/host/test_estimator_drift.c $(HOST_SRCS) -lm -o build/host/test_estimator_drift
 	build/host/test_estimator_drift
+# The quadrotor's vertical loop against a plant whose hover throttle moves.
+check-nav:
+	@mkdir -p build/host
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Isrc/core -Isrc/core/flight -Isrc/core/filter -Isrc/core/sensors tools/host/test_velocity_hold.c $(HOST_SRCS) -lm -o build/host/test_velocity_hold
+	build/host/test_velocity_hold
 # Every IMU driver read with a chip's sign, through alignment and the estimator.
 check-imu:
 	@mkdir -p build/host
