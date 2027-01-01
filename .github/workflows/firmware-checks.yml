@@ -66,6 +66,8 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e ".[radio]"
 
+      - name: Unit tests
+        run: make -C firmware/tests -j"$(nproc)"
       - name: Estimator with a biased gyro
         run: make -C firmware check-estimator
       - name: Accelerometer sign in every IMU driver

@@ -94,3 +94,11 @@ This is an individual-language plurality, not a Python majority or a claim
 that Python exceeds combined C/C++. Counts include legacy sources and
 nonignored untracked work, and may change while other components are edited.
 No `.gitattributes` language overrides or padding were used.
+
+## C unit tests published - 2027-01-01
+
+The C unit tests for the flight core, drivers, protocol, logs and both ports are
+now in `firmware/tests`. This replaces the 2026-10-01 rule that kept the C host
+suite out, and the 2026-10-07 rule that Python had to stay the largest language.
+`scripts/check_source_scope.py` still reports source bytes per language, and
+still fails on boards, ports and simulators that are not published here.

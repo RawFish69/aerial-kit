@@ -64,16 +64,18 @@ make all check
 python3 tools/contract_check.py
 python3 tools/msp_check.py
 python3 tools/mavlink_check.py
+make -C tests -j2
 ```
 
 Put ARM GNU Toolchain on PATH for image checks. Keep build variants in separate
-OUT directories. Contract checks validate golden vectors without the omitted C
-host suite. MSP/MAVLink checks report unavailable external reference checkouts;
-those reference comparisons are not claimed when missing.
+OUT directories. `make -C tests` builds the C unit tests with the host compiler
+and runs them against modelled registers, buses and ESP-IDF drivers.
+MSP/MAVLink checks report unavailable external reference checkouts; those
+reference comparisons are not claimed when missing.
 Simulator-dependent client suites need a matching external simulator and must
 not be run against stale binaries left by an earlier publication.
 
 The source-size check counts actual bytes in tracked and nonignored untracked
 source files, including legacy code. It groups C with .h headers and TypeScript
-with TSX, excludes ignored build/dependency files through Git, and fails if
-Python loses its individual-language plurality. No Linguist override is used.
+with TSX and excludes ignored build/dependency files through Git. The sizes are
+a report: no language has to be the largest. No Linguist override is used.

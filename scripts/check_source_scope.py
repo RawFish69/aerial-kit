@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check public firmware scope and real source bytes; no Linguist overrides.
+"""Check public firmware scope and report real source bytes.
 
 Run from any directory. Counts tracked and nonignored untracked files, including
 legacy sources, once each; ignored build outputs/dependencies are excluded by
@@ -46,14 +46,12 @@ def main():
         rel = name[len("firmware/"):]
         if rel.startswith("src/") and not rel.startswith(ALLOWED_RUNTIME):
             failures.append("runtime outside public scope: " + name)
-        # `tools/host/` is the public host-test implementation: it builds and
-        # drives the same protocol code the board uses. It is not a second
-        # firmware tree, but its C sources still need to be visible here so the
-        # protocol tests are real builds rather than Python reimplementations.
-        if (rel.startswith(("tests/", "tools/")) and
-                not rel.startswith("tools/host/") and
+        # C tests live in `tests/` (the unit tests) and `tools/host/` (the
+        # `check-*` programs). Both build the firmware's own sources. Any other
+        # C under `tools/` is a simulator or harness that is not published.
+        if (rel.startswith("tools/") and not rel.startswith("tools/host/") and
                 path.suffix in {".c", ".h", ".cpp"}):
-            failures.append("C host suite/simulator outside public scope: " + name)
+            failures.append("C simulator/harness outside public scope: " + name)
         if rel.startswith("linker/") and rel != "linker/stm32f405rg.ld":
             failures.append("linker outside public scope: " + name)
         if re.search(r"sdkconfig\.(c3|s2|s3)$", rel):
@@ -79,9 +77,6 @@ def main():
                             ("PART", "stm32f405rg")]:
         if "ifneq ($(" + variable + ")," + value + ")" not in make:
             failures.append(variable + " Makefile guard missing")
-    if totals["Python"] <= max((v for k, v in totals.items() if k != "Python"),
-                              default=0):
-        failures.append("Python is no longer the largest source language")
     print("Source bytes (tracked + nonignored untracked, no generated builds):")
     for language, size in totals.most_common():
         print(f"  {language}: {size:,}")
