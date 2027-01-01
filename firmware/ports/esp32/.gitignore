@@ -9,3 +9,5 @@ build/
 # the default one so that the half of the port a real board uses is compiled
 # without disturbing the half the checks run (see docs/17-esp32-port.md).
 build-wifi/
+# One build tree per chip (AK_BOARD).
+build-*/

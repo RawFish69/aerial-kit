@@ -30,7 +30,7 @@ The repository README has one Aerial Kit title, short dashes, configurator scree
 
 ## Public source scope - 2026-10-01
 
-The public runtime now includes only Feather F405 and ESP32DEV profiles. Large C host-test/simulator harnesses and unused board/architecture ports are excluded; they remain in the development workspace and prior Git history. Earlier test totals above describe the full publication snapshot, not a host suite available in the trimmed Makefile. The active public checks are the Feather build/image checks and configurator tests/drift checks.
+The public runtime now includes only Feather F405 and ESP32 profiles. Large C host-test/simulator harnesses and unused board/architecture ports are excluded; they remain in the development workspace and prior Git history. Earlier test totals above describe the full publication snapshot, not a host suite available in the trimmed Makefile. The active public checks are the Feather build/image checks and configurator tests/drift checks.
 
 The trimmed Feather F405 image builds and passes symbol/layout checks. Configurator tests (285 passed, 10 external SITL cases skipped) and all three drift checks pass after the move; the legacy wing host test passes 430 checks. ESP32 source inventory now includes `ak_console_link.c`, required by the current main loop. ESP-IDF is not installed on this build host, so a fresh ESP32 link was not run here.
 

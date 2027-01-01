@@ -1,6 +1,6 @@
 # AK Firmware
 
-The custom C flight controller for **Feather F405** and **ESP32DEV**. This directory contains the runtime source and board build files. Older radio/link projects are in [legacy/](legacy/README.md).
+The custom C flight controller for the **Feather F405** and the **ESP32** devkits. This directory contains the runtime source and board build files. Older radio/link projects are in [legacy/](legacy/README.md).
 
 Custom radio hardware has its own board-specific firmware projects. The
 first is [ELRS USB TX Rev A3](elrs-usb-tx-rev-a3/README.md), with an RF-off
@@ -30,7 +30,14 @@ idf.py set-target esp32
 idf.py build
 ```
 
-This project accepts only `AK_BOARD=ESP32DEV`. The default network profile supports the emulated Ethernet environment; use `sdkconfig.wifi` for a physical devkit's Wi-Fi build. See the [firmware guide](../docs/flight-controller-firmware.md) for both invocations.
+`ESP32DEV` is the default. `ESP32C3DEV` and `ESP32S3DEV` are built from the same project, each in its own build directory with its chip's sdkconfig fragment:
+
+```sh
+idf.py -B build-s3 -DAK_BOARD=ESP32S3DEV -DSDKCONFIG=build-s3/sdkconfig \
+       -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.s3" build
+```
+
+Use `c3` in the same places for the C3. CI builds all three; none of the C3 and S3 builds has run on hardware. Check the pins before wiring: `python3 tools/board_resources.py` lists the clash that appears once sensors are fitted on the C3. There is no ESP32-S2 board: its Wi-Fi image does not fit the chip's memory yet. The default network profile supports the emulated Ethernet environment; use `sdkconfig.wifi` for a physical devkit's Wi-Fi build. See the [firmware guide](../docs/flight-controller-firmware.md) for both invocations.
 
 See [current runtime and protocol notes](docs/35-public-runtime-sync.md) and the
 [Feather pin map](docs/34-feather-pinmap.md).
@@ -39,12 +46,12 @@ See [current runtime and protocol notes](docs/35-public-runtime-sync.md) and the
 
 - [Web configurator](../apps/configurator/README.md)
 - [Firmware guide and target status](../docs/flight-controller-firmware.md)
-- [Source](src/) - portable core, STM32F405/ESP32 ports and two board profiles
+- [Source](src/) - portable core, STM32F405/ESP32 ports and five board profiles
 - [Historical design/evidence](docs/) - records from the full verification tree
 
 Run the C unit tests with `make -C firmware/tests -j2` from the repository root; they need only a host C compiler. Python protocol clients are under `tools/`; the simulator-based ones need a simulator that is not in this repository.
 
-Supported boards are the Feather F405 and the ESP32.
+Supported boards are the Feather F405 and the ESP32, ESP32-C3 and ESP32-S3 devkits.
 
 ## Licence
 

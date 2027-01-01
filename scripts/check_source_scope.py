@@ -20,9 +20,14 @@ LANGUAGES = {
     ".js": "JavaScript", ".jsx": "JavaScript", ".mjs": "JavaScript",
     ".sh": "Shell", ".rs": "Rust", ".go": "Go", ".S": "Assembly",
 }
+# The public boards: the Feather, which the Makefile builds, and the ESP-IDF
+# ones.
+ESP_BOARDS = ("ESP32DEV", "ESP32C3DEV", "ESP32S3DEV")
+BOARDS = ("FEATHER_F405",) + ESP_BOARDS
 ALLOWED_RUNTIME = (
     "src/core/", "src/arch/arm/cortex-m4/", "src/arch/stm32f405/",
-    "src/arch/esp32/", "src/boards/FEATHER_F405/", "src/boards/ESP32DEV/",
+    "src/arch/esp32/",
+    *(f"src/boards/{board}/" for board in BOARDS),
 )
 
 
@@ -54,13 +59,11 @@ def main():
             failures.append("C simulator/harness outside public scope: " + name)
         if rel.startswith("linker/") and rel != "linker/stm32f405rg.ld":
             failures.append("linker outside public scope: " + name)
-        if re.search(r"sdkconfig\.(c3|s2|s3)$", rel):
-            failures.append("ESP32 variant outside public scope: " + name)
 
     firmware = ROOT / "firmware"
     boards = {p.name for p in (firmware / "src/boards").iterdir() if p.is_dir()}
-    if boards != {"FEATHER_F405", "ESP32DEV"}:
-        failures.append("board directories must be exactly FEATHER_F405 and ESP32DEV")
+    if boards != set(BOARDS):
+        failures.append("board directories must be exactly " + ", ".join(BOARDS))
     cmake = (firmware / "ports/esp32/main/CMakeLists.txt").read_text()
     listed = set(re.findall(r'"\$\{AK_ROOT\}/(src/core/[^"]+\.c)"', cmake))
     expected = {p.relative_to(firmware).as_posix()
@@ -70,8 +73,8 @@ def main():
         failures.append("missing ESP32 core source: " + name)
     for name in sorted(listed - expected):
         failures.append("invalid ESP32 core source: " + name)
-    if 'NOT AK_BOARD STREQUAL "ESP32DEV"' not in cmake:
-        failures.append("ESP32DEV guard missing")
+    if f"set(AK_BOARDS {' '.join(ESP_BOARDS)})" not in cmake:
+        failures.append("ESP32 board guard missing")
     make = (firmware / "Makefile").read_text()
     for variable, value in [("BOARD", "FEATHER_F405"), ("ARCH", "stm32f405"),
                             ("PART", "stm32f405rg")]:

@@ -29,11 +29,10 @@ not cosmetic: the boards bring out different pads.
 
 | Board | Servo 1 | Servo 2 | Alternate function |
 | --- | --- | --- | --- |
-| WeAct `AERIALKIT_F405` | PA0, TIM2_CH1 | PA1, TIM2_CH2 | AF1 |
 | Adafruit Feather `FEATHER_F405` | PC6, TIM8_CH1 | PB9, TIM4_CH4 | AF3 and AF2 (Feather pins 6 and 10) |
 
 The Feather is the board where the distinction has teeth: its breakout brings
-out neither of the WeAct's servo pads, so a Feather built against the arch's own
+out neither PA0 nor PA1, so a Feather built against the arch's own
 choice drove two pulses into nothing while reporting that it had two servos. The
 channel is per-servo for the same reason - TIM4's free pair is channels 3 and 4,
 so the pulse width goes in `CCR3`/`CCR4` and not `CCR1`/`CCR2`.
@@ -63,7 +62,8 @@ the answer is a board contract entry and not a weaker check:
 | Board | `ak_board_default_airframe()` | Why |
 | --- | --- | --- |
 | `FEATHER_F405` | `7` - the single-motor elevon wing | brings out 2 motor pads (PA6/PA7) and 2 servo pads (PC6/PB9) |
-| `AERIALKIT_F405`, `AERIALKIT_GHF435`, the four ESP32 devkits | `0` - the quad-X, the core's own default | four motor pads, which is what the quad-X mix needs |
+| `ESP32DEV`, `ESP32S3DEV` | `0` - the quad-X, the core's own default | four motor pads, which is what the quad-X mix needs |
+| `ESP32C3DEV` | `0` - the quad-X | only 2 motor pads, so it will not arm until `airframe` is set |
 
 It is a *default* and not an override: a saved configuration still wins, and
 `set airframe 7` moves to the same place from anywhere. The parameter's own
@@ -120,7 +120,7 @@ what sets `busy` back to zero so the next frame can be handed over.
 ## Bidirectional DShot: speed back from the ESC
 
 Off by default. `set dshot_bidir 1` turns it on for the Feather F405; `save`
-keeps it. The ESP32 board refuses it (below). **It has only been checked on a
+keeps it. The ESP32 boards refuse it (below). **It has only been checked on a
 host. No board has driven an ESC this way and no waveform has been measured.**
 
 The ESC has to be set to the same mode. One that is not rejects every frame, so
@@ -186,7 +186,7 @@ bits, so a damaged reply can pass as a different speed (about 6 in 1000 of
 single wrong bits in the host test). Nothing in the control loop or the filters
 reads any of this.
 
-### Why the ESP32 board refuses it
+### Why the ESP32 boards refuse it
 
 An RMT channel here is set up as a transmitter or as a receiver. Hearing a reply
 on the motor's own pin means a second channel per motor bound to the same pad,
@@ -259,8 +259,8 @@ DShot and bidirectional changes. It is not a scope on a pin.
 
 ## Servos: ordinary PWM
 
-The board's servo timer - TIM2 on the WeAct board, TIM4 on the Feather, both on
-APB1 and so both at 84 MHz - counts microseconds (prescaler 83), the period is
+The board's servo timer - TIM4 on the Feather, on
+APB1 and so at 84 MHz - counts microseconds (prescaler 83), the period is
 20 ms, and a compare value *is* the pulse width: 1000 to 2000 microseconds,
 1500 at centre, clamped by the pure encoder in `ak_output.c`. A servo channel is
 therefore the same numbers a servo datasheet uses, and the scope should agree

@@ -2,12 +2,13 @@
 
 [Source and quick start](../firmware/README.md) - [Web configurator](web-configurator.md)
 
-AK firmware is the custom flight-controller runtime in `firmware/`. This public tree includes two profiles:
+AK firmware is the custom flight-controller runtime in `firmware/`. This public tree includes five profiles:
 
 | Target | Build | Hardware status |
 | --- | --- | --- |
 | Feather F405 (`FEATHER_F405`) | ARM GNU Toolchain + Make | Pin map and LSM6DSO support; verify the physical sensor/address/wiring on your board |
 | ESP32 devkit (`ESP32DEV`) | ESP-IDF | ESP32 runtime port; physical devkit validation remains separate from recorded emulator results |
+| ESP32-C3 and S3 devkits (`ESP32C3DEV`, `ESP32S3DEV`) | ESP-IDF | Same port; built in CI, not run on hardware |
 
 The C runtime includes control, estimation, flight-state handling, parameters and the configuration protocol. Only the STM32F405 and ESP32 architecture ports are included. The older PlatformIO projects live in [firmware/legacy/](../firmware/legacy/README.md).
 
@@ -40,7 +41,14 @@ idf.py -B build-wifi -DSDKCONFIG=build-wifi/sdkconfig \
   -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.wifi" build
 ```
 
-Configure credentials through the parameter interface. Never commit credentials into a board definition or sdkconfig. This repository does not include the C3, S2, S3 or AT32F435 profiles.
+Configure credentials through the parameter interface. Never commit credentials into a board definition or sdkconfig.
+
+The C3, S2 and S3 build the same way, each in its own build directory:
+
+```sh
+idf.py -B build-s3 -DAK_BOARD=ESP32S3DEV -DSDKCONFIG=build-s3/sdkconfig \
+  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.s3" build
+```
 
 ## Configuration and evidence
 

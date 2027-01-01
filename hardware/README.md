@@ -15,7 +15,7 @@ Current overlay:
   <img src="overlays/elrs-usb-tx/rev-a3/previews/ak-tx-1200.png" alt="Fabricated Aerial Kit ELRS USB TX Rev A3 boards" width="82%">
 </p>
 
-Feather F405 and ESP32DEV firmware profiles remain in
+Feather F405 and ESP32 firmware profiles remain in
 [`firmware/src/boards/`](../firmware/src/boards/).
 
 ## Overlays

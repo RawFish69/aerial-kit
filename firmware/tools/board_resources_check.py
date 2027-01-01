@@ -150,8 +150,6 @@ def check_the_TREES_OWN_boards():
            "ESP32C3DEV (as written)" not in proc.stdout)
     expect("the C3 fitted does",
            "ESP32C3DEV (all parts fitted)" in proc.stdout)
-    expect("the S2's LED and servo collide as shipped",
-           "ESP32S2DEV (as written)" in proc.stdout)
 
     for board in ("AERIALKIT_F405", "AERIALKIT_GHF435", "ESP32DEV",
                   "ESP32S3DEV"):

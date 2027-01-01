@@ -81,14 +81,14 @@ Makefile, and their images are measured by `idf.py size` rather than by
 `esp32-net-watch.sh` and `esp32-families.sh` build and boot them; all four take
 `IDF_PATH` (default `~/esp-idf`) and skip with a line when it is absent.
 
-**ESP-IDF is not pinned and that is a gap, not a decision.** The Makefile pins
-`CROSS`; IDF is whatever `IDF_PATH` points at. What the ESP32 port was last
-verified against is recorded only in the evidence it left: `docs/evidence/
+**ESP-IDF is pinned in CI and not on a developer's machine.**
+`.github/workflows/esp32.yml` builds the four ESP32 boards with v5.5 when
+`firmware/src` or `firmware/ports/esp32` changes. The scripts here take whatever
+`IDF_PATH` points at. What the ESP32 port was last verified against on hardware
+and under emulation is recorded only in the evidence it left: `docs/evidence/
 esp32-network.txt` begins "Activating ESP-IDF 5.5" and the bootloader banner in
 it reads `ESP-IDF v5.5`, so **v5.5** is the version those transcripts are from
-and any other version is unverified. Pinning it belongs to the task that owns
-the ESP32 port; it is written here so the absence is a named one rather than a
-surprise.
+and any other version is unverified.
 
 ## The stages
 
@@ -340,7 +340,7 @@ true, **medium** is a number or a guarantee that is weaker than it reads,
 | --- | --- | --- | --- |
 | 1 | medium | `make sanitize` could not pass on x86-64: the host port test models ARM's System Control Space at `0xE000E000`, which is inside AddressSanitizer's shadow gap, so every access there was reported as a crash whatever the mapping said. Fixing that exposed a *second* failure behind it, in the control check, that nothing had ever reached. | **fixed** on 2026-09-20 - `ASAN_OPTIONS=protect_shadow_gap=0` for the suite, and a preloaded runtime plus leak suppressions for the Python process that loads the instrumented library. The concession the first one makes is measured, not assumed, and **bounded to the six tests that need it** on 2026-09-24: `make sanitize` now runs the suite in two invocations, 1384 checks with the gap protected and 885 with it conceded (the 2026-09-29 measurement; 1336 and 786 when the split was made), where it previously ran the whole suite under the concession. See below |
 | 2 | low | `ak_proto_init` left `can_stream` uninitialised. Invisible on the flight firmware (`static`, so BSS) and visible in `tools/akproto_sim.c`, which declares its parser on the stack - a subscribe could answer with a rate the simulator cannot send, so `akproto_cli_check.py` timed out or not depending on the stack. | **fixed** - `ak_proto_init` now zeroes the whole struct; `tests/test_proto.c` pins the property, not the field list. The fix is 24 bytes *smaller* (104,524 → 104,500 of flash for `aerialkit-f405`, measured through `scripts/ci.sh --only profiles` with the file stashed and unstashed) |
-| 3 | low | ESP-IDF is not pinned in this repository. The last verified version is v5.5, recorded only in `docs/evidence/esp32-network.txt`. | open, named above |
+| 3 | low | ESP-IDF is not pinned in this repository. The last verified version is v5.5, recorded only in `docs/evidence/esp32-network.txt`. | pinned for CI builds in `.github/workflows/esp32.yml`; the local scripts still take `IDF_PATH` |
 | 4 | medium | `make proto-test`'s companion check had never passed on this machine: the Pi companion could not find `akproto.py`, because none of the three places it looks resolves in this repository's layout and nothing set `AKPROTO_PATH`. `make test` does not run `make proto-test`, so nothing said so. | **fixed** - the Makefile passes `AKPROTO_PATH=$(CURDIR)/tools`, the same way it already passed `AK_SIM` and `AK_PRODUCT` |
 | 5 | medium | The `profiles` stage never ran: `rm -rf "$out"` with no `mkdir -p` on its parent, so the first build's log redirect failed and the loop body never executed. The stage died one second in. | **fixed** - `mkdir -p "$OUT/build"`. The *second* half of the finding is below, and it is the more interesting one |
 | 6 | low | `net-window-test` reported `ok in 0s` having printed only `not checked here - no qemu-system-xtensa`. A stage that did nothing was counted as a stage that passed. | **fixed** - the zero-with-no-`ok` rule above |

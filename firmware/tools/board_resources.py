@@ -11,7 +11,7 @@ against each other, so a header could give two functions one pad and every
 build, test and image check in this repository would pass. Two of them do:
 
     ESP32C3DEV   RC_RX_GPIO 10  and  IMU_CS_GPIO 10
-    ESP32S2DEV   RC_RX_GPIO 18  and  IMU_SCK_GPIO 18
+    ESP32S2DEV   RC_RX_GPIO 18  and  IMU_SCK_GPIO 18 (board since held back)
 
 The first is the one the 2026-09-18 assessment named (F6); the second fell out
 of writing this file. Both are in the *fitted* configuration - a devkit with a
@@ -406,23 +406,6 @@ KNOWN_REJECTIONS = {
             "left; GPIO 10 is where the header puts the sensor's chip select. "
             "The bare devkit is fine - this appears the moment a sensor is "
             "soldered on.",
-    },
-    "ESP32S2DEV": {
-        ("gpio", 15):
-            "**the one that is broken as shipped**: the status LED and the first "
-            "servo output, on a board that declares `AK_BOARD_SERVOS 2u`. This "
-            "is not a fitted-configuration case - a bare S2 devkit builds this "
-            "way - so driving servo 1 drives the LED line, and the fix is one "
-            "pin or the other, which needs the board in hand.",
-        ("gpio", 18):
-            "fitted only: the receiver's input and the sensor bus's clock. The "
-            "S2's RC section and its IMU section were written from two devkit "
-            "pinouts and never read together; this class is the C3's.",
-        ("gpio", 5):
-            "fitted only: the sensor's chip select and the second motor. Found "
-            "by this file along with the two above, which is the argument for "
-            "having it: three collisions on one board, none of them reachable "
-            "by any build, test or review this repository runs.",
     },
 }
 
