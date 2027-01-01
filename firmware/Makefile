@@ -16,8 +16,13 @@ BOARD_ARCH := stm32f405
 BOARD_PART := stm32f405rg
 BOARD_PRODUCT := aerialkit-f405
 BOARD_OUT := build/f405
+else ifeq ($(BOARD),AERIALKIT_GHF435)
+BOARD_ARCH := at32f435
+BOARD_PART := at32f435rg
+BOARD_PRODUCT := aerialkit-ghf435
+BOARD_OUT := build/ghf435
 else
-$(error This Makefile builds BOARD=FEATHER_F405 or AERIALKIT_F405; the ESP32 boards use ESP-IDF)
+$(error This Makefile builds BOARD=FEATHER_F405, AERIALKIT_F405 or AERIALKIT_GHF435; the ESP32 boards use ESP-IDF)
 endif
 ARCH ?= $(BOARD_ARCH)
 PART ?= $(BOARD_PART)
