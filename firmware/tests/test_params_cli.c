@@ -204,6 +204,17 @@ static int fake_preflight(ak_printf_fn out)
     return 0;
 }
 
+/* The full arming list, which the board's own main.c owns and which is
+ * checked there; here the question is only that the command reaches it. */
+static int arm_lists;
+
+static void fake_arm_list(ak_printf_fn out)
+{
+    arm_lists++;
+    out("arming:    1 thing is in the way\n");
+    out("arm:       refused - the arm switch is off\n");
+}
+
 /* What the board does when a parameter moves. */
 static void fake_on_change(void)
 {
@@ -243,6 +254,7 @@ static void setup(void)
         .home_set = fake_home_set,
         .home_clear = fake_home_clear,
         .preflight = fake_preflight,
+        .arm_list = fake_arm_list,
         .on_change = fake_on_change,
         .log_dump = fake_flashlog_dump,
         .flashlog_dump = fake_flashlog_dump,
@@ -936,6 +948,12 @@ static void test_cli_commands(void)
     run("preflight");
     expect("preflight asks the board to check itself", preflights == 1 &&
            capture_has("fake preflight"));
+
+    arm_lists = 0;
+    run("arming");
+    expect("arming asks the board for every blocker", arm_lists == 1 &&
+           capture_has("1 thing is in the way") &&
+           capture_has("the arm switch is off"));
 
     /*
      * The task table, read back over the console.

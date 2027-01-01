@@ -930,6 +930,67 @@ static float cos_tilt(const ak_estimator_t *est)
     return ak_cosf(est->roll) * ak_cosf(est->pitch);
 }
 
+void ak_flight_arm_state(const ak_flight_t *flight, const ak_rc_command_t *cmd,
+                         ak_arm_state_t *out)
+{
+    if (out == 0) {
+        return;
+    }
+    out->flags = 0u;
+    out->requested = cmd != 0 && cmd->arm_request;
+    out->throttle = 0.0f;
+    out->tilt_deg = 0.0f;
+
+    /* The hardware gates, with or without a request: these are what the
+     * aircraft *is*, and a bench asking why it would not arm wants them even
+     * while the switch is off. */
+    if (!flight->board_outputs_known ||
+        flight->board_motors < flight->needed_motors ||
+        flight->board_servos < flight->needed_servos) {
+        out->flags |= AK_ARM_FLAG(AK_ARM_OUTPUTS);
+    }
+    if (!flight->imu_valid) {
+        out->flags |= AK_ARM_FLAG(AK_ARM_NO_IMU);
+    }
+    if (!flight->link_live) {
+        out->flags |= AK_ARM_FLAG(AK_ARM_NO_LINK);
+    }
+    if (flight->state == AK_FLIGHT_FAILSAFE) {
+        out->flags |= AK_ARM_FLAG(AK_ARM_FAILSAFE);
+    }
+
+    /* The request-level gates need a request to be about. Betaflight evaluates
+     * its arming-disable flags on the arm request for the same reason: with the
+     * switch off, a throttle that is up is where a pilot's hand is, not a
+     * fault. */
+    if (!out->requested) {
+        return;
+    }
+    if (!flight->arm_released) {
+        out->flags |= AK_ARM_FLAG(AK_ARM_SWITCH_HELD);
+    }
+    if (cmd->throttle > flight->cfg.throttle_low) {
+        out->flags |= AK_ARM_FLAG(AK_ARM_THROTTLE);
+        out->throttle = cmd->throttle;
+    }
+    if (!flight->est.converged) {
+        out->flags |= AK_ARM_FLAG(AK_ARM_NOT_CONVERGED);
+        return;
+    }
+
+    float c = cos_tilt(&flight->est);
+    float limit = ak_cosf(ak_deg2rad(ak_clampf(flight->cfg.arm_max_tilt_deg,
+                                               0.0f, 180.0f)));
+    if (c < limit) {
+        out->flags |= AK_ARM_FLAG(AK_ARM_NOT_LEVEL);
+        /* The tilt itself, for the message: the same angle the comparison is
+         * against, recovered from its cosine. Straight up is 0 and upside down
+         * is 180, which is what a pilot expects to read. */
+        float s = ak_sqrtf(ak_clampf(1.0f - c * c, 0.0f, 1.0f));
+        out->tilt_deg = ak_rad2deg(ak_atan2f(s, c));
+    }
+}
+
 ak_arm_block_t ak_flight_arm_check(const ak_flight_t *flight,
                                    const ak_rc_command_t *cmd, float *detail)
 {
@@ -937,17 +998,19 @@ ak_arm_block_t ak_flight_arm_check(const ak_flight_t *flight,
         *detail = 0.0f;
     }
 
-    /* Order matters, and it is the order a pilot can act on: a receiver that
-     * is not talking is not a switch that is off, and a latched failsafe is not
-     * a throttle problem. */
-    if (!flight->board_outputs_known || flight->board_motors < flight->needed_motors ||
-        flight->board_servos < flight->needed_servos) {
+    ak_arm_state_t state;
+    ak_flight_arm_state(flight, cmd, &state);
+
+    /* The order is the same list it has always been and it is the order a pilot
+     * can act on: a receiver that is not talking is not a switch that is off,
+     * and a latched failsafe is not a throttle problem. */
+    if (state.flags & AK_ARM_FLAG(AK_ARM_OUTPUTS)) {
         /* First, because it is the one gate a pilot cannot clear from the
          * sticks: it is a build, and arming past it is a crash with a plausible
          * number in it. */
         return AK_ARM_OUTPUTS;
     }
-    if (!flight->imu_valid) {
+    if (state.flags & AK_ARM_FLAG(AK_ARM_NO_IMU)) {
         /* Second, for the same reason as the first: no inertial sensor is
          * hardware, not a stick. The step has always refused on this - it
          * returns before the arm logic when the sample is unusable - and this
@@ -956,38 +1019,30 @@ ak_arm_block_t ak_flight_arm_check(const ak_flight_t *flight,
          * and then stopped answering read as "would arm". */
         return AK_ARM_NO_IMU;
     }
-    if (!flight->link_live) {
+    if (state.flags & AK_ARM_FLAG(AK_ARM_NO_LINK)) {
         return AK_ARM_NO_LINK;
     }
-    if (flight->state == AK_FLIGHT_FAILSAFE) {
+    if (state.flags & AK_ARM_FLAG(AK_ARM_FAILSAFE)) {
         return AK_ARM_FAILSAFE;
     }
-    if (cmd == 0 || !cmd->arm_request) {
+    if (!state.requested) {
         return AK_ARM_NOT_REQUESTED;
     }
-    if (!flight->arm_released) {
+    if (state.flags & AK_ARM_FLAG(AK_ARM_SWITCH_HELD)) {
         return AK_ARM_SWITCH_HELD;
     }
-    if (cmd->throttle > flight->cfg.throttle_low) {
+    if (state.flags & AK_ARM_FLAG(AK_ARM_THROTTLE)) {
         if (detail != 0) {
-            *detail = cmd->throttle;
+            *detail = state.throttle;
         }
         return AK_ARM_THROTTLE;
     }
-    if (!flight->est.converged) {
+    if (state.flags & AK_ARM_FLAG(AK_ARM_NOT_CONVERGED)) {
         return AK_ARM_NOT_CONVERGED;
     }
-
-    float c = cos_tilt(&flight->est);
-    float limit = ak_cosf(ak_deg2rad(ak_clampf(flight->cfg.arm_max_tilt_deg,
-                                               0.0f, 180.0f)));
-    if (c < limit) {
+    if (state.flags & AK_ARM_FLAG(AK_ARM_NOT_LEVEL)) {
         if (detail != 0) {
-            /* The tilt itself, for the message: the same angle the comparison
-             * is against, recovered from its cosine. Straight up is 0 and
-             * upside down is 180, which is what a pilot expects to read. */
-            float s = ak_sqrtf(ak_clampf(1.0f - c * c, 0.0f, 1.0f));
-            *detail = ak_rad2deg(ak_atan2f(s, c));
+            *detail = state.tilt_deg;
         }
         return AK_ARM_NOT_LEVEL;
     }

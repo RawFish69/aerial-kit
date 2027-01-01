@@ -730,6 +730,7 @@ static void print_help(ak_cli_t *cli)
     cli->io.out("  gps                  position, speed, satellites\n");
     cli->io.out("  home [clear]         remember this spot, or forget it\n");
     cli->io.out("  preflight            check the board against what the firmware believes\n");
+    cli->io.out("  arming               every reason the aircraft would not arm\n");
     cli->io.out("  proto                config-protocol counters (the binary port)\n");
     cli->io.out("\n");
     cli->io.out("Everything here has been tested on a host and in the simulator.\n");
@@ -1215,6 +1216,14 @@ int ak_cli_run(ak_cli_t *cli, const char *line)
             return 1;
         }
         return cli->io.preflight(cli->io.out) == 0 ? 0 : 1;
+    }
+    if (ak_str_eq(cmd, "arming")) {
+        if (cli->io.arm_list == 0) {
+            cli->io.out("this board has no arming report\n");
+            return 1;
+        }
+        cli->io.arm_list(cli->io.out);
+        return 0;
     }
     if (ak_str_eq(cmd, "proto")) {
         if (cli->io.proto_report == 0) {

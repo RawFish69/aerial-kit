@@ -181,10 +181,16 @@
         128
       ]
     },
-    "frame_length": 33,
-    "payload_length": 26,
-    "status_body_length": 22,
-    "frame_hex": "aa5501081a87d612000401030b3efed204f9f8c83ad0eb48b5205a00feff809442"
+    "arming": {
+      "flags": 672,
+      "requested": 1,
+      "throttle_pct": 50,
+      "tilt_deg": 40
+    },
+    "frame_length": 41,
+    "payload_length": 34,
+    "status_body_length": 30,
+    "frame_hex": "aa5501082287d612000401030b3efed204f9f8c83ad0eb48b5205a00feff80a00200000132280077ad"
   },
   "log_record": {
     "sizeof_record": 96,

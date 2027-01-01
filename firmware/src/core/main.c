@@ -1508,12 +1508,12 @@ static void arm_line(ak_printf_fn out, const char *prefix)
 
 static void imu_absence_words(void);
 
-static void arm_write(void)
+/* One blocker's words, without the leading "refused - " that every refusal
+ * shares. Split out so the single answer `status` gives and the list `arming`
+ * gives are the same sentences; a second copy of this switch would be a second
+ * set of reasons for one gate. */
+static void arm_block_words(ak_arm_block_t block, const ak_arm_state_t *state)
 {
-    float detail = 0.0f;
-    ak_rc_command_t cmd = flight.cmd; /* the last decoded frame, as it stands */
-    ak_arm_block_t block = ak_flight_arm_check(&flight, &cmd, &detail);
-
     switch (block) {
     case AK_ARM_OK:
         pf_write("ready");
@@ -1522,9 +1522,9 @@ static void arm_write(void)
         /* The one refusal a pilot cannot do anything about from the sticks, so
          * it says both numbers: what the mix needs and what the board has. */
         if (!flight.board_outputs_known) {
-            pf_write("refused - the board has not said what its outputs are");
+            pf_write("the board has not said what its outputs are");
         } else {
-            pf_write("refused - this airframe's mix needs ");
+            pf_write("this airframe's mix needs ");
             pf_uint((unsigned)flight.needed_motors);
             pf_write(flight.needed_motors == 1u ? " motor and " : " motors and ");
             pf_uint((unsigned)flight.needed_servos);
@@ -1540,54 +1540,121 @@ static void arm_write(void)
          * very different bench problems, so the count that tells them apart is
          * printed with the answer. */
         if (receiver.frames == 0u) {
-            pf_write("refused - no receiver has spoken");
+            pf_write("no receiver has spoken");
         } else {
-            pf_write("refused - the receiver has gone quiet (");
+            pf_write("the receiver has gone quiet (");
             pf_uint(receiver.frames);
             pf_write(" frames)");
         }
         break;
     case AK_ARM_FAILSAFE:
-        pf_write("refused - a failsafe is latched: the arm switch off, then on");
+        pf_write("a failsafe is latched: the arm switch off, then on");
         break;
     case AK_ARM_NOT_REQUESTED:
-        pf_write("refused - the arm switch is off");
+        pf_write("the arm switch is off");
         break;
     case AK_ARM_SWITCH_HELD:
-        pf_write("refused - the arm switch was already on: off, then on");
+        pf_write("the arm switch was already on: off, then on");
         break;
     case AK_ARM_THROTTLE:
-        pf_write("refused - the throttle is at ");
-        pf_int((int)(detail * 100.0f + 0.5f));
+        pf_write("the throttle is at ");
+        pf_int((int)(state->throttle * 100.0f + 0.5f));
         pf_write(" per cent, and arming wants ");
         pf_int((int)(flight.cfg.throttle_low * 100.0f + 0.5f));
         break;
     case AK_ARM_NOT_CONVERGED:
-        pf_write("refused - the attitude estimate has not seen the accelerometer");
+        pf_write("the attitude estimate has not seen the accelerometer");
         break;
     case AK_ARM_NO_IMU:
         /* Two different repairs, so two sentences: a part that never opened
          * (the boot's verdict says why), and one that opened and has stopped
          * giving usable samples since - a cable, not a strap. */
         if (imu_ok) {
-            pf_write("refused - the inertial sensor opened at boot and its "
+            pf_write("the inertial sensor opened at boot and its "
                      "last sample was unusable (");
             pf_uint((unsigned)imu.errors);
             pf_write(" read errors)");
         } else {
-            pf_write("refused - no inertial sensor: ");
+            pf_write("no inertial sensor: ");
             imu_absence_words();
         }
         break;
     case AK_ARM_NOT_LEVEL:
-        pf_write("refused - the aircraft is ");
-        pf_int((int)(detail + 0.5f));
+        pf_write("the aircraft is ");
+        pf_int((int)(state->tilt_deg + 0.5f));
         pf_write(" degrees from level, and arming wants ");
         pf_int((int)(flight.cfg.arm_max_tilt_deg + 0.5f));
         break;
     default:
-        pf_write("refused");
+        pf_write("no reason this build can name");
         break;
+    }
+}
+
+/* The one-answer line: the first thing in the way, in the words `status`,
+ * `preflight` and the arm announcement have always used. */
+static void arm_write(void)
+{
+    ak_rc_command_t cmd = flight.cmd; /* the last decoded frame, as it stands */
+    ak_arm_state_t  state;
+    ak_arm_block_t  block = ak_flight_arm_check(&flight, &cmd, 0);
+
+    ak_flight_arm_state(&flight, &cmd, &state);
+    if (block != AK_ARM_OK) {
+        pf_write("refused - ");
+    }
+    arm_block_words(block, &state);
+}
+
+/* Every reason at once, for the `arming` command.
+ *
+ * `status` answers the gate's question and stops at the first blocker because
+ * that is what a pilot should fix next. A bench that already knows it is not
+ * ready wants the list: three independent faults must not cost three attempts.
+ * The sentences are `arm_block_words`, the same ones `status` prints, so the
+ * list can never disagree with the single answer.
+ *
+ * A request is what the switch-level gates are about. With the switch off, the
+ * list is the hardware gates only and says so - "nothing in the way" while the
+ * throttle is up would be a true sentence about a question nobody asked. */
+static void arm_list_report(ak_printf_fn out)
+{
+    ak_rc_command_t cmd = flight.cmd;
+    ak_arm_state_t  state;
+    char text[AK_PROTO_PREFLIGHT_DETAIL_MAX + 1u];
+    unsigned count = 0u;
+
+    ak_flight_arm_state(&flight, &cmd, &state);
+    for (unsigned b = 1u; b <= (unsigned)AK_ARM_SWITCH_HELD; b++) {
+        if ((state.flags & AK_ARM_FLAG((ak_arm_block_t)b)) != 0u) {
+            count++;
+        }
+    }
+
+    if (count == 0u) {
+        if (state.requested) {
+            out("arming:    ready - nothing is in the way\n");
+        } else {
+            out("arming:    nothing is in the way; the arm switch is off\n");
+        }
+        return;
+    }
+
+    out("arming:    %u %s in the way%s\n", count,
+        count == 1u ? "thing is" : "things are",
+        state.requested ? "" : " before it is asked to arm");
+
+    for (unsigned b = 1u; b <= (unsigned)AK_ARM_SWITCH_HELD; b++) {
+        ak_arm_block_t block = (ak_arm_block_t)b;
+
+        if ((state.flags & AK_ARM_FLAG(block)) == 0u) {
+            continue;
+        }
+        pf_target(text, sizeof text);
+        pf_write("refused - ");
+        arm_block_words(block, &state);
+        pf_forget();
+        out("arm:       %s\n", text);
     }
 }
 
@@ -2268,6 +2335,21 @@ static void proto_status(void *ctx, ak_proto_status_t *out)
     for (int i = 0; i < AK_MAX_MOTORS; i++) {
         float motor = outputs->motor[i] * 254.0f + 0.5f;
         out->motor[i] = motor > 254.0f ? 254u : (uint8_t)motor;
+    }
+    /* The arming gate's whole answer, from the one function the console's
+     * `arming` command and `status` line both read. Rounding it here the same
+     * way `arm_block_words` does is what keeps a wire reading and a console
+     * reading of the same refusal to the same integer - see
+     * AK_PROTO_FEATURE_ARM_FLAGS. */
+    ak_arm_state_t arm = { 0 };
+    ak_flight_arm_state(&flight, &flight.cmd, &arm);
+    out->arm_flags = arm.flags;
+    out->arm_requested = (uint8_t)(arm.requested ? 1 : 0);
+    if ((arm.flags & AK_ARM_FLAG(AK_ARM_THROTTLE)) != 0u) {
+        out->arm_throttle_pct = (uint8_t)(arm.throttle * 100.0f + 0.5f);
+    }
+    if ((arm.flags & AK_ARM_FLAG(AK_ARM_NOT_LEVEL)) != 0u) {
+        out->arm_tilt_deg = (int16_t)(arm.tilt_deg + 0.5f);
     }
 }
 
@@ -5187,6 +5269,7 @@ static const ak_cli_io_t cli_io = {
     .mission = mission_command,
     .preflight = preflight,
     .arm_report = arm_report,
+    .arm_list = arm_list_report,
     /* The one predicate: `save` writes flash, and the write stalls the loop. */
     .disarmed = cli_disarmed,
     .proto_report = proto_report,
@@ -6225,7 +6308,8 @@ int ak_firmware_main(void)
                         AK_PROTO_FEATURE_PREFLIGHT |
                         AK_PROTO_FEATURE_CALIBRATE |
                         AK_PROTO_FEATURE_MISSION |
-                        AK_PROTO_FEATURE_PERF;
+                        AK_PROTO_FEATURE_PERF |
+                        AK_PROTO_FEATURE_ARM_FLAGS;
     proto_io.status = proto_status;
     /* The same callback the console gets, set from the same function, so a
      * parameter set over either link reaches the aircraft identically. Until

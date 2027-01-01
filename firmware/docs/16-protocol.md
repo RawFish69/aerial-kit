@@ -187,6 +187,7 @@ to ask at run time and nothing that could answer differently between two calls.
 | 11 | `MISSION` | the board answers `mission`, with a navigator behind it, and separates a request from a running mission |
 | 12 | `PERF` | the board answers `perf` with a window it has actually measured, and distinguishes a window of zeros from no window at all |
 | 13 | `MOTOR_TELEMETRY` | the board answers `motor telemetry` with a speed per motor, telling a motor it cannot hear from one it heard turning at zero. **Set by no board in this tree yet** — see the note under the table |
+| 14 | `ARM_FLAGS` | every `status` reply and telemetry frame ends with the arming gate's whole answer — the blocker word, whether the switch is asking, and the throttle and tilt the refusal is about. A board that does not set it ends its body before those bytes, and a client must read that as *absent*, never as *nothing in the way* |
 
 Bit 10 was reserved for two days, and the way it was written down is worth
 keeping, because it is the rule for the next one: *"reserved — set when the
@@ -1150,6 +1151,53 @@ Three decisions are in that design:
   before its own reply: the check that caught it is in
   `tools/esp32_proto_check.py`, and the fix is four lines at the top of the
   network link's drain.
+
+## The arming word, appended to the status body
+
+`STATUS` and every telemetry frame end with the arming gate's whole answer,
+appended after `motor[4]` and announced by `features & ARM_FLAGS`:
+
+```text
+u32 arm_flags          one bit per active blocker, AK_ARM_FLAG(block)
+u8  arm_requested      the arm channel is asking
+u8  arm_throttle_pct   the stick, in per cent; AK_ARM_THROTTLE only
+i16 arm_tilt_deg       degrees from level; AK_ARM_NOT_LEVEL only
+```
+
+The bits are the console's own `ak_arm_block_t` values - one enumeration, not
+a second spelling that could drift:
+
+| Bit | Blocker |
+| --- | --- |
+| 1 | `OUTPUTS` — the mix needs more motors or servos than the board drives |
+| 2 | `NO_LINK` — no receiver has spoken, or it has gone quiet |
+| 3 | `FAILSAFE` — a failsafe is latched |
+| 5 | `THROTTLE` — the stick is above `throttle_low` |
+| 6 | `NOT_CONVERGED` — the attitude estimate has not seen the accelerometer |
+| 7 | `NOT_LEVEL` — the aircraft is past `arm_max_tilt_deg` |
+| 8 | `NO_IMU` — no inertial sensor, or its last sample was unusable |
+| 9 | `SWITCH_HELD` — the arm switch was already on when the request arrived |
+
+Bit 4 is `NOT_REQUESTED`, and it is **never a bit**: a switch that is off is the
+absence of a request, not a reason the aircraft cannot arm. `arm_requested`
+carries that fact instead, and the two are not interchangeable — with the switch
+off, `THROTTLE`, `NOT_CONVERGED` and `NOT_LEVEL` were not evaluated at all, so a
+zero in `arm_throttle_pct` means "nothing measured it", not "the stick is down".
+The hardware gates (outputs, IMU, link, failsafe) are reported with or without
+a request.
+
+`NOT_CONVERGED` and `NOT_LEVEL` are mutually exclusive: a tilt is measured
+against an estimate that has not converged, so the gate stops at the first and
+never reports a number it could not stand behind.
+
+The two details are the exact integers the console prints, rounded the same way
+in `main.c`, because a client and a console that were told different numbers for
+one refusal would be two answers to a question the gate exists to answer once.
+
+**Absence is not zero.** A board predating this ends its body after `motor[4]`,
+and a client must report "this firmware does not say" - never "nothing is in
+the way". The example frame above is from such a build: its payload is 26
+bytes, a board with `ARM_FLAGS` sends 34.
 
 ## Reading a log without a round trip per record
 

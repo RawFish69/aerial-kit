@@ -55,6 +55,7 @@ commands:
   gps                  position, speed, satellites
   home [clear]         remember this spot, or forget it
   preflight            check the board against what the firmware believes
+  arming               every reason the aircraft would not arm
   proto                config-protocol counters (the binary port)
 ```
 
@@ -284,6 +285,12 @@ a board move are gated rather than absent: `output test` walks every motor and
 every servo, one at a time, and **refuses while the aircraft is armed**, and the
 three `calibrate` commands take a measurement from a still, disarmed aircraft
 and write it into the parameter table.
+
+**`arming` lists every reason the aircraft would not arm, and arms nothing.**
+`status` stops at the first blocker; `arming` prints them all in the same
+sentences, with the hardware and link gates listed while the arm switch is still
+off ([04-flight-core.md](04-flight-core.md), "Every reason at once"). The config
+protocol's status frames carry the same bits.
 
 This section used to say something stronger and by now out of date: that there
 was **no motor test, no servo test and no calibration command, and no

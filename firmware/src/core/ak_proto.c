@@ -197,6 +197,13 @@ static unsigned append_status_body(uint8_t *response, unsigned at,
     for (unsigned i = 0; i < 4; i++) {
         at = append_u8(response, at, status.motor[i], capacity);
     }
+    /* The arming gate's answer, last so that a board predating it ends its body
+     * before these bytes rather than in the middle of one. See
+     * AK_PROTO_FEATURE_ARM_FLAGS. */
+    at = append_u32le(response, at, status.arm_flags, capacity);
+    at = append_u8(response, at, status.arm_requested, capacity);
+    at = append_u8(response, at, status.arm_throttle_pct, capacity);
+    at = append_i16le(response, at, status.arm_tilt_deg, capacity);
     return at;
 }
 
