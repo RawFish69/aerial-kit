@@ -264,7 +264,9 @@ typedef struct {
 } wire_cal_t;
 
 static wire_cal_t        wire_cal = { .verb = AK_PROTO_CALIBRATE_NO_SESSION };
-static ak_log_t          blackbox;
+/* 36 KB, and only ak_log_* ever sees its address, so it goes where the board
+ * has room. ak_log_init() sets it up at boot, before anything reads it. */
+static ak_log_t          blackbox AK_BOARD_CPU_ONLY_RAM;
 /* The long log: the same records, a coarser rate, and - on a board with
  * retained RAM - the one that is still there after the reset it is explaining.
  * The fast ring holds 1.5 seconds at 250 Hz for a bench session; this one

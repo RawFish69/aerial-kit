@@ -10,6 +10,7 @@ void ak_log_init(ak_log_t *log)
     log->written = 0;
     log->overwritten = 0;
     log->decimation = 1;
+    log->reserved = 0;
 }
 
 int ak_log_resume(ak_log_t *log)

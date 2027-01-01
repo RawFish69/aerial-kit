@@ -255,6 +255,20 @@ void *ak_board_retained_ram(unsigned *bytes);
 #endif
 
 /*
+ * Where a large static object that only the CPU touches may go, on a part with
+ * memory to spare for it: the F405's CCM, which its Makefile says it has.
+ * Two things are true of anything placed there: no DMA may ever be given its
+ * address (CCM is not on the DMA's bus), and startup does not clear it, so the
+ * code must set every field it reads before reading it. Elsewhere this is
+ * empty and means ordinary memory.
+ */
+#ifdef AK_PART_HAS_CCM
+#define AK_BOARD_CPU_ONLY_RAM __attribute__((section(".ccm")))
+#else
+#define AK_BOARD_CPU_ONLY_RAM
+#endif
+
+/*
  * Flash for the blackbox, or 0 for a board whose log is RAM-sized. The core
  * writes records into it through ak_flashlog.c and never erases anything on
  * its own: an erase stops the CPU for about a second on the STM32, which the

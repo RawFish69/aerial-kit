@@ -57,8 +57,9 @@ SECTIONS
     _ebss = .;
   } >RAM
 
-  /* Core-coupled memory: nothing lives here yet, but it is mapped so the
-     first thing that wants it (a stack, a hot loop) has somewhere to go. */
+  /* Core-coupled memory: 64 KB on the CPU's own bus, which no DMA can reach,
+     and which startup does not clear. It holds the fast blackbox ring. See
+     AK_BOARD_CPU_ONLY_RAM in ak_board.h before putting anything else here. */
   .ccm (NOLOAD) : {
     . = ALIGN(4);
     _sccm = .;
