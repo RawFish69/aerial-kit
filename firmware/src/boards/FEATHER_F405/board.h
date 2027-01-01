@@ -69,6 +69,7 @@
 #define ak_board_output_shape          ak_feather_output_shape
 #define ak_board_output_write          ak_feather_output_write
 #define ak_board_output_set_rate       ak_feather_output_set_rate
+#define ak_board_output_set_bidirectional ak_feather_output_set_bidirectional
 #define ak_board_output_report         ak_feather_output_report
 #define ak_board_rc_init               ak_feather_rc_init
 #define ak_board_rc_set_protocol       ak_feather_rc_set_protocol

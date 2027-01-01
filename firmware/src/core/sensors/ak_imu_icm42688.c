@@ -315,9 +315,11 @@ static int icm_read(const ak_bus_t *bus, ak_imu_sample_t *sample)
     float gy = to_float_signed((uint16_t)((raw[8] << 8) | raw[9]));
     float gz = to_float_signed((uint16_t)((raw[10] << 8) | raw[11]));
 
-    sample->accel[0] = ax / ICM_ACCEL_LSB_PER_G;
-    sample->accel[1] = ay / ICM_ACCEL_LSB_PER_G;
-    sample->accel[2] = az / ICM_ACCEL_LSB_PER_G;
+    /* The gravity direction, not the specific force the chip measures: see
+     * ak_imu.h. */
+    sample->accel[0] = -ax / ICM_ACCEL_LSB_PER_G;
+    sample->accel[1] = -ay / ICM_ACCEL_LSB_PER_G;
+    sample->accel[2] = -az / ICM_ACCEL_LSB_PER_G;
 
     sample->gyro[0] = ak_deg2rad(gx / ICM_GYRO_LSB_PER_DPS);
     sample->gyro[1] = ak_deg2rad(gy / ICM_GYRO_LSB_PER_DPS);

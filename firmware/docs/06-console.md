@@ -163,6 +163,35 @@ along with how many frames have been sent and how many were dropped because the
 previous one had not finished - the two numbers that say whether the output
 path is alive.
 
+## `wing_cruise_mps`: an assumption until it is measured
+
+A fixed wing has to take each turn's centripetal acceleration out of the
+accelerometer before the estimator can level on it, and that needs the air
+speed. With a fresh GPS fix the estimator uses the speed from the GPS. Without
+one - no module, no fix, a fix older than 2 s, or a speed under 3 m/s - it uses
+`wing_cruise_mps` (metres a second, 5 to 60, default 20). A multirotor ignores
+it.
+
+**The value is an unverified airspeed until somebody measures it on that
+aircraft.** The default of 20 was not measured on anything, and a stall speed,
+calculated or measured, is not a cruise speed. To measure it:
+
+1. Carry a GPS for the flight: the aircraft's own module, with its ground speed
+   on the radio's telemetry screen, or a separate logger. `gps` on the console
+   prints the same speed, in mm/s, but not from the air.
+2. On a calm day, fly level at the throttle you cruise at. Fly a straight leg,
+   let the speed settle and note the ground speed; turn round and fly the
+   opposite heading at the same throttle and height.
+3. Average the two. A headwind on one leg is a tailwind on the other, so it
+   cancels. (A crosswind does not cancel: fly the legs roughly into and out of
+   the wind.) Repeat the pair and average again.
+4. `set wing_cruise_mps <m/s>` then `save`. A radio that shows km/h: divide by
+   3.6.
+
+It is one number for one aircraft at one throttle: a different motor, pack or
+payload changes the answer. What a wrong one costs in simulation is in
+[evidence/estimator-gyro-drift.md](evidence/estimator-gyro-drift.md).
+
 ## Saving and loading
 
 `save` writes the table as `name=value` lines into the last 128 KB flash sector
@@ -173,15 +202,17 @@ grows into that sector - an image that did would be erased by its own first
 `save`.
 
 **A table that does not fit the record is refused, not saved in part.** The
-record holds `AK_PARAMS_TEXT_MAX` (2048) bytes and the table has
-`AK_PARAMS_MAX` (96) slots. It used to be 1024 and 64, and both were too small:
+record holds `AK_PARAMS_TEXT_MAX` (3072) bytes and the table has
+`AK_PARAMS_MAX` (128) slots. It used to be 1024 and 64, and both were too small:
 the table was full, so the last parameter registered did not exist, and the
 64-parameter table serialised to 1135 bytes, so `save` wrote three quarters of a
 configuration and reported success - the tail then came back on `load` at
 whatever the aircraft happened to be holding. Both numbers were raised, a
 registration that is refused is counted and printed at boot, and the ESP32's
-own check measures the serialised table on the real firmware (1254 bytes of
-2048 at the time of writing).
+own check measures the serialised table on the real firmware. The record went
+from 2048 to 3072 bytes with `wing_cruise_mps`, because the table at its
+defaults had reached 2046 bytes on the ESP32; a record saved under the old
+limit loads as before.
 
 **And a load says what it did across an upgrade.** Skipping a name this build
 does not have is right, and so is leaving a parameter this build has *gained*

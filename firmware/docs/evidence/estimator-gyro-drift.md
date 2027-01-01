@@ -30,7 +30,8 @@ while the aircraft rests. Armed (`ak_estimator.c`):
   is below 10 deg/s;
 - multirotor: not while turning faster than 3 deg/s about the vertical;
 - fixed wing: the turn's `omega x V` is subtracted, with the GPS air speed or,
-  without one, an assumed 20 m/s;
+  without one, an assumed 20 m/s (since made the parameter `wing_cruise_mps`,
+  default 20 - see the last section);
 - fixed wing: nothing for 15 s after the motors come up, because a wing that
   is still gaining speed reads nose-up.
 
@@ -64,7 +65,8 @@ and 13.5 deg (gyro only: 65 deg within 2 minutes).
 
 - A wing without GPS is **worse than before when the gyro has no bias**: up to
   10 deg where it was 0.2. The simulated twin holds a sideslip and flies at
-  33-38 m/s against the assumed 20.
+  33-38 m/s against the assumed 20. Setting `wing_cruise_mps` addresses the
+  speed part of this: see the last section.
 - The large wing figures at "1.0 arm" are the 15 s hold plus the time to learn
   the bias.
 - Yaw bias is not observable from the accelerometer. On a wing it also enters
@@ -76,3 +78,53 @@ and 13.5 deg (gyro only: 65 deg within 2 minutes).
 - The gates were not tried against recorded vibration from a real airframe.
   Heavy vibration that biases the accelerometer would bias the attitude, and
   one that keeps it outside 0.1 g of 1 g would switch the correction off.
+
+## The assumed air speed of a wing without GPS (`wing_cruise_mps`)
+
+Added 2026-12-31. Simulation only. The 20 m/s above is now a stored parameter for
+each aircraft (5 to 60 m/s, default 20). No real aircraft's cruise speed has been
+measured, so none is set anywhere.
+
+`python3 firmware/tools/host/drift_sil.py <wing> --bias <dps> [--cruise <m/s>]`,
+300 s each, no GPS, bias appearing at arming, no wind. The simulated twin flies
+at 36.9 m/s on average (5-95 %: 33 to 39) and the single at 25.0 m/s. "Right"
+is that speed rounded; "low" and "high" are about 30 % either side of it. Worst
+roll or pitch error, degrees; none reached the ground.
+
+| twin wing, assumed speed | no bias | 0.1 deg/s | 0.5 deg/s |
+|---|---|---|---|
+| 20 (default, 46 % low) | 9.8 | 10.1 | 12.1 |
+| 37 (right) | 2.2 | 2.3 | 8.9 |
+| 26 (low) | 8.7 | 8.7 | 9.1 |
+| 48 (high) | 6.7 | 7.1 | 8.7 |
+
+| single wing, assumed speed | no bias | 0.1 deg/s | 0.5 deg/s |
+|---|---|---|---|
+| 20 (default, 20 % low) | 4.1 | 4.1 | 9.6 |
+| 25 (right) | 0.4 | 1.6 | 9.4 |
+| 17.5 (low) | 5.6 | 5.2 | 9.6 |
+| 32.5 (high) | 5.4 | 5.6 | 9.3 |
+
+RMS error over the last 30 s:
+
+| assumed speed | no bias | 0.1 deg/s | 0.5 deg/s |
+|---|---|---|---|
+| twin, 20 (default) | 5.7 | 5.8 | 6.3 |
+| twin, 37 (right) | 1.6 | 1.8 | 2.4 |
+| single, 20 (default) | 2.4 | 2.4 | 2.5 |
+| single, 25 (right) | 0.2 | 0.3 | 0.9 |
+
+- The right speed helps on both wings at no bias and at 0.1 deg/s.
+- At 0.5 deg/s it barely changes the single wing's worst error (9.6 to 9.4) and
+  only partly the twin's (12.1 to 8.9). Except for the twin at the default, the
+  worst is in the first 30 s, while a bias that appeared at arming is still
+  being learned, and the speed has no part in that. Later error is much smaller
+  with the right speed.
+- **A wrong value can be worse than leaving the default.** On the single wing,
+  30 % off either way gave 5.2 to 5.6 deg at 0 and 0.1 deg/s against 4.1 at 20,
+  which happens to be closer to its speed. On the twin, where 20 is far off, both 30 % errors still
+  beat it. So set it from a measurement
+  ([06-console.md](../06-console.md)), not from a guess or a stall speed.
+- The twin keeps about 2 deg with the right speed and a clean gyro. It holds a
+  sideslip, which one forward speed does not describe; that this is the cause
+  has not been isolated.

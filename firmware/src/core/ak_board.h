@@ -318,6 +318,12 @@ int  ak_board_output_ready(void);
 void ak_board_output_shape(unsigned *motors, unsigned *servos);
 void ak_board_output_write(const ak_output_frame_t *frame);
 void ak_board_output_set_rate(uint32_t khz);
+/*
+ * Bidirectional DShot: inverted frames out, and the ESC's speed read back on
+ * the same wire, for reporting only. Off after ak_board_output_init(). Returns
+ * 0 if this board cannot do it, in which case the output stays as it was.
+ */
+int  ak_board_output_set_bidirectional(int on);
 void ak_board_output_report(ak_printf_fn out);
 
 /* Receiver input. The board owns the UART; the bytes come out one at a time. */

@@ -14,7 +14,6 @@
  * throttle. A little above the proportional gain, so a steady rate can be held
  * on the integral alone with the error back at zero. */
 #define AK_QUAD_CLIMB_I_PER_M_S 0.12f
-#define AK_QUAD_CLIMB_DEADBAND 0.05f
 
 void ak_nav_init(ak_nav_t *nav)
 {
@@ -575,10 +574,11 @@ static int32_t quad_target_altitude(const ak_nav_t *nav)
 static float quad_throttle(ak_nav_t *nav, float desired_climb, float dt_s)
 {
     float error = desired_climb - nav->climb_m_s;
-    float integrated_error = ak_absf(error) > AK_QUAD_CLIMB_DEADBAND
-                                ? error : 0.0f;
-    float i_next = nav->climb_i +
-                   nav->quad_alt_ki * integrated_error * dt_s;
+    /* No deadband. One of 0.05 m/s let the aircraft sink just inside it for
+     * ever, with the pack sagging under a throttle that never caught up. The
+     * window's rates integrate back to a change of height, so barometer noise
+     * moves this by a bounded amount rather than walking it away. */
+    float i_next = nav->climb_i + nav->quad_alt_ki * error * dt_s;
     float i_limit = AK_QUAD_CLIMB_I_PER_M_S *
                     (desired_climb < 0.0f ? -desired_climb : desired_climb) +
                     AK_NAV_QUAD_CLIMB_I_FLOOR;

@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from importlib.metadata import PackageNotFoundError, version
 
 
 def build_parser(prog: str = "ak") -> argparse.ArgumentParser:
@@ -29,8 +30,12 @@ def build_parser(prog: str = "ak") -> argparse.ArgumentParser:
             "For radio, fc and mavlink, --port, --host, --baud and --timeout may "
             "go before or after the command. "
             "Radio and flight-controller writes require --write; arm-capable "
-            "commands add their own explicit confirmation."
+            "commands add their own explicit confirmation. "
+            "'help <command>' works too."
         ),
+    )
+    parser.add_argument(
+        "-V", "--version", action="store_true", help="show the installed version and exit"
     )
     commands = parser.add_subparsers(dest="command", metavar="COMMAND")
     commands.add_parser(
@@ -64,11 +69,23 @@ def _exit_code(value: int | None) -> int:
     return 0 if value is None else value
 
 
+def _installed_version() -> str:
+    try:
+        return version("aerial-kit")
+    except PackageNotFoundError:
+        return "unknown (not installed)"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args:
         build_parser().print_help(sys.stderr)
         return 2
+    if args[0] == "help" and len(args) > 1 and args[1] != "help":
+        return main([*args[1:], "--help"])
+    if args[0] in {"-V", "--version"}:
+        print(f"aerial-kit {_installed_version()}")
+        return 0
     if args[0] in {"-h", "--help", "help"}:
         build_parser().print_help()
         return 0

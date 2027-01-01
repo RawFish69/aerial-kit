@@ -6,8 +6,10 @@ import argparse
 from collections.abc import Sequence
 import math
 from dataclasses import replace
+from importlib.util import find_spec
 from importlib.resources import as_file, files
 from pathlib import Path
+import sys
 
 from aerial_kit.visualization import plot_simulation
 
@@ -32,7 +34,7 @@ def _parser(prog: str | None = None) -> argparse.ArgumentParser:
     parser.add_argument("--controller", help="Override controller type.")
     parser.add_argument("--backend", help="Override dynamics backend.")
     parser.add_argument("--airframe", help="Override airframe.")
-    parser.add_argument("--terrain", choices=["forest", "mountains", "plains"])
+    parser.add_argument("--terrain", choices=["forest", "mountains", "plains"], help="Override terrain type.")
     parser.add_argument("--sim-time", type=float, help="Override duration in seconds.")
     parser.add_argument("--dt", type=float, help="Override integration timestep.")
     parser.add_argument("--save", type=Path, help="Save the resulting plot.")
@@ -53,7 +55,7 @@ def main(argv: Sequence[str] | None = None, *, prog: str | None = None) -> None:
     ):
         parser.error("--sim-time must be a positive number of seconds")
     try:
-        _run(args)
+        _run(args, parser.prog)
     except _user_errors() as exc:
         raise SystemExit(f"{parser.prog}: {exc}") from None
 
@@ -68,7 +70,19 @@ def _user_errors() -> tuple[type[Exception], ...]:
     return (*errors, yaml.YAMLError)
 
 
-def _run(args: argparse.Namespace) -> None:
+def _window_backend_problem() -> str | None:
+    """Name of the Matplotlib backend if it cannot open a window."""
+    try:
+        import matplotlib
+        import matplotlib.pyplot  # noqa: F401  (selects the backend)
+    except ImportError:
+        return None  # plot_simulation reports the missing extra
+    name = str(matplotlib.get_backend())
+    file_only = {"agg", "cairo", "pdf", "pgf", "ps", "svg", "template"}
+    return name if name.lower() in file_only else None
+
+
+def _run(args: argparse.Namespace, prog: str) -> None:
     example_file = "fixed_wing.yaml" if args.example == "fixed-wing" else "quadrotor.yaml"
     default_resource = files("aerial_kit.sim.defaults").joinpath(example_file)
     with as_file(default_resource) as default_path:
@@ -94,6 +108,10 @@ def _run(args: argparse.Namespace) -> None:
         ),
         dt=args.dt if args.dt is not None else config.dt,
     )
+    if str(config.backend_name).lower().startswith("mujoco") and find_spec("mujoco") is None:
+        raise RuntimeError(
+            'the mujoco backend needs MuJoCo. Install "aerial-kit[mujoco]".'
+        )
     if args.teleop:
         import logging
 
@@ -104,7 +122,15 @@ def _run(args: argparse.Namespace) -> None:
         return
 
     result = run_simulation(config)
-    figure = plot_simulation(result, show=not args.no_show)
+    show = not args.no_show
+    if show and (backend := _window_backend_problem()):
+        show = False
+        print(
+            f"{prog}: no plot window, the Matplotlib backend {backend!r} cannot open one; "
+            "use --save PATH to keep the plot",
+            file=sys.stderr,
+        )
+    figure = plot_simulation(result, show=show)
     if args.save:
         args.save.parent.mkdir(parents=True, exist_ok=True)
         figure.savefig(args.save, dpi=160, bbox_inches="tight")

@@ -40,6 +40,7 @@ set(AK_SOURCES
     "${AK_ROOT}/src/core/flight/ak_battery.c"
     "${AK_ROOT}/src/core/flight/ak_crsf.c"
     "${AK_ROOT}/src/core/flight/ak_crsf_telemetry.c"
+    "${AK_ROOT}/src/core/flight/ak_dshot_bidir.c"
     "${AK_ROOT}/src/core/flight/ak_dshot_capture.c"
     "${AK_ROOT}/src/core/flight/ak_dshot_edt.c"
     "${AK_ROOT}/src/core/flight/ak_dshot_gcr.c"

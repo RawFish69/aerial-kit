@@ -85,6 +85,8 @@ ak fc preflight --port /dev/ttyACM0 --protocol betaflight --json fc-preflight.js
 ak fc rc --port /dev/ttyACM0 --protocol betaflight --json fc-rc.json
 ak doctor
 ak doctor --probe /dev/ttyACM0
+ak --version
+ak help fc
 ```
 
 Use `--protocol akp` or `--protocol betaflight` to skip auto-detection. Reads
@@ -186,27 +188,30 @@ reaching it, and held keys are released whenever focus is lost. The follow
 camera is a third-person chase view that stays behind the vehicle and turns
 with its heading.
 
-The equivalent simulator commands are `aerial-kit-sim --teleop` and
-`aerial-kit-sim --example fixed-wing --teleop`. Without installing the
-package, run `python -m aerial_kit.sim.teleop` (add `--airframe fixed-wing`
-for the wing) from the repository root, or `python examples/quadrotor/teleop.py`
-/ `python examples/fixed_wing/teleop.py` from anywhere (which is also what an
-IDE Run button does). Teleop needs an interactive Matplotlib backend and fails
+The equivalent commands are `ak teleop`, `aerial-kit-sim --teleop` and
+`aerial-kit-sim --example fixed-wing --teleop`. In a repository checkout without
+installing the package, run `python -m aerial_kit.sim.teleop` from the
+repository root (add `--airframe fixed-wing` for the wing), or
+`python examples/quadrotor/teleop.py` / `python examples/fixed_wing/teleop.py`.
+Teleop needs an interactive Matplotlib backend and fails
 with an explanatory message if the active backend can only write files.
 
 The public Python API accepts a YAML path, a mapping, or a normalized config:
 
 ```python
+from importlib.resources import files
+
 from aerial_kit.sim import load_config, run_simulation
 from aerial_kit.visualization import plot_simulation
 
-config = load_config("examples/quadrotor/config.yaml")
+# The bundled quadrotor scenario; point load_config at your own YAML instead.
+config = load_config(str(files("aerial_kit.sim.defaults") / "quadrotor.yaml"))
 result = run_simulation(config)
 print(f"goal error: {result.distance_to_goal:.2f} m")
 plot_simulation(result)
 ```
 
-Complete configurable examples are included in the repository:
+Complete configurable examples are in the repository (not in the pip package):
 
 - `examples/quadrotor`: quad airframe, PID control, and native multirotor dynamics.
 - `examples/fixed_wing`: twin-motor flying wing, Dubins planning, native 6-DOF

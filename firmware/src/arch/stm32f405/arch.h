@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "regs.h"
+#include "ak_dshot_bidir.h"
 #include "ak_output.h"
 
 /*
@@ -201,6 +202,12 @@ uint16_t ak_output_ccr_one(void);
 uint32_t ak_output_frames_sent(void);
 uint32_t ak_output_frames_skipped(void);
 int ak_output_busy(void);
+/* Bidirectional DShot: off after init, takes effect at the next write. The
+ * telemetry is per motor channel and is for reporting only. */
+void ak_output_set_bidirectional(int on);
+int ak_output_bidirectional(void);
+const ak_dshot_telem_t *ak_output_telemetry(unsigned motor);
+uint32_t ak_output_replies_cut(void);
 
 /* USB, as a virtual serial port (usb.c). Init brings the device up and
  * connects it; poll drives enumeration and the bulk endpoint and has to be

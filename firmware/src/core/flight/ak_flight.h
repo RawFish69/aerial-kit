@@ -187,6 +187,11 @@ typedef struct {
     float wing_descend_bank_deg;    /* how far it banks, degrees */
     float wing_descend_pitch_deg;   /* and how far nose-down, degrees */
     float wing_descend_throttle;    /* motor, as a fraction of full */
+
+    /* A fixed wing with no fresh GPS speed: the air speed the estimator assumes
+     * when it takes a turn out of the accelerometer. A multirotor ignores it.
+     * An assumption until somebody measures it - see docs/06-console.md. */
+    float wing_cruise_mps;
 } ak_flight_config_t;
 
 /*
@@ -550,7 +555,7 @@ typedef struct {
 /* How many entries ak_flight_param_table() writes. It is a count the host
  * suite checks against the table itself, so adding a parameter without moving
  * this is a failing test rather than a table that quietly got longer. */
-#define AK_FLIGHT_PARAM_COUNT 46u
+#define AK_FLIGHT_PARAM_COUNT 47u
 
 /*
  * Why an arm request would not be honoured.
