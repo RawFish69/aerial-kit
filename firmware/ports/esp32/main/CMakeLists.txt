@@ -12,11 +12,21 @@
 
 set(AK_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../..")
 
-# This public component has one ESP32 board profile.
-if(DEFINED AK_BOARD AND NOT AK_BOARD STREQUAL "ESP32DEV")
-    message(FATAL_ERROR "Only AK_BOARD=ESP32DEV is included in this repository")
+# Which board, and so which chip, this build is for. The chips share this IDF
+# project and the portable sources; what differs is the board file and the
+# sdkconfig fragment that names the target:
+#
+#   idf.py -B build-s3 -DAK_BOARD=ESP32S3DEV -DSDKCONFIG=build-s3/sdkconfig \
+#          -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.s3" build
+if(NOT DEFINED AK_BOARD)
+    set(AK_BOARD "ESP32DEV")
 endif()
-set(AK_BOARD "ESP32DEV")
+# list(FIND), not IN_LIST: IDF also reads this file in CMake's script mode.
+set(AK_BOARDS ESP32DEV ESP32C3DEV ESP32S2DEV ESP32S3DEV)
+list(FIND AK_BOARDS "${AK_BOARD}" ak_board_index)
+if(ak_board_index EQUAL -1)
+    message(FATAL_ERROR "AK_BOARD=${AK_BOARD} is not one of: ${AK_BOARDS}")
+endif()
 
 set(AK_SOURCES
     # Portable runtime; core/time.c is replaced by the FreeRTOS port.
