@@ -1162,6 +1162,19 @@ int ak_cli_run(ak_cli_t *cli, const char *line)
                 return 1;
             }
             if (argc >= 3 && ak_str_eq(words[2], "clear")) {
+                /* An erase, and `save`'s rule for the same reason: the CPU
+                 * stops for as long as it takes, here one sector after
+                 * another. Nothing else starts one without asking - the
+                 * loop's own wants the aircraft disarmed, and the protocol
+                 * and the radio have no command that clears. */
+                if ((cli->io.disarmed != 0 && !cli->io.disarmed()) ||
+                    (cli->flight != 0 &&
+                     !ak_flight_config_writable(cli->flight))) {
+                    cli->io.out("log flash clear: refusing - this erases "
+                                "flash, and an armed aircraft is not a "
+                                "bench\n");
+                    return 1;
+                }
                 if (cli->io.flashlog_reset != 0) {
                     cli->io.flashlog_reset();
                 }
