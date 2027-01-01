@@ -31,7 +31,7 @@
 /* Bumped when the record layout changes. A ring left behind by an older build
  * is not a ring this one can read, and reading it anyway is how a log becomes
  * a hallucination. */
-#define AK_LOG_VERSION 4u
+#define AK_LOG_VERSION 5u
 #define AK_LOG_MAGIC   0x414B4C47u /* "AKLG" */
 
 typedef struct {
@@ -73,7 +73,7 @@ typedef struct {
     int32_t  lat_e7;
     int32_t  lon_e7;
     /*
-     * And the filtering itself (roadmap 2.4), because everything above is the
+     * And the filtering itself, because everything above is the
      * same record whether the gyro chain is doing anything or not: `gyro` is
      * the driver's reading and `torque` is what the controller made of it, and
      * a log of those two cannot tell "the chain removed the vibration" from
@@ -159,8 +159,7 @@ typedef struct {
      *
      * **The rest of 4.1's list has no source and is not here**, rather than
      * written as zeros a reader would believe: battery current (no sensor on
-     * any board), supervisor state and shadow output (phase 6 does not exist),
-     * feed-forward (off by default and not logged: with `rate_ff_*` or
+     * any board), feed-forward (off by default and not logged: with `rate_ff_*` or
      * `rate_ffd_*` set, P + I - D falls short of the torque by that term), per-motor eRPM
      * (phase 3's telemetry has never run on a wire). docs/11-blackbox.md lists them with
      * what each waits for.
@@ -171,7 +170,30 @@ typedef struct {
     int8_t   pid_i[3];
     int8_t   pid_d[3];         /* as subtracted */
     uint16_t vbat_mv;          /* 0 when AK_LOG_VBAT_VALID is clear */
+    /*
+     * Version 5: the supervisor and the shadow slot, the two
+     * columns that were absent until there was a supervisor and a shadow.
+     *
+     * `supervisor` packs the supervisor's state (bits 0-1, ak_sup_state_t:
+     * idle while the PID is active, supervising, tripped) and the reason it
+     * last tripped (bits 2-5, ak_sup_reason_t) - AK_LOG_SUP_STATE() and
+     * AK_LOG_SUP_REASON() take them apart. One byte, because the record is
+     * held twice in RAM at 384 records each.
+     *
+     * `shadow_torque` is what the shadow controller answered on this step, in
+     * the torque column's unit, never what drove the mixer. The flags say
+     * whether there was a shadow at all (AK_LOG_SHADOW) and whether its answer
+     * was usable (AK_LOG_SHADOW_VALID): a shadow that produced a NaN logs 0
+     * with the second bit clear, not a number a reader would believe.
+     */
+    uint8_t  supervisor;
+    int8_t   shadow_torque[3];
 } ak_log_record_t;
+
+#define AK_LOG_SUP_STATE(b)  ((unsigned)(b) & 0x03u)
+#define AK_LOG_SUP_REASON(b) (((unsigned)(b) >> 2) & 0x0Fu)
+#define AK_LOG_SUP_PACK(state, reason) \
+    ((uint8_t)(((unsigned)(state) & 0x03u) | (((unsigned)(reason) & 0x0Fu) << 2)))
 
 /* flags */
 #define AK_LOG_RC_LIVE   0x01
@@ -180,7 +202,7 @@ typedef struct {
  * position from a module that has stopped answering is a place the aircraft
  * was, not a place it is. */
 #define AK_LOG_GPS_VALID 0x04
-/* Version 4 (roadmap 4.1): the pilot's mode switch, and whether vbat_mv is a
+/* Version 4: the pilot's mode switch, and whether vbat_mv is a
  * measurement. */
 #define AK_LOG_ANGLE_MODE 0x08
 #define AK_LOG_VBAT_VALID 0x10
@@ -188,6 +210,10 @@ typedef struct {
  * times manual_rate and P, I and D read zero, so P + I - D is not the torque
  * on these rows. A reader that predates the bit ignores it. */
 #define AK_LOG_MANUAL     0x20
+/* Version 5: a shadow controller ran on this step, and its
+ * answer was finite and valid - shadow_torque means nothing without both. */
+#define AK_LOG_SHADOW       0x40
+#define AK_LOG_SHADOW_VALID 0x80
 
 typedef struct {
     /* The header first, because a ring that outlives a reset has to be
@@ -267,14 +293,18 @@ void ak_log_write_header(ak_printf_fn out);
  *                                                  = 66 bytes (version 3)
  *   u32 time_us, i16 rate_setpoint[3], i8 pid_p[3], i8 pid_i[3], i8 pid_d[3],
  *   u16 vbat_mv                                              = 21 more
+ *                                                  = 87 bytes (version 4)
+ *   u8 supervisor, i8 shadow_torque[3]                       = 4 more
  *
- *                                                  = 87 bytes (AK_LOG_VERSION 4)
+ *                                                  = 91 bytes (AK_LOG_VERSION 5)
  *
- * The first fifty-one are version 2's and the next fifteen version 3's,
- * unmoved - each tail is appended, so a client that predates it decodes a
- * correct prefix instead of a shifted one.
+ * The first fifty-one are version 2's, the next fifteen version 3's and the
+ * next twenty-one version 4's, unmoved - each tail is appended, so a client
+ * that predates it decodes a correct prefix instead of a shifted one.
  */
-#define AK_LOG_WIRE_BYTES 87u
+#define AK_LOG_WIRE_BYTES 91u
+/* Where version 4's record ended. */
+#define AK_LOG_WIRE_BYTES_V4 87u
 /* Where version 3's record ended: a reader of an older log stops here. */
 #define AK_LOG_WIRE_BYTES_V3 66u
 

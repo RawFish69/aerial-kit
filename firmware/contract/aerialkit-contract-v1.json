@@ -193,9 +193,9 @@
     "frame_hex": "aa5501082287d612000401030b3efed204f9f8c83ad0eb48b5205a00feff80a00200000132280077ad"
   },
   "log_record": {
-    "sizeof_record": 96,
-    "wire_bytes": 87,
-    "encoded_length": 87,
+    "sizeof_record": 100,
+    "wire_bytes": 91,
+    "encoded_length": 91,
     "offsets": {
       "time_ms": 0,
       "gyro": 4,
@@ -218,7 +218,9 @@
       "pid_p": 82,
       "pid_i": 85,
       "pid_d": 88,
-      "vbat_mv": 92
+      "vbat_mv": 92,
+      "supervisor": 94,
+      "shadow_torque": 95
     },
     "record": {
       "time_ms": 4000000000,
@@ -256,7 +258,7 @@
         127
       ],
       "state": 5,
-      "flags": 31,
+      "flags": 223,
       "lat_e7": -338675000,
       "lon_e7": 1512093000,
       "gyro_filtered": [
@@ -295,9 +297,15 @@
         3,
         -127
       ],
-      "vbat_mv": 16800
+      "vbat_mv": 16800,
+      "supervisor": 22,
+      "shadow_torque": [
+        -128,
+        127,
+        9
+      ]
     },
-    "wire_hex": "00286bee0080ff7fffffe80318fc19fc3efe0707f8f8c7cfffff18fce8030000e8039c6400fffe007f051fc83ad0eb48b5205a4480007d07000100ffff0000030100efbeadde0180581bffff7f8101ce0063fe0381a041"
+    "wire_hex": "00286bee0080ff7fffffe80318fc19fc3efe0707f8f8c7cfffff18fce8030000e8039c6400fffe007f05dfc83ad0eb48b5205a4480007d07000100ffff0000030100efbeadde0180581bffff7f8101ce0063fe0381a04116807f09"
   },
   "ned_enu": {
     "source": "aerial-kit@b4412ac ros2_ws/src/mavlink_bridge/mavlink_bridge/frame_transforms.py",

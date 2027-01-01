@@ -1255,7 +1255,7 @@ static void test_the_blackbox_in_flash(void)
     /* A record, through the driver, into the mapped flash. */
     expect("an erased part is an empty log",
            ak_flashlog_resume(&log, store) == AK_FLASHLOG_OK &&
-               ak_flashlog_count(&log) == 0u && log.slots == 1365u);
+               ak_flashlog_count(&log) == 0u && log.slots == 1260u);
 
     ak_log_record_t record = arch_log_record(4242u, 1u);
     expect("a record goes into flash",
@@ -1271,7 +1271,7 @@ static void test_the_blackbox_in_flash(void)
 
     dump_lines = 0u;
     expect("reading it back finds the record where it was written",
-           ak_flashlog_dump(&log, count_lines) == 1u && dump_lines == 8u);
+           ak_flashlog_dump(&log, count_lines) == 1u && dump_lines == 9u);
 
     /* The two sectors above are the saved configuration's banks, and the log
      * must not touch either: one word programmed into each before the log ran,
@@ -1299,21 +1299,21 @@ static void test_the_blackbox_in_flash(void)
                AK_REG32(AK_CONFIG_BASE) == marker);
 
     /*
-     * And the wrap, with the real sector size: 1365 records fill a sector
+     * And the wrap, with the real sector size: 1260 records fill a sector
      * exactly, the next one needs the sector after it - which on a part that
      * has been somebody else's is not erased - and the log stops until it is
      * given a safe moment to erase it.
      */
     expect("a fresh log starts again", ak_flashlog_clear(&log) == AK_FLASHLOG_OK);
-    for (uint32_t i = 0u; i < 1365u; i++) {
+    for (uint32_t i = 0u; i < 1260u; i++) {
         ak_log_record_t each = arch_log_record(i, 1u);
 
         if (ak_flashlog_push(&log, &each) != AK_FLASHLOG_OK) {
             break;
         }
     }
-    expect("a sector holds exactly 1365 records",
-           ak_flashlog_count(&log) == 1365u && log.slot == 1365u);
+    expect("a sector holds exactly 1260 records",
+           ak_flashlog_count(&log) == 1260u && log.slot == 1260u);
 
     /* Something in the next sector that the log has to get rid of first. */
     uint32_t other = 0x12345678u;
@@ -1333,29 +1333,29 @@ static void test_the_blackbox_in_flash(void)
                log.sector == 1u && log.slot == 1u &&
                AK_REG32(0x0806000Cu) == 2u); /* the second sector's sequence */
 
-    /* Reading it all back: 1365 records went into the first sector and one
-     * into the second, and the dump finds every one of them. The seven header
-     * lines are the count, "oldest first", and the five the shared writer
+    /* Reading it all back: 1260 records went into the first sector and one
+     * into the second, and the dump finds every one of them. The eight header
+     * lines are the count, "oldest first", and the six the shared writer
      * emits - the ring's header, because a flash dump and a ring dump are the
      * same file to whoever reads one. */
     dump_lines = 0u;
     expect("the dump counts both sectors' records",
-           ak_flashlog_dump(&log, count_lines) == 1366u && dump_lines == 1373u);
+           ak_flashlog_dump(&log, count_lines) == 1261u && dump_lines == 1269u);
 
     /* And by index, which is how a tool pulls it: the arithmetic has to cross
      * a sector boundary, because that is where an off-by-one would hide - the
-     * last record of the first sector and the first of the second are 1364 and
-     * 1365 in the log, and 1364 and 0 in their sectors. */
+     * last record of the first sector and the first of the second are 1259 and
+     * 1260 in the log, and 1259 and 0 in their sectors. */
     ak_log_record_t got;
     expect("index 0 is the oldest record in the first sector",
            ak_flashlog_record_at(&log, 0u, &got) == 1 && got.time_ms == 0u);
     expect("and the index keeps counting across the boundary",
-           ak_flashlog_record_at(&log, 1364u, &got) == 1 &&
-               got.time_ms == 1364u &&
-               ak_flashlog_record_at(&log, 1365u, &got) == 1 &&
+           ak_flashlog_record_at(&log, 1259u, &got) == 1 &&
+               got.time_ms == 1259u &&
+               ak_flashlog_record_at(&log, 1260u, &got) == 1 &&
                got.time_ms == 10000u);
     expect("with nothing past the end",
-           ak_flashlog_record_at(&log, 1366u, &got) == 0);
+           ak_flashlog_record_at(&log, 1261u, &got) == 0);
 }
 
 /*

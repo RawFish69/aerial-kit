@@ -70,7 +70,8 @@ void ak_log_write_record(const ak_log_record_t *record, ak_printf_fn out)
 {
     out("%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,"
         "%u,%u,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,"
-        "%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u\n",
+        "%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,"
+        "%u,%u,%d,%d,%d\n",
         record->time_ms,
         record->gyro[0], record->gyro[1], record->gyro[2],
         record->accel[0], record->accel[1], record->accel[2],
@@ -90,7 +91,11 @@ void ak_log_write_record(const ak_log_record_t *record, ak_printf_fn out)
         record->pid_p[0], record->pid_p[1], record->pid_p[2],
         record->pid_i[0], record->pid_i[1], record->pid_i[2],
         record->pid_d[0], record->pid_d[1], record->pid_d[2],
-        record->vbat_mv);
+        record->vbat_mv,
+        AK_LOG_SUP_STATE(record->supervisor),
+        AK_LOG_SUP_REASON(record->supervisor),
+        record->shadow_torque[0], record->shadow_torque[1],
+        record->shadow_torque[2]);
 }
 
 void ak_log_write_header(ak_printf_fn out)
@@ -109,7 +114,11 @@ void ak_log_write_header(ak_printf_fn out)
     out("# setpoint_* is the rate loop's target in 0.1 dps; p_*, i_*, d_* are its "
         "terms in torque percent (P + I - D is the torque before its clamp, "
         "+/-127 is saturated); vbat_mv is 0 unless flags has 0x10; flags 0x08 is "
-        "angle mode\n");
+        "angle mode, 0x20 manual\n");
+    out("# sup_state is the supervisor's (0 idle - the PID is active - 1 "
+        "supervising, 2 tripped) and sup_reason why it last tripped; shadow_* is "
+        "the shadow controller's torque, meaningful only with flags 0x40 (a "
+        "shadow ran) and 0x80 (its answer was valid)\n");
     out("time_ms,gyro_x,gyro_y,gyro_z,accel_x,accel_y,accel_z,roll,pitch,yaw,"
         "alt_mm,stick_roll,stick_pitch,stick_yaw,stick_throttle,torque_roll,"
         "torque_pitch,torque_yaw,motor1,motor2,motor3,motor4,state,flags,"
@@ -117,7 +126,7 @@ void ak_log_write_header(ak_printf_fn out)
         "notch_engaged_x,notch_engaged_y,notch_engaged_z,"
         "time_us,setpoint_roll,setpoint_pitch,setpoint_yaw,"
         "p_roll,p_pitch,p_yaw,i_roll,i_pitch,i_yaw,d_roll,d_pitch,d_yaw,"
-        "vbat_mv\n");
+        "vbat_mv,sup_state,sup_reason,shadow_roll,shadow_pitch,shadow_yaw\n");
 }
 
 void ak_log_dump(const ak_log_t *log, ak_printf_fn out)
@@ -232,6 +241,11 @@ unsigned ak_log_encode_record(const ak_log_record_t *record, uint8_t *out,
     }
     out[at++] = (uint8_t)(record->vbat_mv & 0xFFu);
     out[at++] = (uint8_t)((record->vbat_mv >> 8) & 0xFFu);
+    /* Version 4 ends here; the supervisor and shadow begin. */
+    out[at++] = record->supervisor;
+    for (int i = 0; i < 3; i++) {
+        out[at++] = (uint8_t)record->shadow_torque[i];
+    }
     return at;
 }
 
@@ -321,5 +335,10 @@ int ak_log_decode_record(const uint8_t *in, unsigned len,
         out->pid_d[i] = (int8_t)in[at++];
     }
     out->vbat_mv = (uint16_t)get_i16(in, at);
+    at += 2u;
+    out->supervisor = in[at++];
+    for (int i = 0; i < 3; i++) {
+        out->shadow_torque[i] = (int8_t)in[at++];
+    }
     return 1;
 }

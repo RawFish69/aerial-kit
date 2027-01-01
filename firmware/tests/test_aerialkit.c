@@ -3249,6 +3249,568 @@ static void test_flight_arming_gates(void)
 }
 
 /*
+ * The controller slot's own contract: what it answers, and the arming gate's
+ * refusal of a family this build cannot fly.
+ */
+static void test_controller_slot(void)
+{
+    expect("the slot names the four families, and only pid is built",
+           strcmp(ak_ctrl_name(AK_CTRL_PID), "pid") == 0 &&
+               strcmp(ak_ctrl_name(AK_CTRL_LQR), "lqr") == 0 &&
+               strcmp(ak_ctrl_name(AK_CTRL_MPC), "mpc") == 0 &&
+               strcmp(ak_ctrl_name(AK_CTRL_RL), "rl") == 0 &&
+               strcmp(ak_ctrl_name(99u), "unknown") == 0 &&
+               ak_ctrl_built(AK_CTRL_PID) && !ak_ctrl_built(AK_CTRL_LQR) &&
+               !ak_ctrl_built(AK_CTRL_MPC) && !ak_ctrl_built(AK_CTRL_RL));
+
+    /* An armed quad with a roll stick: the slot's answer is what drove the
+     * mixer, and it says it is valid. */
+    ak_flight_t flight;
+    flight_with_outputs(&flight, &ak_mixer_quad_x);
+    ak_flight_apply_config(&flight);
+    uint32_t t = 0;
+    float rate = 0.0f;
+    for (int i = 0; i < 1100; i++) {
+        t += 1000u;
+        ak_rc_input_t rc = rc_at(i >= 1000 ? 0.2f : 0.0f, i < 900 ? 0.0f : 0.5f,
+                                 1, 0, t);
+        ak_imu_sample_t imu = imu_at(0.0f, 0.0f, t);
+        imu.gyro[0] = rate;
+        ak_flight_step(&flight, &imu, &rc, t, t / 1000u);
+        rate += 0.001f * (8.0f * flight.torque[0] - rate) / 0.09f;
+    }
+    expect("armed, the slot's PID answers valid, and its torque is the mixer's",
+           ak_flight_state(&flight) == AK_FLIGHT_ARMED &&
+               flight.ctrl_out.valid == 1u &&
+               flight.ctrl_out.torque[0] == flight.torque[0] &&
+               flight.ctrl_out.torque[1] == flight.torque[1] &&
+               flight.ctrl_out.torque[2] == flight.torque[2] &&
+               ak_absf(flight.torque[0]) > 0.001f &&
+               ak_absf(flight.ctrl_out.thrust - flight.cmd.throttle) < 1e-6f);
+
+    /* ctrl_active selecting a family this build cannot fly: refused, with
+     * its own reason, with or without a request - and the aircraft stays on
+     * the ground. */
+    for (uint32_t id = AK_CTRL_LQR; id < AK_CTRL_FAMILIES; id++) {
+        ak_flight_t f;
+        flight_with_outputs(&f, &ak_mixer_quad_x);
+        f.cfg.ctrl_active = id;
+        ak_flight_apply_config(&f);
+        uint32_t tt = 0;
+        ak_rc_command_t cmd;
+        ak_arm_state_t idle;
+        for (int i = 0; i < 1500; i++) {
+            tt += 1000u;
+            ak_rc_input_t rc = rc_at(0.0f, 0.0f, i >= 50, 0, tt);
+            ak_imu_sample_t imu = imu_at(0.0f, 0.0f, tt);
+            ak_flight_step(&f, &imu, &rc, tt, tt / 1000u);
+            if (i == 10) {
+                ak_flight_arm_state(&f, &f.cmd, &idle);
+            }
+        }
+        cmd = f.cmd;
+        int refused = ak_flight_arm_check(&f, &cmd, 0) == AK_ARM_CONTROLLER;
+        char what[96];
+        snprintf(what, sizeof what,
+                 "ctrl_active %u (%s) is refused at the gate, switch off or on",
+                 (unsigned)id, ak_ctrl_name(id));
+        expect(what, refused && ak_flight_state(&f) == AK_FLIGHT_DISARMED &&
+                         !idle.requested &&
+                         (idle.flags & AK_ARM_FLAG(AK_ARM_CONTROLLER)) != 0u);
+    }
+    {
+        ak_flight_t f;
+        flight_with_outputs(&f, &ak_mixer_quad_x);
+        f.cfg.ctrl_active = AK_CTRL_LQR;
+        ak_flight_apply_config(&f);
+        uint32_t tt = 0;
+        for (int i = 0; i < 1500; i++) {
+            tt += 1000u;
+            if (i == 700) {
+                f.cfg.ctrl_active = AK_CTRL_PID;
+            }
+            ak_rc_input_t rc = rc_at(0.0f, 0.0f, i >= 50, 0, tt);
+            ak_imu_sample_t imu = imu_at(0.0f, 0.0f, tt);
+            ak_flight_step(&f, &imu, &rc, tt, tt / 1000u);
+        }
+        expect("and set back to pid, the same aircraft arms",
+               ak_flight_state(&f) == AK_FLIGHT_ARMED);
+    }
+}
+
+/*
+ * The supervisor's checks on their own: each trip condition
+ * from a synthetic sample, and the edges of each - a run that is exactly at
+ * its limit, a run broken by one good sample, an unknown step time, an
+ * attitude error in rate mode.
+ */
+static void test_supervisor_checks(void)
+{
+    const ak_sup_config_t cfg = { 0.95f, 500u, 3.49f, 300u, 0.785f, 500u };
+    const float sp[3] = { 1.0f, 0.0f, 0.0f };
+    const float rate[3] = { 1.0f, 0.0f, 0.0f };
+    ak_ctrl_output_t good = { { 0.2f, 0.0f, 0.0f }, 0.5f, 1u };
+    ak_supervisor_t sup;
+    memset(&sup, 0, sizeof sup);
+    ak_sup_sample_t s = { &good, sp, rate, -1.0f, 10u, 0, 1000u };
+
+    expect("supervisor: a good step trips nothing",
+           ak_sup_check(&sup, &cfg, &s) == AK_SUP_NONE);
+
+    ak_ctrl_output_t bad = good;
+    const float nan = 0.0f / 0.0f;
+    bad.torque[1] = nan;
+    s.out = &bad;
+    int nan_torque = ak_sup_check(&sup, &cfg, &s) == AK_SUP_NAN;
+    bad = good;
+    bad.thrust = 1.0f / 0.0f;
+    expect("a NaN torque or an infinite thrust trips as nan",
+           nan_torque && ak_sup_check(&sup, &cfg, &s) == AK_SUP_NAN);
+    bad = good;
+    bad.valid = 0u;
+    expect("valid = 0 trips as invalid",
+           ak_sup_check(&sup, &cfg, &s) == AK_SUP_INVALID);
+
+    s.out = &good;
+    s.step_us = 501u;
+    int over = ak_sup_check(&sup, &cfg, &s) == AK_SUP_OVERRUN;
+    s.step_us = 500u;
+    int at = ak_sup_check(&sup, &cfg, &s) == AK_SUP_NONE;
+    s.step_us = UINT32_MAX;
+    expect("a step past the deadline trips; at it, or unmeasured, does not",
+           over && at && ak_sup_check(&sup, &cfg, &s) == AK_SUP_NONE);
+    s.step_us = 10u;
+
+    ak_ctrl_output_t pinned = good;
+    pinned.torque[0] = 0.96f;
+    s.out = &pinned;
+    int trips_at = -1;
+    for (uint32_t t = 0; t <= 600u; t += 10u) {
+        s.now_ms = 2000u + t;
+        if (ak_sup_check(&sup, &cfg, &s) == AK_SUP_SATURATED && trips_at < 0) {
+            trips_at = (int)t;
+        }
+    }
+    expect("a torque held at the limit trips only once it is past sup_sat_ms",
+           trips_at == 510);
+    memset(&sup, 0, sizeof sup);
+    int broken = -1;
+    for (uint32_t t = 0; t <= 1200u; t += 10u) {
+        s.now_ms = 4000u + t;
+        s.out = (t == 400u) ? &good : &pinned; /* one good sample mid-run */
+        if (ak_sup_check(&sup, &cfg, &s) == AK_SUP_SATURATED) {
+            broken = (int)t;
+            break;
+        }
+    }
+    printf("        saturation run broken at 400 ms trips at %d ms\n", broken);
+    expect("and one sample off the limit restarts the run",
+           broken == 410 + 510);
+
+    memset(&sup, 0, sizeof sup);
+    s.out = &good;
+    const float fast[3] = { 0.0f, 0.0f, 0.0f };
+    s.rate = fast;                         /* asked for 1 rad/s, doing 0 */
+    const ak_sup_config_t tight = { 0.95f, 500u, 0.5f, 300u, 0.785f, 500u };
+    trips_at = -1;
+    for (uint32_t t = 0; t <= 400u; t += 10u) {
+        s.now_ms = 6000u + t;
+        if (ak_sup_check(&sup, &tight, &s) == AK_SUP_RATE_ERROR && trips_at < 0) {
+            trips_at = (int)t;
+        }
+    }
+    expect("a rate error held past sup_rate_ms trips as rate error",
+           trips_at == 310);
+    s.rate = rate;
+
+    memset(&sup, 0, sizeof sup);
+    s.att_err = 0.9f;
+    int att = ak_sup_check(&sup, &cfg, &s) == AK_SUP_ATT_ERROR;
+    s.att_err = 0.7f;
+    int under = ak_sup_check(&sup, &cfg, &s) == AK_SUP_NONE;
+    s.att_err = -1.0f;
+    expect("an attitude error past sup_att_err trips at once, and only in "
+           "angle mode", att && under && ak_sup_check(&sup, &cfg, &s) == AK_SUP_NONE);
+    s.kill = 1;
+    expect("the pilot's switch low trips as kill switch",
+           ak_sup_check(&sup, &cfg, &s) == AK_SUP_KILL);
+    expect("every reason has a name",
+           strcmp(ak_sup_reason_name(AK_SUP_RATE_ERROR), "rate error") == 0 &&
+               strcmp(ak_sup_reason_name(AK_SUP_KILL), "kill switch") == 0 &&
+               strcmp(ak_sup_state_name(AK_SUP_TRIPPED), "tripped") == 0);
+}
+
+/*
+ * The fault injector (`chaos`, test builds only: it is defined
+ * here and nowhere in the firmware). Until `fault_at` steps it flies the roll
+ * axis properly - the plant's inverse gain and a little proportional - and
+ * from then on it does the one wrong thing it was told to.
+ */
+enum {
+    CHAOS_NONE, CHAOS_NAN, CHAOS_INVALID, CHAOS_OVERRUN, CHAOS_SATURATE,
+    CHAOS_STALL, CHAOS_HEAL
+};
+
+typedef struct {
+    int fault;
+    int steps;
+    int fault_at;
+    int resets;
+} chaos_t;
+
+static uint32_t chaos_clock_us;
+
+static uint32_t chaos_clock(void)
+{
+    return chaos_clock_us;
+}
+
+static void chaos_reset(ak_controller_t *c)
+{
+    /* Counted only once it has flown: a disarmed core resets the active
+     * controller every step, and those are not the resets under test. */
+    chaos_t *k = (chaos_t *)c->state;
+    if (k->steps > 0) {
+        k->resets++;
+    }
+}
+
+static void chaos_step(ak_controller_t *c, const ak_ctrl_input_t *in,
+                       const ak_ctrl_setpoint_t *sp, ak_ctrl_output_t *out)
+{
+    chaos_t *k = (chaos_t *)c->state;
+    k->steps++;
+    for (int i = 0; i < 3; i++) {
+        out->torque[i] = 0.125f * sp->rate_sp[i] +
+                         0.3f * (sp->rate_sp[i] - in->rate[i]);
+    }
+    out->thrust = sp->throttle;
+    out->valid = 1u;
+    if (k->steps < k->fault_at) {
+        return;
+    }
+    switch (k->fault) {
+    case CHAOS_NAN:
+        out->torque[0] = 0.0f / 0.0f;
+        break;
+    case CHAOS_INVALID:
+        out->valid = 0u;
+        break;
+    case CHAOS_OVERRUN:
+        chaos_clock_us += 2000u;     /* a step that took 2 ms */
+        break;
+    case CHAOS_SATURATE:
+        /* On yaw, which this plant does not model: pinned at the limit with
+         * no rate error to trip first, so saturation is what is tested. */
+        out->torque[2] = 1.0f;
+        break;
+    case CHAOS_STALL:
+        out->torque[0] = 0.0f;       /* asked for a rate, does nothing */
+        break;
+    default:
+        break;
+    }
+}
+
+typedef struct {
+    ak_sup_state_t  before;     /* the state just before the fault */
+    ak_sup_state_t  state;      /* at the end */
+    ak_sup_reason_t reason;
+    int             trip_ms;    /* ms after the fault began, -1 never */
+    float           jump;       /* largest torque step, trip to +50 ms */
+    float           err_after;  /* |rate error| 500 ms after the trip */
+    int             resets;
+    uint32_t        trips;      /* the supervisor's trip count at the end */
+    uint8_t         logged;     /* the record's supervisor byte at the end */
+} chaos_run_t;
+
+static chaos_run_t fly_chaos(int fault, float stick, int angle,
+                             float att_err_deg, uint32_t ctrl_channel,
+                             int switch_low_at, int switch_high_at,
+                             int disarm_at)
+{
+    ak_flight_t flight;
+    flight_with_outputs(&flight, &ak_mixer_quad_x);
+    flight.cfg.sup_att_err_deg = att_err_deg;
+    flight.rc_cfg.ctrl_channel = ctrl_channel;
+    ak_flight_apply_config(&flight);
+    chaos_t k = { fault, 0, 1 << 30, 0 };
+    ak_controller_t chaos = { "chaos", 0u, 0, chaos_reset, chaos_step, &k };
+    ak_flight_set_controller(&flight, &chaos);
+    ak_flight_clock_hook(chaos_clock);
+    chaos_clock_us = 0u;
+
+    chaos_run_t run = { AK_SUP_IDLE, AK_SUP_IDLE, AK_SUP_NONE, -1, 0.0f, 0.0f, 0, 0u, 0u };
+    uint32_t t = 0;
+    float rate = 0.0f, prev = 0.0f;
+    int trip_step = -1;
+    const int fault_ms = 1300;
+    for (int i = 0; i < 2200; i++) {
+        t += 1000u;
+        if (i == 1000) {
+            k.fault_at = k.steps + (fault_ms - 1000);
+        }
+        int high = !(switch_low_at >= 0 && i >= switch_low_at &&
+                     (switch_high_at < 0 || i < switch_high_at));
+        int arm = !(disarm_at >= 0 && i >= disarm_at && i < disarm_at + 20);
+        ak_rc_input_t rc = rc_at(i >= 1000 ? stick : 0.0f, i < 900 ? 0.0f : 0.5f,
+                                 arm, angle, t);
+        if (disarm_at >= 0 && i >= disarm_at && i < disarm_at + 20) {
+            rc = rc_at(0.0f, 0.0f, 0, angle, t);
+        }
+        if (ctrl_channel != 0u) {
+            ak_rc_config_t cfg;
+            ak_rc_default_config(&cfg);
+            rc.channel[ctrl_channel - 1u] = (uint16_t)(high ? cfg.max : cfg.min);
+        }
+        ak_imu_sample_t imu = imu_at(0.0f, 0.0f, t);
+        imu.gyro[0] = rate;
+        if (i == fault_ms - 1) {
+            run.before = flight.sup.state;
+        }
+        ak_flight_step(&flight, &imu, &rc, t, t / 1000u);
+        rate += 0.001f * (8.0f * flight.torque[0] - rate) / 0.09f;
+        if (trip_step < 0 && flight.sup.state == AK_SUP_TRIPPED) {
+            trip_step = i;
+            run.trip_ms = i - fault_ms + 1;
+            run.reason = flight.sup.reason;
+        }
+        if (trip_step >= 0 && i >= trip_step && i <= trip_step + 50) {
+            float jump = ak_absf(flight.torque[0] - prev);
+            if (jump > run.jump) {
+                run.jump = jump;
+            }
+        }
+        if (trip_step >= 0 && i == trip_step + 500) {
+            run.err_after = ak_absf(flight.rate_setpoint[0] - rate);
+        }
+        prev = flight.torque[0];
+    }
+    run.state = flight.sup.state;
+    run.resets = k.resets;
+    run.trips = flight.sup.trips;
+    {
+        uint8_t flags = 0u;
+        int8_t shadow[3];
+        ak_flight_log_supervisor(&flight, &run.logged, shadow, &flags);
+    }
+    ak_flight_clock_hook(0);
+    return run;
+}
+
+static void test_supervisor_in_flight(void)
+{
+    /* Each fault, flown: a 0.2 roll stick on the quad, the fault 300 ms
+     * after the stick moves. The bound on the trip's discontinuity is 0.02
+     * of the mix: the transfer is designed to be exact (zero), and 0.02 is
+     * what one step of the PID's own response may add on top. */
+    const float bound = 0.02f;
+    struct { int fault; float stick; int angle; float att; ak_sup_reason_t want;
+             const char *name; } cases[] = {
+        { CHAOS_NAN, 0.2f, 0, 45.0f, AK_SUP_NAN, "nan" },
+        { CHAOS_INVALID, 0.2f, 0, 45.0f, AK_SUP_INVALID, "invalid" },
+        { CHAOS_OVERRUN, 0.2f, 0, 45.0f, AK_SUP_OVERRUN, "overrun" },
+        { CHAOS_SATURATE, 0.2f, 0, 45.0f, AK_SUP_SATURATED, "saturated" },
+        { CHAOS_STALL, 0.3f, 0, 45.0f, AK_SUP_RATE_ERROR, "rate error" },
+    };
+    for (unsigned c = 0; c < sizeof cases / sizeof cases[0]; c++) {
+        chaos_run_t r = fly_chaos(cases[c].fault, cases[c].stick, cases[c].angle,
+                                  cases[c].att, 0u, -1, -1, -1);
+        printf("        chaos %-10s supervising before: %d; tripped %d ms in as "
+               "\"%s\"; largest torque step %.5f; rate error 500 ms later %.4f "
+               "rad/s\n", cases[c].name, r.before == AK_SUP_ACTIVE, r.trip_ms,
+               ak_sup_reason_name(r.reason), (double)r.jump,
+               (double)r.err_after);
+        char what[128];
+        snprintf(what, sizeof what, "chaos %s: the PID takes over for the "
+                 "right reason, bumpless (< %.2f), and recovers", cases[c].name,
+                 (double)bound);
+        expect(what, r.before == AK_SUP_ACTIVE && r.reason == cases[c].want &&
+                         r.state == AK_SUP_TRIPPED && r.jump < bound &&
+                         r.err_after < 0.15f);
+    }
+    {
+        /* Attitude error, in angle mode: a full stick asks for more tilt
+         * than sup_att_err_deg 20 allows (the IMU here holds level), so the
+         * trip is the moment the stick moves - not a timed run. */
+        chaos_run_t r = fly_chaos(CHAOS_NONE, 1.0f, 1, 20.0f, 0u, -1, -1, -1);
+        printf("        chaos attitude   tripped as \"%s\"\n",
+               ak_sup_reason_name(r.reason));
+        expect("chaos attitude error: an angle-mode error past the bound trips",
+               r.reason == AK_SUP_ATT_ERROR && r.state == AK_SUP_TRIPPED);
+    }
+    {
+        /* The kill switch, and the pilot's re-enable: CH7 low at 1.5 s, high
+         * again at 1.8 s; the controller never faults. */
+        chaos_run_t r = fly_chaos(CHAOS_NONE, 0.2f, 0, 45.0f, 7u, 1500, 1800, -1);
+        printf("        chaos kill switch tripped %d ms after its fault time as "
+               "\"%s\"; at the end %s, %d reset(s)\n", r.trip_ms,
+               ak_sup_reason_name(r.reason), ak_sup_state_name(r.state),
+               r.resets);
+        expect("the kill switch hands the mixer to the PID, bumpless",
+               r.reason == AK_SUP_KILL && r.trip_ms == 201 && r.jump < bound);
+        expect("and low then high again re-enables the controller, from a reset",
+               r.state == AK_SUP_ACTIVE && r.resets == 1);
+    }
+    {
+        /* A latch is a latch: a NaN trip with no switch configured stays on
+         * the PID though the controller is healthy again... */
+        chaos_run_t held = fly_chaos(CHAOS_NAN, 0.2f, 0, 45.0f, 0u, -1, -1, -1);
+        /* ... and a disarm releases it. */
+        chaos_run_t released = fly_chaos(CHAOS_NAN, 0.2f, 0, 45.0f, 0u, -1, -1, 1600);
+        /* ... nor with the switch held high: re-enabling wants it to go
+         * low and back, an edge, not a level. */
+        chaos_run_t high = fly_chaos(CHAOS_NAN, 0.2f, 0, 45.0f, 7u, -1, -1, -1);
+        expect("a trip latches with no switch to release it",
+               held.state == AK_SUP_TRIPPED);
+        expect("and the record's supervisor column says tripped, for a NaN",
+               AK_LOG_SUP_STATE(held.logged) == AK_SUP_TRIPPED &&
+                   AK_LOG_SUP_REASON(held.logged) == AK_SUP_NAN);
+        expect("and with the switch held high it stays latched: an edge, not a level",
+               high.state == AK_SUP_TRIPPED && high.reason == AK_SUP_NAN &&
+                   high.trips == 1u && high.resets == 0);
+        expect("and disarming releases it, the controller reset for its next "
+               "flight", released.state != AK_SUP_TRIPPED && released.resets >= 1);
+    }
+    {
+        /* The PID as the active controller: the supervisor stays idle and
+         * the flight is the one the PID alone flies. */
+        ak_flight_t flight;
+        flight_with_outputs(&flight, &ak_mixer_quad_x);
+        ak_flight_apply_config(&flight);
+        uint32_t t = 0;
+        for (int i = 0; i < 1200; i++) {
+            t += 1000u;
+            ak_rc_input_t rc = rc_at(i >= 1000 ? 0.2f : 0.0f, i < 900 ? 0.0f : 0.5f,
+                                     1, 0, t);
+            ak_imu_sample_t imu = imu_at(0.0f, 0.0f, t);
+            ak_flight_step(&flight, &imu, &rc, t, t / 1000u);
+        }
+        expect("with the PID active the supervisor is idle",
+               ak_flight_state(&flight) == AK_FLIGHT_ARMED &&
+                   flight.sup.state == AK_SUP_IDLE && flight.sup.trips == 0u);
+    }
+}
+
+/*
+ * The shadow slot and the log's version 5 columns, through the
+ * accessor main.c fills the record with. A quad flies the PID with a roll
+ * stick; the shadow is the fault injector, healthy and then answering NaN.
+ */
+static void test_shadow_slot(void)
+{
+    struct {
+        int with_shadow;
+        float torque_end;
+        float servo_end;
+        int ran, valid;
+        int8_t shadow_pct;
+        uint8_t flags;
+        int nan_ran, nan_valid;
+        int8_t nan_pct;
+    } r[2];
+    for (int k = 0; k < 2; k++) {
+        ak_flight_t flight;
+        flight_with_outputs(&flight, &ak_mixer_quad_x);
+        ak_flight_apply_config(&flight);
+        chaos_t c = { CHAOS_NAN, 0, 1 << 30, 0 };
+        ak_controller_t chaos = { "chaos", 0u, 0, chaos_reset, chaos_step, &c };
+        if (k == 1) {
+            ak_flight_set_shadow(&flight, &chaos);
+        }
+        uint32_t t = 0;
+        float rate = 0.0f;
+        for (int i = 0; i < 1400; i++) {
+            t += 1000u;
+            if (i == 1200) {
+                c.fault_at = c.steps + 1;   /* the shadow starts answering NaN */
+            }
+            ak_rc_input_t rc = rc_at(i >= 1000 ? 0.2f : 0.0f, i < 900 ? 0.0f : 0.5f,
+                                     1, 0, t);
+            ak_imu_sample_t imu = imu_at(0.0f, 0.0f, t);
+            imu.gyro[0] = rate;
+            ak_flight_step(&flight, &imu, &rc, t, t / 1000u);
+            rate += 0.001f * (8.0f * flight.torque[0] - rate) / 0.09f;
+            if (i == 1100) {
+                uint8_t sup = 0u, flags = 0u;
+                int8_t shadow[3];
+                ak_flight_log_supervisor(&flight, &sup, shadow, &flags);
+                r[k].ran = flight.shadow_ran;
+                r[k].valid = flight.shadow_valid;
+                r[k].shadow_pct = shadow[0];
+                r[k].flags = flags;
+                /* what the chaos controller answers on this input */
+                float want = 0.125f * flight.rate_setpoint[0] +
+                             0.3f * (flight.rate_setpoint[0] - flight.gyro[0]);
+                r[k].with_shadow = (int)(want * 100.0f + (want >= 0 ? 0.5f : -0.5f));
+            }
+        }
+        uint8_t sup = 0u, flags = 0u;
+        int8_t shadow[3] = { 1, 1, 1 };
+        ak_flight_log_supervisor(&flight, &sup, shadow, &flags);
+        r[k].nan_ran = (flags & AK_LOG_SHADOW) != 0;
+        r[k].nan_valid = (flags & AK_LOG_SHADOW_VALID) != 0;
+        r[k].nan_pct = shadow[0];
+        r[k].torque_end = flight.torque[0];
+        r[k].servo_end = flight.out.motor[0];
+        expect(k == 0 ? "no shadow: the supervisor column packs idle, nothing tripped"
+                      : "a shadow does not touch the supervisor either",
+               AK_LOG_SUP_STATE(sup) == AK_SUP_IDLE &&
+                   AK_LOG_SUP_REASON(sup) == AK_SUP_NONE);
+    }
+    printf("        shadow slot: chaos as shadow answered %d %% of roll, logged "
+           "%d %% (flags 0x%02x); after its NaN, logged %d %% with valid %d; the "
+           "roll torque %.6f with the shadow, %.6f without\n",
+           r[1].with_shadow, r[1].shadow_pct, r[1].flags, r[1].nan_pct,
+           r[1].nan_valid, (double)r[1].torque_end, (double)r[0].torque_end);
+    expect("with no shadow, the record says so: no shadow flag, torque 0",
+           !r[0].ran && (r[0].flags & (AK_LOG_SHADOW | AK_LOG_SHADOW_VALID)) == 0u &&
+               r[0].shadow_pct == 0);
+    expect("a shadow is stepped and its answer logged next to the active one",
+           r[1].ran && r[1].valid &&
+               (r[1].flags & (AK_LOG_SHADOW | AK_LOG_SHADOW_VALID)) ==
+                   (AK_LOG_SHADOW | AK_LOG_SHADOW_VALID) &&
+               r[1].shadow_pct == r[1].with_shadow && r[1].shadow_pct != 0);
+    expect("a shadow's NaN is logged as invalid, 0, never as a number",
+           r[1].nan_ran && !r[1].nan_valid && r[1].nan_pct == 0);
+    expect("and the shadow never reaches the mixer: the flight is the same to the bit",
+           r[1].torque_end == r[0].torque_end && r[1].servo_end == r[0].servo_end);
+
+    {
+        /* ctrl_shadow: the PID beside a supervised controller is the PID's
+         * own fallback answer; a family the build lacks is no shadow. */
+        ak_flight_t f;
+        flight_with_outputs(&f, &ak_mixer_quad_x);
+        f.cfg.ctrl_shadow = AK_CTRL_PID + 1u;
+        ak_flight_apply_config(&f);
+        chaos_t c = { CHAOS_NONE, 0, 1 << 30, 0 };
+        ak_controller_t chaos = { "chaos", 0u, 0, chaos_reset, chaos_step, &c };
+        ak_flight_set_controller(&f, &chaos);
+        uint32_t t = 0;
+        for (int i = 0; i < 1100; i++) {
+            t += 1000u;
+            ak_rc_input_t rc = rc_at(i >= 1000 ? 0.2f : 0.0f, i < 900 ? 0.0f : 0.5f,
+                                     1, 0, t);
+            ak_imu_sample_t imu = imu_at(0.0f, 0.0f, t);
+            ak_flight_step(&f, &imu, &rc, t, t / 1000u);
+        }
+        int pid_shadow = f.shadow_ran && f.shadow_valid &&
+                         f.shadow_out.torque[0] == f.pid_fallback_out.torque[0] &&
+                         f.shadow_out.torque[0] != f.torque[0];
+        f.cfg.ctrl_shadow = AK_CTRL_LQR + 1u;
+        t += 1000u;
+        ak_rc_input_t rc = rc_at(0.2f, 0.5f, 1, 0, t);
+        ak_imu_sample_t imu = imu_at(0.0f, 0.0f, t);
+        ak_flight_step(&f, &imu, &rc, t, t / 1000u);
+        expect("ctrl_shadow 1 logs the PID beside a supervised controller",
+               pid_shadow);
+        expect("and a shadow family the build lacks is no shadow at all",
+               !f.shadow_ran);
+    }
+}
+
+
+/*
  * The gates as a list, not just as the first thing in the way.
  *
  * `ak_flight_arm_check` answers the gate's question - "would this request be
@@ -4030,6 +4592,10 @@ static void group_flight(void)
     test_d_max();
     test_anti_gravity();
     test_flight_arm_flags();
+    test_controller_slot();
+    test_supervisor_checks();
+    test_supervisor_in_flight();
+    test_shadow_slot();
     test_the_loop_period_is_stated_not_assumed();
     printf("\nclosed loop against a toy plant\n");
     test_flight_closed_loop();

@@ -23,7 +23,7 @@ check instead of a correlation table.
 | 0x04 | param save | - | status |
 | 0x05 | status | - | flight state, link, fix type, satellites, attitude, position, motor outputs |
 | 0x06 | log info | - | how many records the *selected* log holds |
-| 0x07 | log get | index (u16) | status, then one record - 87 bytes, or 66 from a board that predates the controller fields, or 51 from one that predates the filtering fields |
+| 0x07 | log get | index (u16) | status, then one record - 91 bytes, or 87 from a board that predates the supervisor fields, 66 from one that predates the controller fields, or 51 from one that predates the filtering fields |
 | 0x09 | log source | source (u8, or nothing) | status, the selected source, and its record count |
 | 0x0A | param info | first (u8) | status, first, carried, then that many entries |
 | 0x0B | param help | index (u8), offset (u16le) | status, index, offset, total, length, then the text |
@@ -1072,6 +1072,7 @@ i32 lat_e7, i32 lon_e7,
 i16 gyro_filtered[3], u16 notch_hz[3], u8 notch_engaged[3]        = 66 bytes
 u32 time_us, i16 rate_setpoint[3], i8 pid_p[3], i8 pid_i[3],
 i8 pid_d[3], u16 vbat_mv                                          = 87 bytes
+u8 supervisor (state bits 0-1, reason bits 2-5), i8 shadow_torque[3] = 91 bytes
 ```
 
 The three attitude fields are headings in their fixed units - a tenth of a
@@ -1083,11 +1084,13 @@ number of turns out; the fields it is written into are periodic, and are written
 through one function (`ak_wrap_pi()`) so the record, the status body and the
 handset's telemetry cannot disagree about which way round the aircraft is.
 
-The layout has grown five times - the yaw and the height for a bad landing, the
+The layout has grown six times - the yaw and the height for a bad landing, the
 position for the question after one, the filter's own columns so that a
 notch's effect is a reading rather than an opinion, and the controller's
 (setpoint, P, I, D, the microsecond clock and the pack, roadmap 4.1) so that a
-tuning pass reads which term did what - and every growth is a change
+tuning pass reads which term did what, and the supervisor's state and the
+shadow controller's torque so that a candidate controller is
+judged against the one that flew before it flies - and every growth is a change
 to this line *and* to `tools/akproto.py`, which decodes the record itself. That
 is deliberate:
 a client whose offsets are wrong writes a CSV that looks right, so the
@@ -1096,7 +1099,8 @@ the columns they land in, and the check "the row has a column per field the
 record has" is what catches a layout that grew on one side only. (It has: the
 firmware's own log-record buffer was a hardcoded 48 bytes, which answered "no
 record" to a client asking for a 51-byte one - the record size at the time, and
-66 since the filtering fields arrived, 87 since the controller's.)
+66 since the filtering fields arrived, 87 since the controller's, 91 since the
+supervisor's.)
 
 Without `--port` it speaks the protocol on stdin and stdout, which is how the
 tests drive it. With `--port` it needs `pyserial`; with `--host` it opens a
@@ -1177,6 +1181,7 @@ a second spelling that could drift:
 | 7 | `NOT_LEVEL` — the aircraft is past `arm_max_tilt_deg` |
 | 8 | `NO_IMU` — no inertial sensor, or its last sample was unusable |
 | 9 | `SWITCH_HELD` — the arm switch was already on when the request arrived |
+| 10 | `CONTROLLER` — `ctrl_active` selects a controller this build cannot fly; reported with or without a request |
 
 Bit 4 is `NOT_REQUESTED`, and it is **never a bit**: a switch that is off is the
 absence of a request, not a reason the aircraft cannot arm. `arm_requested`
@@ -1204,15 +1209,17 @@ bytes, a board with `ARM_FLAGS` sends 34.
 `log get` answers a question about one index, and for the fast and long rings
 that is the right shape: 384 records each, and a client that wants all of them
 spends 384 round trips at whatever the link's turnaround is. The flash ring is
-not that size. Four 128 KB sectors hold 5 460 records, and 5 460 round trips
+not that size. Four 128 KB sectors hold 5 040 records, and 5 040 round trips
 is not a slow read - it is a read nobody finishes.
 
 Batching the existing opcode is not available, and it is worth writing down why,
 because it is the obvious first idea and it comes back every time somebody reads
 the cost:
 
-- 87 bytes of record in a 96-byte payload is one record per frame with nine
-  bytes to spare (thirty when it was 66). Two do not fit.
+- 91 bytes of record in a 96-byte payload is one record per frame with five
+  bytes to spare (nine when it was 87, thirty when it was 66) - and a pushed
+  record spends four of those on its status, source and index, so version 5
+  leaves exactly one. Two do not fit.
 - `log get` carries no sequence number. A client that asked for 99 records in
   one frame and got 98 back would not learn which one was missing - and would
   not learn that it had lost one at all.
@@ -1223,14 +1230,14 @@ So the shape is the other one: the client names a range, and the board pushes it
 request : LOG_STREAM, source (u8), start (u16le), count (u16le), rate (u8)
 reply   : LOG_STREAM, status, source, first (u16le), count (u16le), rate
 pushed  : LOG_STREAM with **no response bit**, status, source, index (u16le),
-          then the 87-byte record when status is 0
+          then the 91-byte record when status is 0
 
-aa 55 01 11 5b  00 00 2a 00  <87 bytes>  crc16
+aa 55 01 11 5f  00 00 2a 00  <91 bytes>  crc16
  |  |  |  |  |  |  |  \____/
  |  |  |  |  |  |  |   index 42, little endian
  |  |  |  |  |  |  \_ source
  |  |  |  |  |  \____ status 0: a record follows
- |  |  |  |  \_ 91 bytes
+ |  |  |  |  \_ 95 bytes
  |  |  |  \____ command 0x11, no response bit: this was not asked for
  |  |  \_______ version
  \__\__________ sync
@@ -1241,7 +1248,7 @@ to reassemble a log:
 
 | | Meaning | Body |
 |---|---|---|
-| 0 | a record | source, index, then 87 bytes |
+| 0 | a record | source, index, then 91 bytes |
 | 1 | a hole | source, index, nothing else |
 | 2 | the end of the range | source, index, nothing else |
 

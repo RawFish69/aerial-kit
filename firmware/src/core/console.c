@@ -22,7 +22,7 @@ typedef struct {
  * This is what a line longer than the buffer needs, and it is here because the
  * sink used to drop what did not fit and `put()` did not say so. The blackbox's
  * column line was 317 characters over thirty-five columns (438 over forty-nine
- * since log version 4): a console reader got
+ * since log version 4, 495 over fifty-four since version 5): a console reader got
  * its first 159, ending mid-name at `...torque_yaw,`, with the newline gone -
  * so the record that followed was glued onto the end of the header and the
  * sixteen remaining column names were named nowhere. Nothing else said they

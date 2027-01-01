@@ -5,6 +5,8 @@
 #include "ak_mixer.h"
 #include "ak_params.h"
 #include "ak_pid.h"
+#include "ak_controller.h"
+#include "ak_supervisor.h"
 #include "ak_rc.h"
 #include "ak_types.h"
 
@@ -90,9 +92,25 @@ typedef struct {
      * fs_recover_ms 0 is a latch: a descent only ends with the arm switch. */
     uint32_t fs_recover_ms;
     float    fs_stick_threshold;
+    /* Which controller family drives the mixer: ak_ctrl_id_t, 0 = pid.
+     * Anything else is refused at the arming gate until a build carries it. */
+    uint32_t ctrl_active;
+    /* The supervisor's thresholds, in a pilot's units: the flight core
+     * converts them to ak_sup_config_t's when it checks. */
+    float    sup_sat_level;
+    uint32_t sup_sat_ms;
+    float    sup_rate_err_dps;
+    uint32_t sup_rate_ms;
+    float    sup_att_err_deg;
+    uint32_t sup_deadline_us;
+    /* The shadow slot: which family to step beside the active one and log,
+     * never to fly - 0 none, then ak_ctrl_id_t + 1 (1 pid, 2 lqr, 3 mpc,
+     * 4 rl). A family this build does not carry is simply not stepped, and the
+     * log's flags say there was no shadow. */
+    uint32_t ctrl_shadow;
 
     /*
-     * The gyro chain and the D-term chain (roadmap 2.2).
+     * The gyro chain and the D-term chain.
      *
      * Two first-order sections each, named after Betaflight's parameters so
      * that tuning knowledge transfers by name, and each chain's *first*
@@ -433,6 +451,31 @@ typedef struct {
     ak_rc_config_t     rc_cfg;
     ak_estimator_t     est;
     ak_pid_t           rate[3];
+    /* The controller slot: the PID behind ak_controller_t, and
+     * what it last answered. */
+    ak_controller_t    ctrl_pid;
+    ak_ctrl_output_t   ctrl_out;
+    /* The controller driving the mixer when it is not the PID (0 = the PID),
+     * and the supervisor watching it. `ctrl_switch_prev` is the
+     * controller switch on the previous supervised step, for the re-enable
+     * edge; `now_ms` is the step's clock, for the supervisor's runs. */
+    ak_controller_t   *ctrl_active;
+    ak_supervisor_t    sup;
+    int                ctrl_switch_prev;
+    uint32_t           now_ms;
+    /* What the PID's integrators could not absorb at a trip (their limit),
+     * added to its output and decayed over AK_SUP_OFFSET_TAU_S so the output
+     * is continuous at the transfer. Zero except just after a trip. */
+    float              sup_offset[3];
+    /* The PID's answer on the last supervised step, which is the shadow's
+     * when the shadow is the PID; and the shadow slot: a
+     * controller put there by ak_flight_set_shadow, what the shadow last
+     * answered, and whether one ran this step and answered something usable. */
+    ak_ctrl_output_t   pid_fallback_out;
+    ak_controller_t   *ctrl_shadow_ptr;
+    ak_ctrl_output_t   shadow_out;
+    int                shadow_ran;
+    int                shadow_valid;
     const ak_mixer_t  *mixer;
     uint32_t           airframe; /* 0 quad-x, 1 elevon-wing */
 
@@ -655,7 +698,7 @@ typedef struct {
 /* How many entries ak_flight_param_table() writes. It is a count the host
  * suite checks against the table itself, so adding a parameter without moving
  * this is a failing test rather than a table that quietly got longer. */
-#define AK_FLIGHT_PARAM_COUNT 77u
+#define AK_FLIGHT_PARAM_COUNT 86u
 
 /*
  * Why an arm request would not be honoured.
@@ -691,7 +734,14 @@ typedef enum {
      * aircraft last armed: arming needs the switch to go off and on again.
      * Appended, for the same reason as the one above. */
     AK_ARM_SWITCH_HELD,
+    /* `ctrl_active` selects a controller this build cannot fly:
+     * anything but the PID, until a build carries it. A configuration, not a stick, so it is reported with or
+     * without a request. Appended, like the two above. */
+    AK_ARM_CONTROLLER,
 } ak_arm_block_t;
+
+/* The last blocker, for the loops that walk them all. */
+#define AK_ARM_LAST AK_ARM_CONTROLLER
 
 /* How long a run of unusable IMU samples is held through, armed, on the last
  * good rate before it is a lost sensor and the aircraft fails safe. One bad
@@ -959,7 +1009,7 @@ void ak_flight_dyn_notch_report(ak_flight_t *flight,
 /*
  * Where the notch on `axis` is actually filtering, in Hz, or 0 when none is.
  *
- * This is the blackbox's question (roadmap 2.4) and it is deliberately not the
+ * This is the blackbox's question and it is deliberately not the
  * report above. The report brings the module in line with the configuration
  * before answering, which is what a console asking "what is this aircraft
  * configured to do" wants and what a call made once per logged record must not
@@ -1015,7 +1065,7 @@ void ak_flight_log_notch(const ak_flight_t *flight, uint16_t notch_hz[3],
                          uint8_t notch_engaged[3]);
 
 /*
- * And the controller itself (roadmap 4.1): the rate setpoint each loop was
+ * And the controller itself: the rate setpoint each loop was
  * asked to hold, and the three terms it answered with, per axis.
  *
  * `setpoint` is in tenths of a degree per second, the gyro columns' unit, so a
@@ -1029,6 +1079,14 @@ void ak_flight_log_notch(const ak_flight_t *flight, uint16_t notch_hz[3],
  */
 void ak_flight_log_control(const ak_flight_t *flight, int16_t setpoint[3],
                            int8_t p[3], int8_t i[3], int8_t d[3]);
+
+/* The record's version 5 columns: the supervisor's state and
+ * last reason packed as AK_LOG_SUP_PACK, and the shadow's torque in the torque
+ * column's unit. `flags` gains AK_LOG_SHADOW when a shadow ran this step and
+ * AK_LOG_SHADOW_VALID when its answer was finite and valid; with the second
+ * bit clear the torque is 0, not a number a reader would believe. */
+void ak_flight_log_supervisor(const ak_flight_t *flight, uint8_t *supervisor,
+                              int8_t shadow[3], uint8_t *flags);
 
 void ak_flight_default_config(ak_flight_config_t *cfg);
 void ak_flight_init(ak_flight_t *flight, const ak_mixer_t *mixer);
@@ -1101,6 +1159,24 @@ typedef enum {
 } ak_flight_phase_t;
 
 typedef void (*ak_flight_phase_fn)(ak_flight_phase_t phase);
+
+/* The microsecond clock the supervisor times a controller's step with
+ *: ak_time_us on a board, a fake in a test. Without one the
+ * deadline is not checked - an unknown step time is not an overrun. */
+typedef uint32_t (*ak_flight_clock_fn)(void);
+void ak_flight_clock_hook(ak_flight_clock_fn fn);
+
+/* Put a controller in the active slot, under the supervisor; 0 puts the PID
+ * back. Nothing in the firmware calls this yet - the arming gate refuses to
+ * arm anything but the PID - so its callers today are the host tests' fault injector. The
+ * controller's `state` is the caller's. */
+void ak_flight_set_controller(ak_flight_t *flight, ak_controller_t *ctrl);
+
+/* Put a controller in the shadow slot: stepped beside the active
+ * one on every armed step, logged, and never handed to the mixer. 0 empties
+ * it, and `ctrl_shadow` then decides (only the PID is built). Like
+ * ak_flight_set_controller, its callers today are the host tests. */
+void ak_flight_set_shadow(ak_flight_t *flight, ak_controller_t *ctrl);
 
 /* Null, which is the default, turns the marks into a single branch. */
 void ak_flight_phase_hook(ak_flight_phase_fn fn);

@@ -77,6 +77,11 @@ static const ak_logenc_field_t k_fields[AK_LOGENC_FIELDS] = {
     AK_LOGF("pid_d1", I8, pid_d, 1, 1),
     AK_LOGF("pid_d2", I8, pid_d, 2, 1),
     AK_LOGF("vbat_mv", U16, vbat_mv, 0, 2),
+    /* Log version 5, appended for the same reason. */
+    AK_LOGF("supervisor", U8, supervisor, 0, 1),
+    AK_LOGF("shadow_torque0", I8, shadow_torque, 0, 1),
+    AK_LOGF("shadow_torque1", I8, shadow_torque, 1, 1),
+    AK_LOGF("shadow_torque2", I8, shadow_torque, 2, 1),
 };
 
 const char *ak_logenc_field_name(unsigned index)
@@ -532,7 +537,7 @@ unsigned ak_logenc_decode(ak_logenc_dec_t *dec, const uint8_t *in, unsigned len,
         }
         at += AK_LOGENC_MAP_BYTES;
 
-        /* The map is seven bytes for forty-nine fields, so seven of its bits
+        /* The map is seven bytes for fifty-three fields, so three of its bits
          * name no field at all. Setting one is claiming a field this build has
          * never heard of - the same fact the header's field_count carries,
          * arriving by a route the header cannot check - and the bytes it

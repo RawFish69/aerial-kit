@@ -29,7 +29,7 @@ commands:
                        before a host can attach, so this is the
                        only way to read it back
   version              firmware, board, revision, build stamp
-  status               state, uptime, attitude, outputs
+  status               state, shadow, controller and supervisor, uptime, attitude, outputs
   params               every parameter and its current value
   get <name>           one parameter
   set <name> <value>   change one (range-checked, not clamped)

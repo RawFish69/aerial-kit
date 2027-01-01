@@ -138,8 +138,8 @@ enum {
     /* A range of one log, pushed rather than asked for one record at a time.
      *
      * `LOG_GET` works and is the command a tool should reach for first, but it
-     * costs a round trip per record and the records are 87 bytes: reading the
-     * flash log - 5 460 of them on the F405 - is 5 460 round trips, and on a
+     * costs a round trip per record and the records are 91 bytes: reading the
+     * flash log - 5 040 of them on the F405 - is 5 040 round trips, and on a
      * 115200 cable that is twenty minutes of asking. Batching is not available
      * to fix it: two records do not fit in a 96-byte frame, and `LOG_GET`
      * carries no sequence number, so a client cannot reassemble a batch it
@@ -1193,7 +1193,8 @@ enum {
  * image before roadmap 2.4 and 2.4 grew the record to 66 bytes in an 80-byte
  * slot, so the record is a third larger and the log 6 552 where it was 8 736
  * going into this milestone; roadmap 4.1 grew it again, to 87 bytes in a
- * 96-byte slot and 5 460 records. A bigger record at the same rate is a heavier
+ * 96-byte slot and 5 460 records, and version 5 to 91 bytes in a 104-byte slot and
+ * 5 040. A bigger record at the same rate is a heavier
  * stream than the one the ceiling was argued against, so 50 is no longer a
  * measured ceiling but a carried-over one - re-measuring it needs a bench board
  * on a network link, which this bench did not have. Nothing here claims it

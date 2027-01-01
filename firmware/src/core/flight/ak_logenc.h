@@ -5,27 +5,28 @@
 #include "ak_types.h"
 
 /*
- * The blackbox's encoding (roadmap 4.2): delta and variable length, so a log
+ * The blackbox's encoding: delta and variable length, so a log
  * at 1 kHz fits in the flash the fixed-width record cannot.
  *
- * The record in ak_log.h is 87 bytes (version 4, roadmap 4.1), and in flash it
- * occupies a 96-byte slot (ak_flashlog.h: 1365 slots to a 128 KB sector, and the
- * F405 gives the blackbox four of them, so 512 KB and 5460 slots). At 1 kHz that
- * region holds **5.5 seconds** of flight, and the 60-second log phase 4 asks for
- * is 5.2 MB - ten times the region, and five times the whole 1 MB part. Phase 4's
- * acceptance asks for that log to download intact, so the bytes have to come
+ * The record in ak_log.h is 91 bytes (version 5), and in flash it
+ * occupies a 104-byte slot (ak_flashlog.h: 1260 slots to a 128 KB sector, and
+ * the F405 gives the blackbox four of them, so 512 KB and 5040 slots). At 1 kHz that
+ * region holds **5.0 seconds** of flight, and a 60-second log at 1 kHz
+ * is 5.5 MB - eleven times the region, and five times the whole 1 MB part. Such a
+ * log has to download intact, so the bytes have to come
  * from somewhere, and the only place they can come from is the fact that
  * consecutive records are mostly the same.
  *
  * What that buys, measured rather than estimated (tests/test_logenc.c, on
- * records carrying version 4's controller columns): 33.0% of the fixed width on
- * a clean flight and 59.3% with the gyro jittered across its range. At 33.0% the
- * 512 KB region holds 18 seconds instead of 5.5 - three times the flight in the
- * same part - and a 60-second 1 kHz log is still 1.7 MB.
+ * records carrying version 5's controller, supervisor and shadow columns):
+ * 31.6% of the fixed width on a clean flight and 60.5% with the gyro jittered
+ * across its range. At 31.6% the 512 KB region holds 16 seconds instead of
+ * 5.0 - three times the flight in the same part - and a 60-second 1 kHz log is
+ * still 1.7 MB.
  * That is what roadmap 4.3's SPI flash and SD-card backends are for. The
  * internal region was never going to hold sixty seconds; what this milestone
  * does is make adding the external one worth it, because the difference is
- * between a log of the interesting 18 seconds and a log of the first 5.
+ * between a log of the interesting 16 seconds and a log of the first 5.
  *
  * One consequence belongs to 4.3 and is written here so that it is not a
  * surprise there: a frame is not a fixed width any more, and the slot geometry
@@ -43,7 +44,7 @@
  * DECISION 1: the field table IS the record layout, scalar by scalar.
  *
  * A field here is one scalar of `ak_log_record_t`, in the order
- * `ak_log_encode_record` writes them, and there are 49 of them. The order is
+ * `ak_log_encode_record` writes them, and there are 53 of them. The order is
  * not decoration and not an accident of how this file was typed: it is the wire
  * order, so an I-frame carrying every field is *byte for byte* the fixed-width
  * record that `ak_log_encode_record` produces. A reader that predates this
@@ -65,8 +66,8 @@
  * keyframe and the log is the fixed format plus its type byte - 101.1% of what
  * the fixed format costs, measured over 256 such records in tests/test_logenc.c.
  * One byte per record and no more is the whole of the downside, and no flight
- * is that input: a real one repeats itself in most of its forty-nine fields
- * even when the gyro is noisy, and the same test measures 59.3% there and 33.0%
+ * is that input: a real one repeats itself in most of its fifty-three fields
+ * even when the gyro is noisy, and the same test measures 60.5% there and 31.6%
  * on a clean flight.
  *
  * What "changed" costs: one bit per scalar, so the presence map is seven bytes,
@@ -106,7 +107,7 @@
 #define AK_LOGENC_VERSION 1u
 
 /* The scalars of `ak_log_record_t`, in the order the record is written. */
-#define AK_LOGENC_FIELDS 49u
+#define AK_LOGENC_FIELDS 53u
 
 /* One bit per field, rounded up: seven bytes today, and the test asserts the
  * arithmetic rather than the number so that appending a field cannot silently

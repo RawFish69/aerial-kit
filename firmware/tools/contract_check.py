@@ -78,14 +78,16 @@ TELEMETRY_PREFIX_BYTES = 4
 # i16 gyro_filtered[3], u16 notch_hz[3], u8 notch_engaged[3]     = 15 more
 # u32 time_us, i16 rate_setpoint[3], i8 pid_p[3], i8 pid_i[3], i8 pid_d[3],
 # u16 vbat_mv                                                    = 21 more
+# u8 supervisor, i8 shadow_torque[3]                             = 4 more
 #
-# The first 51 are version 2's and the next 15 version 3's, unmoved, and the
-# checks below assert both: a client built before roadmap 2.4, or before 4.1,
-# decodes a correct prefix rather than a record with every field after the
-# shift misread.
-LOG_WIRE_BYTES = 87
+# The first 51 are version 2's, the next 15 version 3's and the next 21
+# version 4's, unmoved, and the checks below assert all three: a client built
+# before versions 3, 4 or 5 decodes a correct prefix rather than a record
+# with every field after the shift misread.
+LOG_WIRE_BYTES = 91
 LOG_V2_WIRE_BYTES = 51
 LOG_V3_WIRE_BYTES = 66
+LOG_V4_WIRE_BYTES = 87
 # The struct's internal padding - the two bytes before alt_mm and the three
 # before lat_e7 - which the wire does not carry. Named because several checks
 # below are about the difference between the two layouts.
@@ -400,8 +402,8 @@ def encode_log_record_v3(record):
     ])
 
 
-def encode_log_record(record):
-    """Version 4: version 3 plus the controller's columns (roadmap 4.1)."""
+def encode_log_record_v4(record):
+    """Version 4: version 3 plus the controller's columns."""
     return encode_log_record_v3(record) + b"".join([
         struct.pack("<I", record["time_us"]),
         b"".join(i16(v) for v in record["rate_setpoint"]),
@@ -409,6 +411,14 @@ def encode_log_record(record):
         b"".join(i8(v) for v in record["pid_i"]),
         b"".join(i8(v) for v in record["pid_d"]),
         u16(record["vbat_mv"]),
+    ])
+
+
+def encode_log_record(record):
+    """Version 5: version 4 plus the supervisor and the shadow."""
+    return encode_log_record_v4(record) + b"".join([
+        u8(record["supervisor"]),
+        b"".join(i8(v) for v in record["shadow_torque"]),
     ])
 
 
@@ -438,6 +448,14 @@ def check_log_record(document):
     v3 = encode_log_record_v3(record)
     expect("version 3's record is a prefix of version 4's",
            wire[:LOG_V3_WIRE_BYTES] == v3 and len(v3) == LOG_V3_WIRE_BYTES)
+    # And version 4's eighty-seven: version 5 appended too.
+    v4 = encode_log_record_v4(record)
+    expect("version 4's record is a prefix of version 5's",
+           wire[:LOG_V4_WIRE_BYTES] == v4 and len(v4) == LOG_V4_WIRE_BYTES)
+    # The supervisor byte's packing, from its definition (state in bits 0-1,
+    # reason in bits 2-5), not from the firmware's macro.
+    expect("the supervisor byte packs state low and reason above it",
+           record["supervisor"] & 0x03 == 2 and (record["supervisor"] >> 2) & 0x0F == 5)
 
     # The struct is *not* the wire format, and a client that assumes it is
     # reads every field after the first misaligned one as noise. The firmware
@@ -464,7 +482,7 @@ def check_log_record(document):
                      "stick", "torque", "motor", "state", "flags", "lat_e7",
                      "lon_e7", "gyro_filtered", "notch_hz", "notch_engaged",
                      "time_us", "rate_setpoint", "pid_p", "pid_i", "pid_d",
-                     "vbat_mv"],
+                     "vbat_mv", "supervisor", "shadow_torque"],
            "(%s)" % ", ".join(order))
     expect("alt_mm is padded in the struct but not on the wire",
            offsets["alt_mm"] == 24 and offsets["yaw"] + 2 == 22)
@@ -488,6 +506,11 @@ def check_log_record(document):
            and offsets["pid_i"] == offsets["pid_p"] + 3
            and offsets["pid_d"] == offsets["pid_i"] + 3
            and offsets["vbat_mv"] == offsets["pid_d"] + 3 + 1)
+    # Version 5's tail: packed straight after vbat_mv, no alignment byte of its
+    # own (a u8 and three i8), and the struct's end rounding is still two.
+    expect("version 5's fields follow vbat_mv with no gap",
+           offsets["supervisor"] == offsets["vbat_mv"] + 2
+           and offsets["shadow_torque"] == offsets["supervisor"] + 1)
 
 
 # ---------------------------------------------------------------------------
