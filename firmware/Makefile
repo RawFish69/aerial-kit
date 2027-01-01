@@ -77,6 +77,14 @@ check-dshot-bidir:
 	@mkdir -p build/host
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -Isrc/core -Isrc/core/flight -Iesc/include -Iesc/tests tools/host/test_dshot_bidir.c $(DSHOT_BIDIR_SRCS) -lm -o build/host/test_dshot_bidir
 	build/host/test_dshot_bidir
+# Host compiler: the STM32F405's ordinary PWM motor output (dshot_khz 0) and
+# every way into and out of it, over registers held in memory.
+PWM_SRCS := $(addprefix src/arch/stm32f405/,output.c gpio.c systick.c) $(addprefix src/core/flight/,ak_dshot_bidir.c ak_dshot_capture.c ak_dshot_gcr.c ak_dshot_timing.c ak_math.c ak_output.c)
+.PHONY: check-pwm
+check-pwm:
+	@mkdir -p build/host
+	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Werror -D_GNU_SOURCE -DAK_HOST_TICK -no-pie -fno-pie -Isrc/core -Isrc/core/flight -Isrc/arch/stm32f405 -include tools/host/sim_stm32_regs.h tools/host/test_pwm_output.c $(PWM_SRCS) -lm -o build/host/test_pwm_output
+	build/host/test_pwm_output
 # The quadrotor's vertical loop against a plant whose hover throttle moves.
 check-nav:
 	@mkdir -p build/host

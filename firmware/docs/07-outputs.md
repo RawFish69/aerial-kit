@@ -212,6 +212,51 @@ It does not touch the F405 driver. First things to check on a bench, props off:
 - the rise time of the released line on the internal pull-up;
 - `output` against the ESC's own idea of its speed.
 
+## Motors without DShot: ordinary PWM
+
+For an ESC that takes only servo-style pulses: `set dshot_khz 0`, then `save`.
+The default stays 300. TIM3 then counts microseconds with a 20 ms period and
+every motor pad sends one pulse per period: 1000 us is stopped (and so is every
+DShot command value), 2000 us is full throttle. The ESC has to take 1000 us as
+stopped. A new width takes effect at the next pulse, so a pulse is never cut or
+stretched, and 50 Hz is the most the motor hears. That suits a fixed wing or a
+bench; it is far too slow for a multirotor.
+
+The setting cannot be changed while armed: the console refuses `set`,
+`defaults` and `load`, and the binary protocol, over USB or the radio, refuses
+a parameter write. Bidirectional DShot is a DShot mode only: at 0,
+`dshot_bidir` goes back to 0, and the line is never inverted or captured.
+`preflight` and `output` print what the board is doing. A board with no PWM
+mode stays on its DShot rate and says so.
+
+| When | Motor pad |
+| --- | --- |
+| reset, until the outputs are set up | floating input |
+| until the saved settings load | low: DShot is set up and no frame is sent |
+| settings say 0 | low for 20 ms, then 1000 us pulses |
+| disarmed | 1000 us |
+| no write for 100 ms (a stalled main loop) | 1000 us |
+| a fault, or an unexpected interrupt | 1000 us |
+| reset or the bootloader | floating input |
+
+A lost receiver link is not always a stop. A multirotor stops its motors; a
+fixed wing circles down with the motor at `wing_descend_throttle` (0.15, about
+1150 us) on purpose.
+
+### Not covered: an interrupt that never returns
+
+The timer makes these pulses without the processor. What brings them back to
+1000 us is SysTick (the 100 ms rule) and the fault handlers. Every interrupt
+runs at SysTick's priority, so an interrupt handler that hangs, or interrupts
+left masked, stops SysTick while the timer goes on sending the last width, and
+there is no watchdog: a motor that was running keeps running until power is
+removed. DShot does not have this, because its frames stop when the processor
+does.
+
+`make check-pwm` runs the F405 output driver over modelled registers: the pulse
+for each throttle value, the 100 ms rule, a halt, and every order of PWM,
+DShot and bidirectional changes. It is not a scope on a pin.
+
 ## Servos: ordinary PWM
 
 The board's servo timer - TIM2 on the WeAct board, TIM4 on the Feather, both on

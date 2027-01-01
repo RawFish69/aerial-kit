@@ -1790,6 +1790,12 @@ static int preflight_build(void)
         pf_write(" kHz, ");
         pf_uint(dshot_khz);
         pf_write(" asked for");
+    } else if (ak_board_output_dshot_hz() == 0u) {
+        /* What the board is doing, not what the setting says. */
+        pf_begin(AK_PROTO_PREFLIGHT_VERDICT_PASS, "outputs");
+        pf_write("pwm 50 Hz, 1000-2000 us, ");
+        pf_uint(ak_board_output_frames_sent());
+        pf_write(" updates");
     } else {
         pf_begin(AK_PROTO_PREFLIGHT_VERDICT_PASS, "outputs");
         pf_write("dshot ");
@@ -3183,14 +3189,18 @@ static void apply_dshot_rate(void)
     {
         const uint32_t at = ak_board_output_dshot_hz() / 1000u;
 
-        if (at == 0u || at == asked) {
+        /* 0 from a board whose outputs are up is ordinary PWM. */
+        if (at == asked) {
             return;
         }
-        if (dshot_khz_is_a_rate(asked)) {
+        if (asked == 0u) {
+            ak_console_printf("outputs:   this board has no PWM motor output; "
+                              "dshot_khz is now %u\n", at);
+        } else if (dshot_khz_is_a_rate(asked)) {
             ak_console_printf("outputs:   this board is generating %u kHz, not "
                               "%u; dshot_khz is now %u\n", at, asked, at);
         } else {
-            ak_console_printf("outputs:   %u kHz is not a DShot rate; "
+            ak_console_printf("outputs:   %u kHz is not a DShot rate or 0; "
                               "dshot_khz is now %u\n", asked, at);
         }
         dshot_khz = at;
@@ -3205,6 +3215,11 @@ static void apply_dshot_bidir(void)
 {
     const uint32_t needs_us = ak_dshot_bidir_window_us(dshot_khz);
 
+    if (dshot_bidir != 0u && dshot_khz == 0u) {
+        ak_console_printf("outputs:   bidirectional is a DShot mode and "
+                          "dshot_khz is 0 (PWM); dshot_bidir is now 0\n");
+        dshot_bidir = 0u;
+    }
     if (dshot_bidir != 0u && control_period_us < needs_us) {
         ak_console_printf("outputs:   bidirectional DShot%u needs a loop of %u "
                           "us or more and this one is %u us; dshot_bidir is "
@@ -5928,8 +5943,8 @@ int ak_firmware_main(void)
     unsigned count = ak_flight_param_table(&flight, param_items, AK_PARAMS_MAX);
     dshot_khz = 300u;
     count = ak_params_add_u32(param_items, count, "dshot_khz",
-                              "150, 300 or 600 (applies immediately)",
-                              &dshot_khz, 150u, 600u, AK_PARAM_GROUP_OUTPUTS);
+                              "DShot 150, 300 or 600; 0 = PWM for ESCs without DShot",
+                              &dshot_khz, 0u, 600u, AK_PARAM_GROUP_OUTPUTS);
     dshot_bidir = 0u;
     count = ak_params_add_u32(param_items, count, "dshot_bidir",
                               "1 = bidirectional DShot: the ESC must match; "

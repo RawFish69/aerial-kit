@@ -204,7 +204,9 @@ void ak_output_init(uint32_t servo_timer, const ak_servo_out_t *servos,
  * which the AT32 port paid for in 2026-09-29 (traps 203). "none" before init. */
 const char *ak_output_servo_timer_name(void);
 void ak_output_write(const ak_output_frame_t *frame);
-void ak_output_set_rate(uint32_t khz);
+void ak_output_set_rate(uint32_t khz);   /* 0 = ordinary 1000-2000 us PWM */
+void ak_output_halt(void);               /* PWM motors to stopped, from a fault */
+void ak_output_tick(void);               /* each ms; stops PWM motors gone stale */
 uint32_t ak_output_dshot_hz(void);
 uint16_t ak_output_dshot_period(void);
 uint16_t ak_output_ccr_zero(void);

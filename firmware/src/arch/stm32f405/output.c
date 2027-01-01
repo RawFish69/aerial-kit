@@ -39,6 +39,14 @@
  * can never hold up or change motor output; it is decoded after that frame has
  * started. With the mode off none of this code touches a register.
  *
+ * A rate of 0 turns the motor outputs into ordinary PWM instead, for an ESC
+ * that has no DShot: the same timer at 1 MHz, a 20 ms period, and 1000 us for
+ * stopped. It is never inverted and never captures, whatever was asked of
+ * bidirectional DShot. A PWM timer goes on pulsing whatever the processor is
+ * doing, where DShot simply stops, so ak_output_halt() (the fault handlers)
+ * and ak_output_tick() (a main loop that has stopped writing) put it back to
+ * 1000. Neither runs if an interrupt handler never returns: docs/07-outputs.md.
+ *
  * Every number in this file is a claim about hardware. The scope check is the
  * only thing that turns it into a fact - see docs/07-outputs.md.
  */
@@ -49,6 +57,11 @@
 
 #define AK_DSHOT_TIMER_HZ   84000000u /* TIM3, also APB1 */
 #define AK_DSHOT_GAP_US     2u        /* idle between frames, at least a bit time */
+
+#define AK_MOTOR_PWM_PERIOD_US 20000u /* 50 Hz: every PWM ESC takes it */
+#define AK_MOTOR_PWM_MIN_US    1000u
+#define AK_MOTOR_PWM_SPAN_US   1000u
+#define AK_MOTOR_PWM_STALE_MS  100u   /* no write for this long: stop */
 
 /* The servo bank, from ak_output_init(). The channel is kept per servo because
  * it is not always 1 and 2: TIM4's free pair on the Feather is 3 and 4, so the
@@ -66,6 +79,8 @@ static uint32_t dshot_hz = 300000u;
 static uint32_t dshot_frames;
 static uint32_t dshot_skipped;     /* frames that arrived while DMA was busy */
 static volatile int dshot_busy;
+static volatile int motor_pwm;             /* set by a rate of 0 */
+static volatile uint32_t motor_pwm_age_ms; /* since the last write */
 
 /* Bidirectional DShot. `bidir_on` is what the hardware is set up for and
  * changes only between frames; `bidir_wanted` is what was last asked. */
@@ -303,6 +318,74 @@ static void listen_report(const reply_window_t *window)
     }
 }
 
+static void motor_pwm_stop(void)
+{
+    TIM_CCR1(TIM3_BASE) = AK_MOTOR_PWM_MIN_US;
+    TIM_CCR2(TIM3_BASE) = AK_MOTOR_PWM_MIN_US;
+    TIM_CCR3(TIM3_BASE) = AK_MOTOR_PWM_MIN_US;
+    TIM_CCR4(TIM3_BASE) = AK_MOTOR_PWM_MIN_US;
+}
+
+void ak_output_halt(void)
+{
+    if (motor_pwm) {
+        motor_pwm_stop();
+    }
+}
+
+void ak_output_tick(void)
+{
+    if (motor_pwm && motor_pwm_age_ms < AK_MOTOR_PWM_STALE_MS &&
+        ++motor_pwm_age_ms == AK_MOTOR_PWM_STALE_MS) {
+        motor_pwm_stop();
+    }
+}
+
+/* One motor's pulse from the DShot frame the core built: the throttle field is
+ * the top 11 bits, and everything under 48 is a command rather than a
+ * throttle, which for PWM means stopped. */
+static uint16_t motor_pwm_us(uint16_t dshot_frame)
+{
+    uint32_t value = (uint32_t)dshot_frame >> 5;
+    const uint32_t span = AK_DSHOT_MAX_THROTTLE - AK_DSHOT_MIN_THROTTLE;
+
+    if (value < AK_DSHOT_MIN_THROTTLE) {
+        return AK_MOTOR_PWM_MIN_US;
+    }
+    return (uint16_t)(AK_MOTOR_PWM_MIN_US +
+                      ((value - AK_DSHOT_MIN_THROTTLE) * AK_MOTOR_PWM_SPAN_US +
+                       span / 2u) / span);
+}
+
+static void motor_pwm_start(void)
+{
+    /* Nothing of DShot is left running. The burst's interrupt is told first
+     * that there is no reply to listen for, then a window already open is
+     * dropped and a frame in flight abandoned. */
+    bidir_on = 0u;
+    (void)listen_end();
+    TIM_DIER(TIM3_BASE) = 0u;
+
+    TIM_PSC(TIM3_BASE) = (AK_DSHOT_TIMER_HZ / AK_SERVO_TICK_HZ) - 1u;
+    dshot_period = (uint16_t)(AK_MOTOR_PWM_PERIOD_US - 1u);
+    /* Not inverted, and every line low. A line that was idling high for
+     * bidirectional DShot must not run on into the first pulse. */
+    timer_drive(AK_TIM_CCER_NORMAL);
+    motor_pads_pull(GPIO_PUPD_NONE);
+    dshot_busy = 0;
+
+    motor_pwm_age_ms = 0u;
+    motor_pwm = 1;
+    motor_pwm_stop(); /* preloaded: the first pulse is the next period */
+}
+
+static void motor_pwm_end(void)
+{
+    motor_pwm = 0;
+    TIM_PSC(TIM3_BASE) = 0;
+    timer_drive(AK_TIM_CCER_NORMAL); /* bidirectional inverts at the next write */
+}
+
 void ak_output_init(uint32_t timer, const ak_servo_out_t *servos, unsigned count)
 {
     /* TIM3 and the servo timer are on APB1, and the timer clock on APB1 is
@@ -383,6 +466,7 @@ void ak_output_init(uint32_t timer, const ak_servo_out_t *servos, unsigned count
     bidir_on = 0u;
     bidir_wanted = 0u;
     listening = 0u;
+    motor_pwm = 0;
 
     ak_output_set_rate(dshot_hz / 1000u);
     TIM_CR1(TIM3_BASE) |= TIM_CR1_CEN;
@@ -390,6 +474,12 @@ void ak_output_init(uint32_t timer, const ak_servo_out_t *servos, unsigned count
 
 void ak_output_set_rate(uint32_t khz)
 {
+    if (khz == 0u) {
+        if (!motor_pwm) {
+            motor_pwm_start();
+        }
+        return;
+    }
     if (khz != 150u && khz != 300u && khz != 600u) {
         return;
     }
@@ -403,7 +493,9 @@ void ak_output_set_rate(uint32_t khz)
     dshot_ccr_one = ak_dshot_ccr_one((uint16_t)ticks);
 
     /* A capture window keeps its own period; timer_drive() loads this one. */
-    if (!listening) {
+    if (motor_pwm) {
+        motor_pwm_end();
+    } else if (!listening) {
         TIM_ARR(TIM3_BASE) = dshot_period;
     }
 }
@@ -463,6 +555,19 @@ void ak_output_write(const ak_output_frame_t *frame)
         *channel_ccr(servo_timers[i], servo_channel[i]) = frame->servo_us[i];
     }
 
+    if (motor_pwm) {
+        /* The age first, so the tick cannot stop half of what follows. The
+         * widths are preloaded: a new one starts at the next period, never in
+         * the middle of a pulse. */
+        motor_pwm_age_ms = 0u;
+        TIM_CCR1(TIM3_BASE) = motor_pwm_us(frame->dshot[0]);
+        TIM_CCR2(TIM3_BASE) = motor_pwm_us(frame->dshot[1]);
+        TIM_CCR3(TIM3_BASE) = motor_pwm_us(frame->dshot[2]);
+        TIM_CCR4(TIM3_BASE) = motor_pwm_us(frame->dshot[3]);
+        dshot_frames++;
+        return;
+    }
+
     if (dshot_busy) {
         dshot_skipped++;
         return;
@@ -494,7 +599,7 @@ void DMA1_Stream4_IRQHandler(void)
 
 uint32_t ak_output_dshot_hz(void)
 {
-    return dshot_hz;
+    return motor_pwm ? 0u : dshot_hz;
 }
 
 uint16_t ak_output_dshot_period(void)

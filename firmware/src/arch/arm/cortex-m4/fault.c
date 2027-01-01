@@ -67,9 +67,15 @@ void ak_fault_record(uint32_t *frame)
     ak_fault.magic = AK_FAULT_MAGIC; /* last: a partial record is not trusted */
 }
 
+/* Overridden by a port whose outputs go on by themselves after the CPU stops. */
+__attribute__((weak)) void ak_output_halt(void)
+{
+}
+
 void ak_fault_capture(uint32_t *frame)
 {
     ak_fault_record(frame);
+    ak_output_halt();
 #if AK_BOOT_STAGE
     /*
      * The tell-tale build says "a fault, not a hang": ten quick blinks, a
