@@ -76,9 +76,21 @@
  * defaults was 1989 bytes on the F405 and 2046 on the ESP32, so one more row
  * made the ESP32 refuse `save`. A record written under the old limit is still
  * valid - it is length-prefixed - and the F405's slot is 4096 bytes.
+ *
+ * It is 3840 now. With every value at its longest the table is 3149 bytes on
+ * the F405 and 3324 on the ESP32, over the old 3072 (`make
+ * check-config-record` measures both). The F405's slot has a 16-byte header, so
+ * 4080 is the most it can hold; each byte here costs three of RAM. A build
+ * with the older limit does not see a record longer than 3072 and loads the
+ * newest one it can read.
  */
-#define AK_PARAMS_MAX      128
-#define AK_PARAMS_TEXT_MAX 3072
+/*
+ * 160 since the rate loop's D_MAX rows took the F405's table past 128. The
+ * wire's parameter index is a byte, so 255 is the hard ceiling, and the cost is
+ * one `ak_param_t` per slot in each table sized by it.
+ */
+#define AK_PARAMS_MAX      160
+#define AK_PARAMS_TEXT_MAX 3840
 /* The longest value a text parameter can hold, including its terminator. A
  * Wi-Fi password is up to 63 characters and an SSID up to 32, and 64 is the
  * round number above both. */

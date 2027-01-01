@@ -32,12 +32,12 @@ Fixed here once, so that a sign error is a bug rather than a convention:
 | `ak_math.*` | `sqrtf`, `atan2f`, both ours, with accuracy stated and checked against libm on the host | sin/cos, exp, anything not yet needed |
 | `ak_estimator.*` | complementary filter for roll and pitch | magnetometer yaw, EKF, GPS fusion, and any filtering of the rate the loop flies on - the gyro arrives through `ak_flight`'s own first stage (below) |
 | `ak_altitude.*` | height above take-off from a barometer and a GPS | feed-forward, wind, an INS-grade filter |
-| `ak_pid.*` | PID with derivative on measurement and a clamped integral | feed-forward, autotune, gain scheduling |
+| `ak_pid.*` | PID with derivative on measurement and a clamped integral; the terms of [the optional upgrades](#optional-rate-loop-upgrades) | autotune |
 | `ak_rc.*` | receiver counts to sticks and switches | CRSF decode, SBUS, failsafe detection |
 | `ak_crsf.*` | CRSF frame parsing, CRC-8/DVB-S2, 16 channels unpacked from 11-bit fields | telemetry frames beyond the envelope check |
 | `ak_output.*` | motor value to DShot frame, servo value to pulse width | the timer and DMA that put edges on a pin |
 | `ak_mixer.*` | mixer tables: quad-X, twin-motor elevon wing | curves, thrust linearisation, per-output limits |
-| `ak_flight.*` | the loop: **the gyro's low pass (`gyro_lpf_hz`, off by default)**, the estimator, control, mixing, arming, failsafe, return and managed flight | position control, and the guidance profiles themselves; a second filter stage, feed-forward, or anything the reference's sharper filter chain does ([23-first-flight.md](23-first-flight.md) has what the aircraft's own tune had and what happened when this default was 250) |
+| `ak_flight.*` | the loop: **the gyro's low pass (`gyro_lpf_hz`, off by default)**, the estimator, control, mixing, arming, failsafe, return and managed flight | position control, and the guidance profiles themselves; a second filter stage, or anything the reference's sharper filter chain does ([23-first-flight.md](23-first-flight.md) has what the aircraft's own tune had and what happened when this default was 250) |
 | `ak_selftest.*` | the checks that run on the board and in the tests | anything needing a sensor |
 | `ak_log.*` | the blackbox record, and the two RAM rings that hold it | where the records go, and how often |
 | `ak_flashlog.*` | the same record, written into flash sectors that outlive the battery | erasing anything by itself - that is the caller's decision, on the ground |
@@ -427,6 +427,24 @@ per pass: it appears when the switch goes on, and again if the reason changes
 while it is held - so a pilot who lowers the throttle and is then told about the
 tilt hears both. `status` prints the same sentence while the aircraft is
 disarmed, which is how somebody who has not touched the switch finds out.
+
+## Optional rate-loop upgrades
+
+All are off by default, and with them off the outputs are the same, bit for bit,
+as without the code. They act on the stabilised rate loop only: with the manual
+switch on, the sticks go to the mix as before. None has been tried on an
+aircraft; `make check-rates` shows each against a simple roll plant.
+
+| Setting (off at) | What it does |
+| --- | --- |
+| `rate_ff_roll`, `_pitch`, `_yaw` (0) | adds torque in proportion to the commanded rate |
+| `iterm_relax_hz` (0) | slows the integral's growth while the setpoint is moving fast |
+| `tpa_rate` (0), `tpa_breakpoint` | scales gains with throttle: a wing's up below the breakpoint and down above it, a multirotor's P and D down above it |
+| `rate_center_dps` (0), `rate_expo` | Betaflight's Actual rate curve for roll and pitch in rate mode |
+| `rc_smooth` (0), `rc_smooth_hz`, `rc_smooth_factor` | low-passes the pilot's sticks at a cutoff taken from the measured link rate; adds lag |
+| `rate_ffd_roll`, `_pitch`, `_yaw` (0), `ff_*` | feed-forward from the speed of the stick, rate mode only |
+| `rate_kd_max_roll`, `_pitch`, `_yaw` (0), `d_max_gain`, `d_max_advance` | raises D up to this during fast moves |
+| `anti_gravity_gain` (0), `anti_gravity_cutoff_hz`, `anti_gravity_p_gain` | raises I (and P) while the throttle is moving |
 
 ## Known limits, stated rather than implied
 

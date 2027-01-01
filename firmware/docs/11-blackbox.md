@@ -89,6 +89,9 @@ console formatter has no floating point on purpose, so a log of integers dumps
 over the same console that everything else does. The units are in the header
 line, so a reader does not have to find this document.
 
+There is no column for either feed-forward (`rate_ff_*`, `rate_ffd_*`, both 0 by
+default): with one set, **P + I - D falls short of the torque by its term**.
+
 ## Three decisions
 
 - **The ring keeps the newest data.** When it fills, it overwrites the oldest

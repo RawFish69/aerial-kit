@@ -160,8 +160,9 @@ typedef struct {
      * **The rest of 4.1's list has no source and is not here**, rather than
      * written as zeros a reader would believe: battery current (no sensor on
      * any board), supervisor state and shadow output (phase 6 does not exist),
-     * feed-forward (ak_pid.h has none, by design), per-motor eRPM (phase 3's
-     * telemetry has never run on a wire). docs/11-blackbox.md lists them with
+     * feed-forward (off by default and not logged: with `rate_ff_*` or
+     * `rate_ffd_*` set, P + I - D falls short of the torque by that term), per-motor eRPM
+     * (phase 3's telemetry has never run on a wire). docs/11-blackbox.md lists them with
      * what each waits for.
      */
     uint32_t time_us;          /* the IMU sample's timestamp */

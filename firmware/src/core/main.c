@@ -1712,6 +1712,17 @@ static const char *preflight_marker(uint8_t verdict)
  * about itself" is derived from the markers rather than tallied beside them,
  * and a line cannot say FAIL in the record while the report says otherwise.
  */
+/*
+ * One configuration record's worth of text, for the two foreground paths that
+ * need a whole record at once: the preflight's read-back and the protocol's
+ * save. Both were stack arrays, the largest frames in the image.
+ * They never nest - neither calls the other, and both run only from the main
+ * loop (the ESP32's network task moves bytes; the protocol is parsed here) -
+ * so one static buffer serves both, the same way `preflight_lines` already
+ * makes the preflight a foreground-only function.
+ */
+static char config_scratch[AK_PARAMS_TEXT_MAX + 1];
+
 static int preflight_build(void)
 {
     preflight_lines_used = 0u;
@@ -1822,9 +1833,9 @@ static int preflight_build(void)
      * 1191-byte configuration with a checksum failure on every boot, and the
      * simulator hid it by answering "nothing stored" instead. */
     {
-        char config_text[AK_PARAMS_TEXT_MAX + 1];
+        char *config_text = config_scratch;
         int config_length =
-            ak_board_config_read(config_text, sizeof config_text - 1u);
+            ak_board_config_read(config_text, sizeof config_scratch - 1u);
 
         pf_begin(config_length < 0 ? AK_PROTO_PREFLIGHT_VERDICT_FAIL
                                    : AK_PROTO_PREFLIGHT_VERDICT_PASS,
@@ -2418,7 +2429,7 @@ static int proto_mission(void *ctx, uint8_t op, ak_proto_mission_t *out)
 /* The same path the console's `save` takes, so the two cannot drift. */
 static int save_parameters(void)
 {
-    char text[AK_PARAMS_TEXT_MAX];
+    char *text = config_scratch;
 
     /* The same call the console's `save` makes, so the two cannot disagree -
      * which is what they were before B3: two copies of store, bounds, write
@@ -2428,7 +2439,7 @@ static int save_parameters(void)
      * tells them apart. (A wire client that wants to know *why* wants a status
      * code that says so, which is a wire change and belongs with the
      * cross-repository contract rather than here.) */
-    return ak_params_save(&params, text, sizeof text, ak_board_config_write,
+    return ak_params_save(&params, text, AK_PARAMS_TEXT_MAX, ak_board_config_write,
                           ak_flight_config_writable(&flight)) < 0 ? -1 : 0;
 }
 
@@ -5107,6 +5118,21 @@ static void rc_report(ak_printf_fn out)
     }
     out("uart:      %u bytes dropped by the receive buffer\n",
         ak_board_rc_dropped());
+    {
+        /* RC smoothing: what the link measured and what that resolves to,
+         * printed whether or not it is on, so the number can be read before
+         * deciding. */
+        char rate_text[16];
+        char cut_text[16];
+        ak_format_fixed(ak_flight_rc_link_rate_hz(&flight), 1, rate_text,
+                        sizeof rate_text);
+        ak_format_fixed(ak_flight_rc_smoothing_cutoff(
+                            ak_flight_rc_link_rate_hz(&flight),
+                            flight.cfg.rc_smooth_hz, flight.cfg.rc_smooth_factor),
+                        1, cut_text, sizeof cut_text);
+        out("smoothing: %s, link %s Hz measured, cutoff %s Hz\n",
+            flight.cfg.rc_smooth ? "on" : "off", rate_text, cut_text);
+    }
     /* The other direction, which the console is the only place to see: a
      * handset shows the frames that arrive, and this shows the ones that
      * left. `output test` has the same shape for the motors. */

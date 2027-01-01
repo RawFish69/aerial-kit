@@ -34,8 +34,11 @@ NET_PORT = 5555
 # parameter and this check fails until somebody comes here and confirms the
 # ESP32 half still works. It has earned its keep twice, once when the
 # accelerometer's six arrived and once with the mission's nine.
-EXPECTED_PARAMETER_COUNT = 95  # 91 shared with the F405, plus the ESP32's
-                               # wifi_ssid, wifi_pass, wifi_ap_ssid, wifi_mode.
+# 143 is counted on the host from the table main.c builds (`make
+# check-config-record`), not read from a running ESP32: this check has not been
+# run on a board or an emulator since the number was set.
+EXPECTED_PARAMETER_COUNT = 143  # 139 shared with the F405, plus the ESP32's
+                                # wifi_ssid, wifi_pass, wifi_ap_ssid, wifi_mode.
                                # It went up by three when the quadrotor's return
                                # gained its own gains (quad_return_kp,
                                # quad_return_speed, quad_hover_m) - which is
@@ -61,7 +64,7 @@ EXPECTED_PARAMETER_COUNT = 95  # 91 shared with the F405, plus the ESP32's
 # itself. That is what it was doing - 64 parameters came to 1135 bytes in a
 # 1024-byte record - until the Wi-Fi credentials needed room and somebody
 # measured it. The check below measures the same thing on the real firmware.
-CONFIG_RECORD_BYTES = 3072
+CONFIG_RECORD_BYTES = 3840
 
 PORT_DIR = "ports/esp32"
 CHIP = "esp32"

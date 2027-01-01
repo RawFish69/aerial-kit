@@ -20,6 +20,21 @@ void ak_pid_init(ak_pid_t *pid, float kp, float ki, float kd,
     ak_filter_pt1_init(&pid->d_lpf1, d_lpf1_hz, 0.0f);
     ak_filter_pt1_init(&pid->d_lpf2, 0.0f, 0.0f);
 
+    /* Off until asked for: the two 5.1 upgrades change nothing by default. */
+    pid->kff = 0.0f;
+    pid->relax_hz = 0.0f;
+    pid->relax_dt = -1.0f;
+    ak_filter_pt1_init(&pid->relax_lpf, 0.0f, 0.0f);
+    pid->gain_scale = 1.0f;
+    pid->i_scale = 1.0f;
+    pid->kfd = 0.0f;
+    pid->d_max_ratio = 1.0f;
+    pid->d_max_gyro_gain = 0.0f;
+    pid->d_max_sp_gain = 0.0f;
+    pid->d_max_dt = -1.0f;
+    ak_filter_pt2_init(&pid->d_max_range, 0.0f, 0.0f);
+    ak_filter_pt2_init(&pid->d_max_lowpass, 0.0f, 0.0f);
+
     ak_pid_reset(pid);
 }
 
@@ -30,8 +45,94 @@ void ak_pid_reset(ak_pid_t *pid)
     pid->d_filtered = 0.0f;
     pid->have_prev = 0;
     pid->p_term = 0.0f;
+    pid->ff_term = 0.0f;
+    pid->d_term = 0.0f;
+    pid->ff_input = 0.0f;
+    pid->d_max_mult = 1.0f;
+    pid->ag_i_accel = 0.0f;
+    pid->ag_p_boost = 1.0f;
+    ak_filter_pt2_reset(&pid->d_max_range);
+    /* Primed at 1, the multiplier at rest. Betaflight's lowpass starts from
+     * zero, which is a D of nothing for the first few milliseconds after
+     * every reset - an arming, here. */
+    {
+        const float s = pid->d_max_lowpass.b1 + pid->d_max_lowpass.p;
+        pid->d_max_lowpass.s1 = s;
+        pid->d_max_lowpass.s2 = s;
+    }
+    pid->relax_primed = 0;
+    pid->relax_factor = 1.0f;
+    ak_filter_pt1_reset(&pid->relax_lpf);
     ak_filter_pt1_reset(&pid->d_lpf1);
     ak_filter_pt1_reset(&pid->d_lpf2);
+}
+
+void ak_pid_set_d_max(ak_pid_t *pid, float ratio, float gyro_gain,
+                      float sp_gain)
+{
+    pid->d_max_ratio = ratio > 1.0f ? ratio : 1.0f;
+    pid->d_max_gyro_gain = gyro_gain;
+    pid->d_max_sp_gain = sp_gain;
+}
+
+/*
+ * Betaflight's D_MAX multiplier (src/main/flight/pid.c at the pinned 2026.6.1,
+ * `USE_D_MAX`): 1 at rest, rising toward `d_max_ratio` while the D input or
+ * the stick's feed-forward is moving fast. Betaflight's gyro is in deg/s, so
+ * both speeds are converted before the gains, which are its own.
+ */
+static float d_max_multiplier(ak_pid_t *pid, float d_input, float dt)
+{
+    if (pid->d_max_ratio <= 1.0f) {
+        pid->d_max_mult = 1.0f;
+        return 1.0f;
+    }
+    if (dt != pid->d_max_dt) {
+        const int first = pid->d_max_dt < 0.0f;
+        (void)ak_filter_pt2_set(&pid->d_max_range, 85.0f, dt);
+        (void)ak_filter_pt2_set(&pid->d_max_lowpass, 35.0f, dt);
+        pid->d_max_dt = dt;
+        if (first) {
+            const float s = pid->d_max_lowpass.b1 + pid->d_max_lowpass.p;
+            pid->d_max_lowpass.s1 = s;
+            pid->d_max_lowpass.s2 = s;
+        }
+    }
+    const float gyro = ak_filter_pt2_apply(&pid->d_max_range,
+                                           ak_rad2deg(d_input));
+    const float gyro_factor = (gyro < 0.0f ? -gyro : gyro) * pid->d_max_gyro_gain;
+    const float sp = ak_rad2deg(pid->ff_input);
+    const float sp_factor = (sp < 0.0f ? -sp : sp) * pid->d_max_sp_gain;
+    const float boost = gyro_factor > sp_factor ? gyro_factor : sp_factor;
+    float mult = 1.0f + (pid->d_max_ratio - 1.0f) * boost;
+    mult = ak_filter_pt2_apply(&pid->d_max_lowpass, mult);
+    if (mult > pid->d_max_ratio) {
+        mult = pid->d_max_ratio;
+    }
+    pid->d_max_mult = mult;
+    return mult;
+}
+
+void ak_pid_set_anti_gravity(ak_pid_t *pid, float i_accel, float p_boost)
+{
+    pid->ag_i_accel = i_accel;
+    pid->ag_p_boost = p_boost;
+}
+
+void ak_pid_set_feedforward_speed(ak_pid_t *pid, float kfd)
+{
+    pid->kfd = kfd;
+}
+
+void ak_pid_set_ff_input(ak_pid_t *pid, float speed)
+{
+    pid->ff_input = speed;
+}
+
+void ak_pid_set_gain_scale(ak_pid_t *pid, float scale, float i_scale)
+{
+    pid->gain_scale = scale;
+    pid->i_scale = i_scale;
 }
 
 void ak_pid_set_dterm_lpf(ak_pid_t *pid, float lpf1_hz, float lpf2_hz, float dt)
@@ -47,6 +148,41 @@ void ak_pid_set_dterm_lpf(ak_pid_t *pid, float lpf1_hz, float lpf2_hz, float dt)
     pid->d_dt = dt;
 }
 
+void ak_pid_set_feedforward(ak_pid_t *pid, float kff)
+{
+    pid->kff = kff;
+}
+
+void ak_pid_set_iterm_relax(ak_pid_t *pid, float hz)
+{
+    if (hz != pid->relax_hz) {
+        pid->relax_hz = hz;
+        pid->relax_dt = -1.0f; /* rebuilt for the next update's interval */
+        pid->relax_primed = 0;
+    }
+}
+
+/* How much of this step's integration to keep, 0..1 (I-term relax). */
+static float relax_factor(ak_pid_t *pid, float setpoint, float dt)
+{
+    if (pid->relax_hz <= 0.0f) {
+        return 1.0f;
+    }
+    if (dt != pid->relax_dt) {
+        ak_filter_pt1_set(&pid->relax_lpf, pid->relax_hz, dt);
+        pid->relax_dt = dt;
+    }
+    if (!pid->relax_primed) {
+        /* Started from where the setpoint is, not from zero: an aircraft
+         * armed with the stick held over is not a stick that just moved. */
+        ak_filter_pt1_prime(&pid->relax_lpf, setpoint);
+        pid->relax_primed = 1;
+    }
+    float lagged = ak_filter_pt1_apply(&pid->relax_lpf, setpoint);
+    float high = ak_absf(setpoint - lagged);
+    return ak_clampf(1.0f - high / AK_PID_RELAX_THRESHOLD, 0.0f, 1.0f);
+}
+
 float ak_pid_update(ak_pid_t *pid, float setpoint, float measurement, float dt)
 {
     if (dt <= 0.0f) {
@@ -54,7 +190,10 @@ float ak_pid_update(ak_pid_t *pid, float setpoint, float measurement, float dt)
     }
 
     float error = setpoint - measurement;
-    pid->p_term = pid->kp * error;
+    pid->p_term = pid->kp * pid->gain_scale * pid->ag_p_boost * error;
+    pid->ff_term = (pid->kff * setpoint + pid->kfd * pid->ff_input) *
+                   pid->gain_scale;
+    pid->relax_factor = relax_factor(pid, setpoint, dt);
 
     /*
      * Conditional integration: the integral moves only while the loop still has
@@ -99,10 +238,16 @@ float ak_pid_update(ak_pid_t *pid, float setpoint, float measurement, float dt)
      * Only the accumulation further into a limit that is already reached is
      * refused.
      */
-    float candidate = ak_clampf(pid->integral + pid->ki * error * dt,
+    /* The feed-forward is part of what the controller is already spending, so
+     * it counts towards the limit the integral may not push past. */
+    const float spent = pid->p_term + pid->ff_term;
+    float candidate = ak_clampf(pid->integral +
+                                    (pid->ki + pid->ag_i_accel) * pid->i_scale *
+                                        error * dt *
+                                        pid->relax_factor,
                                 -pid->i_limit, pid->i_limit);
-    if (!((pid->p_term + candidate > pid->out_limit && error > 0.0f) ||
-          (pid->p_term + candidate < -pid->out_limit && error < 0.0f))) {
+    if (!((spent + candidate > pid->out_limit && error > 0.0f) ||
+          (spent + candidate < -pid->out_limit && error < 0.0f))) {
         pid->integral = candidate;
     }
 
@@ -120,12 +265,13 @@ float ak_pid_update(ak_pid_t *pid, float setpoint, float measurement, float dt)
 
         pid->d_filtered = ak_filter_pt1_apply(&pid->d_lpf1, rate);
         pid->d_filtered = ak_filter_pt1_apply(&pid->d_lpf2, pid->d_filtered);
-        d_term = pid->kd * pid->d_filtered;
+        d_term = pid->kd * pid->gain_scale * pid->d_filtered *
+                 d_max_multiplier(pid, pid->d_filtered, dt);
     }
+    pid->d_term = d_term;
     pid->prev_meas = measurement;
     pid->have_prev = 1;
 
-    pid->p_term = pid->kp * error;
-    float output = pid->p_term + pid->integral - d_term;
+    float output = pid->p_term + pid->integral - d_term + pid->ff_term;
     return ak_clampf(output, -pid->out_limit, pid->out_limit);
 }

@@ -97,6 +97,281 @@ float ak_flight_chain_cutoff(float throttle, float static_hz, float dyn_min_hz,
     return static_hz;
 }
 
+float ak_flight_rate_curve(float stick, float center_dps, float max_dps,
+                           float expo)
+{
+    const float x = ak_clampf(stick, -1.0f, 1.0f);
+    if (center_dps <= 0.0f || center_dps >= max_dps) {
+        return x * max_dps;
+    }
+    const float e = ak_clampf(expo, 0.0f, 1.0f);
+    const float ax = x < 0.0f ? -x : x;
+    const float x5 = x * x * x * x * x;
+    return x * center_dps + (max_dps - center_dps) * ax * (x5 * e + x * (1.0f - e));
+}
+
+float ak_flight_tpa(float throttle, float idle, float breakpoint, float rate,
+                    int fixed_wing, float *i_scale)
+{
+    float k = 1.0f;
+    *i_scale = 1.0f;
+    if (rate <= 0.0f) {
+        return 1.0f;
+    }
+    if (fixed_wing) {
+        if (breakpoint <= idle) {
+            return 1.0f;
+        }
+        float raw = 2.0f;
+        if (throttle > idle) {
+            raw = 0.5f + (breakpoint - idle) / (throttle - idle) / 2.0f;
+        }
+        k = ak_clampf(1.0f + (raw - 1.0f) * (rate / 100.0f), 0.3f, 2.0f);
+        *i_scale = k;
+        return k;
+    }
+    if (throttle < breakpoint) {
+        return 1.0f;
+    }
+    if (throttle < 1.0f) {
+        k = (100.0f - rate * (throttle - breakpoint) / (1.0f - breakpoint)) / 100.0f;
+    } else {
+        k = (100.0f - ak_clampf(rate, 0.0f, 100.0f)) / 100.0f;
+    }
+    return k;
+}
+
+float ak_flight_rc_smoothing_cutoff(float rate_hz, float manual_hz, float factor)
+{
+    if (manual_hz > 0.0f) {
+        return manual_hz;
+    }
+    if (!(rate_hz > 0.0f)) {
+        return 0.0f;
+    }
+    const float auto_hz = rate_hz * 1.5f / (1.0f + factor / 10.0f);
+    return auto_hz > 15.0f ? auto_hz : 15.0f;
+}
+
+float ak_flight_rc_link_rate_hz(const ak_flight_t *flight)
+{
+    return flight->rc_smooth.rate_hz;
+}
+
+float ak_flight_rc_smoothing_hz(const ak_flight_t *flight)
+{
+    return flight->rc_smooth.cutoff_hz;
+}
+
+/*
+ * The link's frame rate, measured from the receiver's own frame stamps.
+ *
+ * Betaflight times each frame in microseconds and low-passes the rate
+ * (`shouldUpdateSmoothing`: a 0.1 step toward each valid frame, a frame more
+ * than 20 % off the running value an outlier, three same-signed outliers in a
+ * row a link that changed rate and a snap to it). This keeps that rule and
+ * changes what one measurement is, because the stamp it has is
+ * `last_update_ms`, a millisecond: a 400 Hz link's frames land 2 and 3 ms
+ * apart, and timed one interval at a time that link was measured at 500 Hz
+ * (tests/test_aerialkit.c, test_rc_smoothing). So a measurement is the span
+ * of the last four intervals, which is at most a quarter of a millisecond out
+ * per frame, and reads the same link as 400. A span outside 4-260 ms (faster
+ * than 1 kHz, slower than about 15 Hz) is not a link rate, and is skipped as
+ * Betaflight's RX_INTERVAL bounds skip it.
+ */
+static void rc_link_frame(ak_flight_t *flight, uint32_t stamp_ms)
+{
+    ak_rc_smooth_t *sm = &flight->rc_smooth;
+
+    sm->stamp_ms[sm->head] = stamp_ms;
+    sm->head = (sm->head + 1u) % 5u;
+    if (sm->stamps < 5u) {
+        sm->stamps++;
+        if (sm->stamps < 5u) {
+            return;
+        }
+    }
+    /* head now names the oldest of the five */
+    const uint32_t span = stamp_ms - sm->stamp_ms[sm->head];
+    if (span < 4u || span > 260u) {
+        return;
+    }
+    const float rate = 4000.0f / (float)span;
+    if (!(sm->rate_hz > 0.0f)) {
+        sm->rate_hz = rate;
+        return;
+    }
+    const float delta = rate - sm->rate_hz;
+    const float mag = delta < 0.0f ? -delta : delta;
+    if (mag > 0.2f * sm->rate_hz) {
+        const int sign = delta < 0.0f ? -1 : 1;
+        if (sm->outliers == 0 || sign != sm->outlier_sign) {
+            sm->outliers = 1;
+            sm->outlier_sign = sign;
+        } else if (++sm->outliers >= 3) {
+            sm->rate_hz = rate;
+            sm->outliers = 0;
+        }
+        return;
+    }
+    sm->outliers = 0;
+    sm->rate_hz += 0.1f * delta;
+}
+
+/*
+ * The pilot's sticks through a PT3 each, at the cutoff the link rate or the
+ * pilot named. Betaflight smooths the setpoint after its rates and the
+ * throttle; this smooths the four sticks before either mode reads them, so an
+ * angle-mode stick is smoothed too - with a linear stick the two are the same
+ * filter, and with the rate curve the difference is the curve applied before
+ * or after a 3rd-order low pass.
+ *
+ * Primed with the current stick whenever the previous step did not fly the
+ * pilot's command (disarmed, a failsafe, a return, a managed leg), so arming
+ * or taking the aircraft back is not a ramp from whatever the filter last
+ * held.
+ */
+static void rc_smooth_command(ak_flight_t *flight, ak_rc_command_t *cmd, float dt)
+{
+    ak_rc_smooth_t *sm = &flight->rc_smooth;
+
+    ak_stick_ff_t *ff = &flight->stick_ff;
+    for (int i = 0; i < 3; i++) {
+        ff->now[i] = ff->value[i];
+    }
+    sm->cutoff_hz = ak_flight_rc_smoothing_cutoff(sm->rate_hz,
+                                                  flight->cfg.rc_smooth_hz,
+                                                  flight->cfg.rc_smooth_factor);
+    if (!flight->cfg.rc_smooth || !(sm->cutoff_hz > 0.0f) || !(dt > 0.0f)) {
+        return;
+    }
+    if (sm->cutoff_hz != sm->built_hz || dt != sm->built_dt) {
+        for (int i = 0; i < 4; i++) {
+            (void)ak_filter_pt3_set(&sm->f[i], sm->cutoff_hz, dt);
+        }
+        for (int i = 0; i < 3; i++) {
+            (void)ak_filter_pt3_set(&ff->smooth[i], sm->cutoff_hz, dt);
+        }
+        sm->built_hz = sm->cutoff_hz;
+        sm->built_dt = dt;
+    }
+    float *stick[4] = { &cmd->roll, &cmd->pitch, &cmd->yaw, &cmd->throttle };
+    for (int i = 0; i < 4; i++) {
+        if (!sm->used) {
+            /* the steady state of the transposed form at input x is
+             * s = (b1 + p) x in every section */
+            const float s = (sm->f[i].b1 + sm->f[i].p) * *stick[i];
+            sm->f[i].s1 = s;
+            sm->f[i].s2 = s;
+            sm->f[i].s3 = s;
+        }
+        *stick[i] = ak_filter_pt3_apply(&sm->f[i], *stick[i]);
+    }
+    for (int i = 0; i < 3; i++) {
+        if (!sm->used) {
+            const float s = (ff->smooth[i].b1 + ff->smooth[i].p) * ff->value[i];
+            ff->smooth[i].s1 = s;
+            ff->smooth[i].s2 = s;
+            ff->smooth[i].s3 = s;
+        }
+        ff->now[i] = ak_filter_pt3_apply(&ff->smooth[i], ff->value[i]);
+    }
+    sm->now_used = 1;
+}
+
+/*
+ * Betaflight's setpoint-speed feed-forward, once per receiver frame:
+ * `calculateFeedforward` (src/main/fc/rc.c at the pinned 2026.6.1) with the
+ * shaping `pid_init.c` derives from its four settings.
+ *
+ *   speed    = (setpoint - last frame's) * link rate             rad/s^2
+ *   jitter   = min(((|d stick| + last |d stick|) / 2 + 1)
+ *                  / (1 + ff_jitter_factor), 1)       stick moves in rc counts
+ *   speed    -> PT1 -> s;   (s - last s) -> PT1 -> a,  both with
+ *               k = dt / (dt + tau),  tau = (f / 250) / (1 - f),
+ *               f = ff_smooth_factor / 100,  dt = 1 / link rate
+ *   roll, pitch: v = (s + a * rate * ff_boost / 1000) * jitter, and while it
+ *               pushes the way the stick points it is held inside
+ *               (max rate - |setpoint|) * ff_max_rate_limit
+ *   yaw:        v = s * jitter
+ *
+ * The value is held until the next frame, then smoothed with RC smoothing's
+ * PT3 when that is on (Betaflight's filterFeedforward), and the PID adds
+ * `rate_ffd * v`. Rate mode only: in angle mode the stick names an angle and
+ * Betaflight's angle feed-forward is a different term, not ported.
+ *
+ * Not ported: duplicate-frame interpolation (Betaflight turns it off for
+ * CRSF, the link this aircraft's receivers speak), the yaw hold term,
+ * feedforward_transition and feedforward_averaging.
+ */
+static void stick_ff_frame(ak_flight_t *flight, const ak_rc_command_t *cmd)
+{
+    ak_stick_ff_t *ff = &flight->stick_ff;
+    const ak_flight_config_t *cfg = &flight->cfg;
+    const float rate = flight->rc_smooth.rate_hz;
+    const float stick[3] = { cmd->roll, cmd->pitch, cmd->yaw };
+    const float max_rate[3] = { ak_deg2rad(cfg->max_rate_dps),
+                                ak_deg2rad(cfg->max_rate_dps),
+                                ak_deg2rad(cfg->yaw_rate_dps) };
+    float sp[3];
+    sp[0] = ak_deg2rad(ak_flight_rate_curve(stick[0], cfg->rate_center_dps,
+                                            cfg->max_rate_dps, cfg->rate_expo));
+    sp[1] = ak_deg2rad(ak_flight_rate_curve(stick[1], cfg->rate_center_dps,
+                                            cfg->max_rate_dps, cfg->rate_expo));
+    sp[2] = ak_clampf(stick[2], -1.0f, 1.0f) * max_rate[2];
+
+    if (ff->have_prev && rate > 0.0f && !cmd->angle_mode) {
+        const float f = ak_clampf(cfg->ff_smooth_factor, 0.0f, 95.0f) * 0.01f;
+        const float tau = (f / 250.0f) / (1.0f - f);
+        const float dt = 1.0f / rate;
+        const float k = dt / (dt + tau);
+        const float jitter_inv = 1.0f / (1.0f + cfg->ff_jitter_factor);
+        for (int i = 0; i < 3; i++) {
+            const float delta_abs = ak_absf(stick[i] - ff->prev_stick[i]) * 500.0f;
+            const float speed = (sp[i] - ff->prev_setpoint[i]) * rate;
+            float jitter =
+                ((delta_abs + ff->prev_delta_abs[i]) * 0.5f + 1.0f) * jitter_inv;
+            if (jitter > 1.0f) {
+                jitter = 1.0f;
+            }
+            ff->prev_delta_abs[i] = delta_abs;
+
+            ff->speed_lpf[i] += k * (speed - ff->speed_lpf[i]);
+            const float s = ff->speed_lpf[i];
+            const float accel = s - ff->prev_speed[i];
+            ff->prev_speed[i] = s;
+            ff->delta_lpf[i] += k * (accel - ff->delta_lpf[i]);
+
+            float v = s;
+            if (i < 2) {
+                v += ff->delta_lpf[i] * rate * cfg->ff_boost * 0.001f;
+                v *= jitter;
+                if (cfg->ff_max_rate_limit > 0.0f && v * sp[i] > 0.0f) {
+                    const float limit =
+                        (max_rate[i] - ak_absf(sp[i])) * cfg->ff_max_rate_limit;
+                    v = limit > 0.0f ? ak_clampf(v, -limit, limit) : 0.0f;
+                }
+            } else {
+                v *= jitter;
+            }
+            ff->value[i] = v;
+        }
+    } else {
+        for (int i = 0; i < 3; i++) {
+            ff->value[i] = 0.0f;
+            ff->speed_lpf[i] = 0.0f;
+            ff->prev_speed[i] = 0.0f;
+            ff->delta_lpf[i] = 0.0f;
+            ff->prev_delta_abs[i] = 0.0f;
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        ff->prev_setpoint[i] = sp[i];
+        ff->prev_stick[i] = stick[i];
+    }
+    ff->have_prev = 1;
+}
+
 /*
  * One stage's cutoffs, as the parameters that are actually in charge of it.
  *
@@ -324,7 +599,7 @@ void ak_flight_log_control(const ak_flight_t *flight, int16_t setpoint[3],
         setpoint[axis] = log_ddps(flight->rate_setpoint[axis]);
         p[axis] = log_percent(pid->p_term);
         i[axis] = log_percent(pid->integral);
-        d[axis] = log_percent(pid->kd * pid->d_filtered);
+        d[axis] = log_percent(pid->d_term);
     }
 }
 
@@ -381,6 +656,32 @@ void ak_flight_default_config(ak_flight_config_t *cfg)
     cfg->manual_rate = 1.0f;
     cfg->fs_recover_ms = 700u;        /* INAV: 200 ms + recovery_delay 5 */
     cfg->fs_stick_threshold = 0.10f;  /* INAV: 50 of a 500 us half-throw */
+    /* Off: a configuration that does not ask for these flies as it did before
+     * they existed. */
+    cfg->rate_ff[0] = 0.0f;
+    cfg->rate_ff[1] = 0.0f;
+    cfg->rate_ff[2] = 0.0f;
+    cfg->iterm_relax_hz = 0.0f;
+    cfg->tpa_rate = 0.0f;
+    cfg->tpa_breakpoint = 0.5f;
+    cfg->rc_smooth = 0u;
+    cfg->rc_smooth_hz = 0.0f;
+    cfg->rc_smooth_factor = 30.0f;
+    cfg->rate_ffd[0] = 0.0f;
+    cfg->rate_ffd[1] = 0.0f;
+    cfg->rate_ffd[2] = 0.0f;
+    cfg->ff_smooth_factor = 65.0f;
+    cfg->ff_jitter_factor = 7.0f;
+    cfg->ff_boost = 15.0f;
+    cfg->ff_max_rate_limit = 90.0f;
+    cfg->rate_kd_max[0] = 0.0f;
+    cfg->rate_kd_max[1] = 0.0f;
+    cfg->rate_kd_max[2] = 0.0f;
+    cfg->d_max_gain = 0.0f;     /* Betaflight 2026.6.1's defaults */
+    cfg->d_max_advance = 35.0f;
+    cfg->anti_gravity_gain = 0.0f;       /* Betaflight's default is 80 */
+    cfg->anti_gravity_cutoff_hz = 5.0f;
+    cfg->anti_gravity_p_gain = 100.0f;
     /*
      * The gyro chain and the D-term chain, at Betaflight's 5-inch defaults.
      *
@@ -456,6 +757,8 @@ void ak_flight_default_config(ak_flight_config_t *cfg)
     cfg->arm_accel_lpf_hz = 0.0f;
 
     cfg->max_rate_dps = 700.0f;
+    cfg->rate_center_dps = 0.0f;
+    cfg->rate_expo = 0.0f;
     /*
      * Five rather than six after the estimator became gyro-carried through the
      * small-angle regime. The old accelerometer correction supplied extra
@@ -548,8 +851,66 @@ int ak_flight_descend_recovers(const ak_flight_t *flight,
     return motion >= flight->cfg.fs_stick_threshold;
 }
 
+/*
+ * D_MAX's coefficients for one axis, the way Betaflight's pid_init.c derives
+ * them: the ratio is d_max / d when both are set and d_max is the larger, and
+ * each gain is 0.00008 times its setting over the 35 Hz lowpass's cutoff.
+ */
+static void set_d_max(ak_flight_t *flight, int axis)
+{
+    const float kd = flight->cfg.rate_kd[axis];
+    const float kd_max = flight->cfg.rate_kd_max[axis];
+    const float ratio = (kd > 0.0f && kd_max > kd) ? kd_max / kd : 1.0f;
+    ak_pid_set_d_max(&flight->rate[axis], ratio,
+                     0.00008f * flight->cfg.d_max_gain / 35.0f,
+                     0.00008f * flight->cfg.d_max_advance / 35.0f);
+}
+
+/*
+ * Betaflight's anti-gravity input (`pidUpdateAntiGravityThrottleFilter`,
+ * src/main/flight/pid.c at the pinned 2026.6.1), once per armed step:
+ *
+ *     d  = |throttle - last| / dt * (1 - throttle)^2
+ *     d *= (1 - throttle) / 2           when the throttle is rising
+ *     d  = PT2(d) at anti_gravity_cutoff_hz
+ *
+ * so a punch from low throttle counts most. Primed on the first armed step,
+ * so arming with the throttle wherever it is reads as no movement.
+ */
+static float anti_gravity_throttle_d(ak_flight_t *flight, float throttle,
+                                     float dt)
+{
+    const float hz = flight->cfg.anti_gravity_cutoff_hz;
+    if (!(dt > 0.0f) || !(hz > 0.0f) || !(flight->cfg.anti_gravity_gain > 0.0f)) {
+        flight->ag.primed = 0;
+        flight->ag.throttle_d = 0.0f;
+        return 0.0f;
+    }
+    if (hz != flight->ag.built_hz || dt != flight->ag.built_dt) {
+        (void)ak_filter_pt2_set(&flight->ag.lpf, hz, dt);
+        flight->ag.built_hz = hz;
+        flight->ag.built_dt = dt;
+    }
+    const float t = ak_clampf(throttle, 0.0f, 1.0f);
+    if (!flight->ag.primed) {
+        flight->ag.prev_throttle = t;
+        ak_filter_pt2_reset(&flight->ag.lpf);
+        flight->ag.primed = 1;
+    }
+    const float inv = 1.0f - t;
+    float d = ak_absf(t - flight->ag.prev_throttle) / dt * inv * inv;
+    if (t > flight->ag.prev_throttle) {
+        d *= inv * 0.5f;
+    }
+    flight->ag.prev_throttle = t;
+    flight->ag.throttle_d = ak_filter_pt2_apply(&flight->ag.lpf, d);
+    return flight->ag.throttle_d;
+}
+
 static void control_reset(ak_flight_t *flight)
 {
+    flight->ag.primed = 0;
+    flight->ag.throttle_d = 0.0f;
     for (int i = 0; i < 3; i++) {
         ak_pid_reset(&flight->rate[i]);
         flight->rate_setpoint[i] = 0.0f;
@@ -803,6 +1164,10 @@ void ak_flight_init(ak_flight_t *flight, const ak_mixer_t *mixer)
                     flight->cfg.rate_ki[i], flight->cfg.rate_kd[i],
                     flight->cfg.rate_i_limit, flight->cfg.torque_limit,
                     flight->cfg.dterm_lpf1_static_hz);
+        ak_pid_set_feedforward(&flight->rate[i], flight->cfg.rate_ff[i]);
+        ak_pid_set_iterm_relax(&flight->rate[i], flight->cfg.iterm_relax_hz);
+        ak_pid_set_feedforward_speed(&flight->rate[i], flight->cfg.rate_ffd[i]);
+        set_d_max(flight, i);
     }
 
     flight->mixer = mixer;
@@ -813,6 +1178,10 @@ void ak_flight_init(ak_flight_t *flight, const ak_mixer_t *mixer)
      * does, because "landed" must never be a guess from uninitialised memory. */
     flight->landed = 0;
     flight->yaw_rate_ff = 0.0f;
+    /* No link rate measured, no cutoff, filters unbuilt. */
+    memset(&flight->rc_smooth, 0, sizeof flight->rc_smooth);
+    memset(&flight->stick_ff, 0, sizeof flight->stick_ff);
+    memset(&flight->ag, 0, sizeof flight->ag);
     flight->link_live_since_ms = 0u;
     flight->link_was_live = 0;
     flight->arm_hold_active = 0;
@@ -889,6 +1258,10 @@ void ak_flight_apply_config(ak_flight_t *flight)
                     flight->cfg.rate_ki[i], flight->cfg.rate_kd[i],
                     flight->cfg.rate_i_limit, flight->cfg.torque_limit,
                     flight->cfg.dterm_lpf1_static_hz);
+        ak_pid_set_feedforward(&flight->rate[i], flight->cfg.rate_ff[i]);
+        ak_pid_set_iterm_relax(&flight->rate[i], flight->cfg.iterm_relax_hz);
+        ak_pid_set_feedforward_speed(&flight->rate[i], flight->cfg.rate_ffd[i]);
+        set_d_max(flight, i);
     }
 }
 
@@ -1209,14 +1582,44 @@ static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
             ak_clampf(flight->cfg.angle_kp[1] * (pitch_target - flight->est.pitch),
                       -flight->cfg.angle_rate_limit, flight->cfg.angle_rate_limit);
     } else {
-        float max_rate = ak_deg2rad(flight->cfg.max_rate_dps);
-        flight->rate_setpoint[0] = cmd->roll * max_rate;
-        flight->rate_setpoint[1] = cmd->pitch * max_rate;
+        const float center = flight->cfg.rate_center_dps;
+        for (int i = 0; i < 2; i++) {
+            const float stick = i == 0 ? cmd->roll : cmd->pitch;
+            /* With the curve off, the product stays as it always was: going
+             * through degrees and back rounds differently. */
+            flight->rate_setpoint[i] =
+                center > 0.0f
+                    ? ak_deg2rad(ak_flight_rate_curve(
+                          stick, center, flight->cfg.max_rate_dps,
+                          flight->cfg.rate_expo))
+                    : stick * ak_deg2rad(flight->cfg.max_rate_dps);
+        }
     }
     /* The pilot's rudder, plus the turn the airframe is already making: the
      * loop's job is to damp what the bank has started, not to argue with it. */
     flight->rate_setpoint[2] = cmd->yaw * ak_deg2rad(flight->cfg.yaw_rate_dps) +
                                flight->yaw_rate_ff;
+
+    /* TPA, once per sample from the commanded throttle. Multirotor TPA leaves
+     * yaw alone, as INAV's does by default (`tpa_on_yaw` off); the wing's
+     * applies to every axis, because airspeed moves every surface. */
+    float tpa_i = 1.0f;
+    const int wing = flight->mixer != 0 && flight->mixer->fixed_wing;
+    const float tpa = ak_flight_tpa(cmd->throttle,
+                                    flight->mixer != 0 ? flight->mixer->motor_idle
+                                                       : 0.0f,
+                                    flight->cfg.tpa_breakpoint,
+                                    flight->cfg.tpa_rate, wing, &tpa_i);
+
+    /* Anti-gravity, Betaflight's arithmetic on its own units: the I gain
+     * gains `d * gain * 0.34` (ANTIGRAVITY_KI), which is in Betaflight's Ki
+     * units - a 1000-count PID sum per deg/s of error - so it is converted
+     * to this PID's torque-per-rad by 57.3 / 1000; P is multiplied by
+     * 1 + d * gain * 0.0034 * p_gain / 100 (ANTIGRAVITY_KP), attenuated past
+     * 50 deg/s of setpoint. Roll and pitch; yaw gets neither, as there. */
+    const float ag_d = anti_gravity_throttle_d(flight, cmd->throttle, dt) *
+                       flight->cfg.anti_gravity_gain;
+    const float ag_i = ag_d * 0.34f * (57.29578f / 1000.0f);
 
     for (int i = 0; i < 3; i++) {
         if (!ak_mixer_has_axis(flight->mixer, (unsigned)i)) {
@@ -1266,6 +1669,24 @@ static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
          */
         ak_pid_set_dterm_lpf(&flight->rate[i], dterm_lpf1_hz,
                              flight->cfg.dterm_lpf2_static_hz, dt);
+        if (i == 2 && !wing) {
+            ak_pid_set_gain_scale(&flight->rate[i], 1.0f, 1.0f);
+        } else {
+            ak_pid_set_gain_scale(&flight->rate[i], tpa, tpa_i);
+        }
+        if (i < 2) {
+            float att = ak_absf(ak_rad2deg(flight->rate_setpoint[i])) / 50.0f;
+            if (att < 1.0f) {
+                att = 1.0f;
+            }
+            ak_pid_set_anti_gravity(&flight->rate[i], ag_i,
+                                    1.0f + (ag_d / att) * 0.0034f *
+                                               flight->cfg.anti_gravity_p_gain /
+                                               100.0f);
+        } else {
+            ak_pid_set_anti_gravity(&flight->rate[i], 0.0f, 1.0f);
+        }
+        ak_pid_set_ff_input(&flight->rate[i], flight->stick_ff.now[i]);
         flight->torque[i] = ak_pid_update(&flight->rate[i],
                                           flight->rate_setpoint[i],
                                           flight->gyro[i], dt);
@@ -1654,6 +2075,21 @@ void ak_flight_step(ak_flight_t *flight, const ak_imu_sample_t *imu,
         flight->link_live_since_ms = now_ms;
     }
     flight->link_was_live = rc_live;
+    /* RC smoothing's bookkeeping: a new frame is a new stamp, and whether
+     * last step flew the pilot's smoothed sticks decides whether this one
+     * primes the filters. */
+    if (rc_live && rc->last_update_ms != flight->rc_smooth.stamp_ms[
+                       (flight->rc_smooth.head + 4u) % 5u]) {
+        rc_link_frame(flight, rc->last_update_ms);
+        stick_ff_frame(flight, &cmd);
+    }
+    flight->rc_smooth.used = flight->rc_smooth.now_used;
+    flight->rc_smooth.now_used = 0;
+    /* Only the pilot's own command carries a stick feed-forward: a return, a
+     * mission or a descent flies with none. */
+    for (int i = 0; i < 3; i++) {
+        flight->stick_ff.now[i] = 0.0f;
+    }
     if (rc_live && !cmd.arm_request) {
         flight->arm_released = 1;
     }
@@ -1834,6 +2270,9 @@ void ak_flight_step(ak_flight_t *flight, const ak_imu_sample_t *imu,
         control_manual(flight, &cmd);
         return;
     }
+    /* Here and nowhere else: manual, a navigator and a descent fly what they
+     * were given. */
+    rc_smooth_command(flight, &cmd, dt);
     control_armed(flight, &cmd, dt);
 }
 
@@ -2141,6 +2580,86 @@ unsigned ak_flight_param_table(ak_flight_t *flight, ak_param_t *items,
     n = add_float(items, n, "fs_stick_threshold",
                   "stick movement that takes a descent back (sum of |r|+|p|+|y|)",
                   &cfg->fs_stick_threshold, 2, 0.0f, 3.0f, AK_PARAM_GROUP_FAILSAFE);
+
+    /* Appended so that no existing index moves. All off at 0. */
+    n = add_float(items, n, "rate_ff_roll",
+                  "rate loop feed-forward, roll (torque per rad/s commanded)",
+                  &cfg->rate_ff[0], 3, 0.0f, 2.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "rate_ff_pitch",
+                  "rate loop feed-forward, pitch (torque per rad/s commanded)",
+                  &cfg->rate_ff[1], 3, 0.0f, 2.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "rate_ff_yaw",
+                  "rate loop feed-forward, yaw (torque per rad/s commanded)",
+                  &cfg->rate_ff[2], 3, 0.0f, 2.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "iterm_relax_hz",
+                  "I-term relax: setpoint low-pass, Hz (0 = off; Betaflight 15)",
+                  &cfg->iterm_relax_hz, 0, 0.0f, 100.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "rate_center_dps",
+                  "rate curve: deg/s per stick at centre (0 = linear)",
+                  &cfg->rate_center_dps, 0, 0.0f, 1800.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "rate_expo",
+                  "rate curve: expo toward max_rate_dps, 0..1",
+                  &cfg->rate_expo, 2, 0.0f, 1.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "tpa_rate",
+                  "TPA: percent of throttle gain scaling (0 = off)",
+                  &cfg->tpa_rate, 0, 0.0f, 100.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "tpa_breakpoint",
+                  "TPA: throttle it pivots on (a wing's cruise)",
+                  &cfg->tpa_breakpoint, 2, 0.0f, 1.0f, AK_PARAM_GROUP_RATES);
+    n = add_u32(items, n, "rc_smooth",
+                "RC smoothing: PT3 on the pilot's sticks (0 = off)",
+                &cfg->rc_smooth, 0u, 1u, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "rc_smooth_hz",
+                  "RC smoothing cutoff, Hz (0 = from the link rate)",
+                  &cfg->rc_smooth_hz, 0, 0.0f, 250.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "rc_smooth_factor",
+                  "RC smoothing auto factor (Betaflight 30; more is smoother)",
+                  &cfg->rc_smooth_factor, 0, 0.0f, 250.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "rate_ffd_roll",
+                  "stick-speed feed-forward, torque per rad/s^2 (0 = off)",
+                  &cfg->rate_ffd[0], 4, 0.0f, 0.5f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "rate_ffd_pitch",
+                  "stick-speed feed-forward, torque per rad/s^2 (0 = off)",
+                  &cfg->rate_ffd[1], 4, 0.0f, 0.5f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "rate_ffd_yaw",
+                  "stick-speed feed-forward, torque per rad/s^2 (0 = off)",
+                  &cfg->rate_ffd[2], 4, 0.0f, 0.5f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "ff_smooth_factor",
+                  "feed-forward smoothing, Betaflight's 0..95 (65)",
+                  &cfg->ff_smooth_factor, 0, 0.0f, 95.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "ff_jitter_factor",
+                  "feed-forward jitter reduction, Betaflight's (7)",
+                  &cfg->ff_jitter_factor, 0, 0.0f, 20.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "ff_boost",
+                  "feed-forward boost, Betaflight's (15)",
+                  &cfg->ff_boost, 0, 0.0f, 50.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "ff_max_rate_limit",
+                  "feed-forward max-rate limit, Betaflight's (90)",
+                  &cfg->ff_max_rate_limit, 0, 0.0f, 150.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "rate_kd_max_roll",
+                  "D_MAX: the D a fast move may reach (0 = off)",
+                  &cfg->rate_kd_max[0], 4, 0.0f, 0.05f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "rate_kd_max_pitch",
+                  "D_MAX: the D a fast move may reach (0 = off)",
+                  &cfg->rate_kd_max[1], 4, 0.0f, 0.05f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "rate_kd_max_yaw",
+                  "D_MAX: the D a fast move may reach (0 = off)",
+                  &cfg->rate_kd_max[2], 4, 0.0f, 0.05f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "d_max_gain",
+                  "D_MAX boost from the gyro, Betaflight's (0)",
+                  &cfg->d_max_gain, 0, 0.0f, 100.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "d_max_advance",
+                  "D_MAX boost from the stick, Betaflight's (35)",
+                  &cfg->d_max_advance, 0, 0.0f, 200.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "anti_gravity_gain",
+                  "anti-gravity, Betaflight's gain (0 = off; it uses 80)",
+                  &cfg->anti_gravity_gain, 0, 0.0f, 250.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "anti_gravity_cutoff_hz",
+                  "anti-gravity throttle-speed lowpass, Hz (5)",
+                  &cfg->anti_gravity_cutoff_hz, 0, 2.0f, 50.0f, AK_PARAM_GROUP_RATES);
+    n = add_float(items, n, "anti_gravity_p_gain",
+                  "anti-gravity's share on P, percent (100)",
+                  &cfg->anti_gravity_p_gain, 0, 0.0f, 250.0f, AK_PARAM_GROUP_RATES);
 
     return n;
 }

@@ -47,6 +47,38 @@ typedef struct {
     float rate_kd[3];
     float rate_i_limit;     /* clamp on the integral term */
     float torque_limit;     /* clamp on each axis before the mixer */
+    /* Both off at 0: feed-forward per axis (torque per rad/s of setpoint,
+     * ak_pid.h) and I-term relax's setpoint low-pass in Hz. */
+    float rate_ff[3];
+    float iterm_relax_hz;
+    /* TPA: `tpa_rate` percent of attenuation, 0 = off, and the throttle it
+     * pivots on. Which form applies is the airframe's - see ak_flight_tpa(). */
+    float tpa_rate;
+    float tpa_breakpoint;
+    /* RC smoothing: on/off, a fixed cutoff (0 = derive it from the measured
+     * link rate) and Betaflight's auto factor for that derivation. See
+     * ak_flight_rc_smoothing_cutoff(). */
+    uint32_t rc_smooth;
+    float    rc_smooth_hz;
+    float    rc_smooth_factor;
+    /* Betaflight's setpoint-speed feed-forward: a gain per axis, 0 = off, and
+     * the four shaping settings with Betaflight's names and defaults - see
+     * stick_ff_frame(). */
+    float    rate_ffd[3];
+    float    ff_smooth_factor;
+    float    ff_jitter_factor;
+    float    ff_boost;
+    float    ff_max_rate_limit;
+    /* D_MAX: the D a fast move may reach per axis (0, or at or below rate_kd,
+     * = off), and Betaflight's two boost gains. */
+    float    rate_kd_max[3];
+    float    d_max_gain;
+    float    d_max_advance;
+    /* Anti-gravity: Betaflight's gain (0 = off; its default is 80), the
+     * throttle-speed lowpass and the P boost's share. */
+    float    anti_gravity_gain;
+    float    anti_gravity_cutoff_hz;
+    float    anti_gravity_p_gain;
 
     /* Manual: how much of the mix a full stick is, roll, pitch and yaw alike
      * (INAV's manual_rate, as a fraction). The switch itself is
@@ -170,6 +202,12 @@ typedef struct {
     float angle_kp[2];      /* (rad/s) per rad of angle error */
     float angle_rate_limit; /* clamp on the angle loop's rate output */
     float max_rate_dps;     /* deg/s at full stick, rate mode */
+    /* Betaflight's "Actual" rate curve on roll and pitch: deg/s per unit of
+     * stick at centre, and the expo that bends the rest of the throw up to
+     * `max_rate_dps`. A centre of 0 (or one at or above the maximum) is the
+     * linear stick this firmware has always had. */
+    float rate_center_dps;
+    float rate_expo;
     float max_tilt_deg;     /* clamp on the commanded angle, degrees */
     float yaw_rate_dps;     /* deg/s at full rudder */
 
@@ -359,6 +397,37 @@ typedef struct {
     uint32_t max_loop_us;
 } ak_flight_timing_t;
 
+/* The setpoint-speed feed-forward's per-frame state; see stick_ff_frame(). One
+ * entry per axis. */
+typedef struct {
+    float prev_setpoint[3];   /* rad/s, the last frame's raw setpoint */
+    float prev_stick[3];      /* -1..1, the last frame's stick */
+    float prev_delta_abs[3];  /* the last frame's stick move, rc counts */
+    float speed_lpf[3];       /* PT1 state, the setpoint speed */
+    float prev_speed[3];
+    float delta_lpf[3];       /* PT1 state, the speed's change */
+    float value[3];           /* rad/s^2, held between frames */
+    ak_filter_pt3_t smooth[3];/* RC smoothing's filterFeedforward */
+    float now[3];             /* what this step's rate loop is handed */
+    int   have_prev;
+} ak_stick_ff_t;
+
+/* RC smoothing's working state; see rc_smooth_command(). */
+typedef struct {
+    ak_filter_pt3_t f[4];      /* roll, pitch, yaw, throttle */
+    float    built_hz;         /* what f[] is built for, and at which dt */
+    float    built_dt;
+    float    cutoff_hz;        /* 0 until a cutoff can be named */
+    float    rate_hz;          /* smoothed link rate, 0 until measured */
+    uint32_t stamp_ms[5];      /* the last five frames' stamps, a ring */
+    unsigned stamps;           /* how many of them are real, up to 5 */
+    unsigned head;
+    int      outliers;         /* run of same-signed outliers */
+    int      outlier_sign;
+    int      used;             /* smoothed the pilot's command last step */
+    int      now_used;
+} ak_rc_smooth_t;
+
 typedef struct {
     ak_flight_config_t cfg;
     ak_rc_config_t     rc_cfg;
@@ -440,6 +509,21 @@ typedef struct {
      * not for a frame, and a dropout restarts the count. */
     uint32_t          link_live_since_ms;
     int               link_was_live;
+    /* RC smoothing's state: the link rate measured from the receiver's frame
+     * stamps, the cutoff it resolves to, and a PT3 per stick. */
+    ak_rc_smooth_t    rc_smooth;
+    ak_stick_ff_t     stick_ff;
+    /* Anti-gravity's throttle-speed filter: the last throttle, the PT2, what
+     * it is built for, and whether the first armed step has primed it. The
+     * filtered value is kept for a test or a log. */
+    struct {
+        float           prev_throttle;
+        ak_filter_pt2_t lpf;
+        float           built_hz;
+        float           built_dt;
+        int             primed;
+        float           throttle_d;
+    } ag;
     int               arm_hold_active;
     /* Whether the arm switch has been seen *off*, on a live link, since boot
      * or since the aircraft last armed. Arming wants an edge, not a level: a
@@ -571,7 +655,7 @@ typedef struct {
 /* How many entries ak_flight_param_table() writes. It is a count the host
  * suite checks against the table itself, so adding a parameter without moving
  * this is a failing test rather than a table that quietly got longer. */
-#define AK_FLIGHT_PARAM_COUNT 51u
+#define AK_FLIGHT_PARAM_COUNT 77u
 
 /*
  * Why an arm request would not be honoured.
@@ -667,6 +751,63 @@ float ak_flight_dyn_cutoff(float throttle, float dyn_min_hz, float dyn_max_hz);
  * charge. This is what both chains call. */
 float ak_flight_chain_cutoff(float throttle, float static_hz, float dyn_min_hz,
                              float dyn_max_hz);
+
+/*
+ * rate curve: stick in [-1, 1] to deg/s, Betaflight's
+ * `applyActualRates` (src/main/fc/rc.c at the pinned 2026.6.1) with its
+ * `rcRates * 10` as `center_dps`, `rates * 10` as `max_dps` and `rcExpo / 100`
+ * as `expo`:
+ *
+ *     rate = x * center + (max - center) * |x| * (x^5 * expo + x * (1 - expo))
+ *
+ * so the slope at the centre is `center` and full stick is exactly `max`.
+ * `center_dps` <= 0 or >= `max_dps` gives the linear `x * max` - the second
+ * because Betaflight's own `MAX(0, ...)` would otherwise let full stick exceed
+ * the maximum the pilot set. The stick is clamped to [-1, 1] and `expo` to
+ * [0, 1].
+ */
+float ak_flight_rate_curve(float stick, float center_dps, float max_dps,
+                           float expo);
+
+/*
+ * TPA, INAV's two forms (src/main/flight/pid.c at the pinned
+ * 9.1.0), chosen by the airframe:
+ *
+ *  - **fixed wing** (`calculateFixedWingTPAFactor`): airspeed follows the
+ *    throttle, and surface authority follows airspeed, so the gains are
+ *    scaled *up* below the cruise throttle `breakpoint` and *down* above it:
+ *        raw = 0.5 + (breakpoint - idle) / (throttle - idle) / 2   (2 at idle)
+ *        k   = clamp(1 + (raw - 1) * rate / 100, 0.3, 2)
+ *    applied to P, I, D and FF alike;
+ *  - **multirotor** (`calculateMultirotorTPAFactor`): above the breakpoint P
+ *    and D fall linearly to (100 - rate)% at full throttle; I is untouched.
+ *
+ * `rate` 0 is 1 and 1, as is a fixed-wing breakpoint at or below idle. The
+ * answer is the factor for P/D/FF; `*i_scale` gets the integral's.
+ * Not ported: INAV's throttle low-pass for the fixed-wing form
+ * (`fw_tpa_time_constant`), its pitch compensation, and the airspeed form,
+ * which needs a pitot this aircraft does not have.
+ */
+float ak_flight_tpa(float throttle, float idle, float breakpoint, float rate,
+                    int fixed_wing, float *i_scale);
+
+/*
+ * Roadmap 5.1's RC smoothing cutoff, Betaflight's `rcSmoothingSetFilterCutoffs`
+ * (src/main/fc/rc.c at the pinned 2026.6.1): a fixed `manual_hz` if one is
+ * set, else
+ *
+ *     max(15, rate_hz * 1.5 / (1 + factor / 10))
+ *
+ * where `factor` is `rc_smoothing_auto_factor_rpy` (Betaflight's default 30,
+ * so a 150 Hz link gets 56 Hz and a 50 Hz one 18.75). 0 when neither is known:
+ * no manual cutoff and no link rate measured yet.
+ */
+float ak_flight_rc_smoothing_cutoff(float rate_hz, float manual_hz, float factor);
+
+/* What the smoothing measured and resolved: the link's frame rate in Hz, and
+ * the cutoff in use, each 0 until known. For the console's `rc`. */
+float ak_flight_rc_link_rate_hz(const ak_flight_t *flight);
+float ak_flight_rc_smoothing_hz(const ak_flight_t *flight);
 
 /*
  * Which of the six chain cutoffs this loop rate cannot give the number that was
