@@ -546,6 +546,7 @@ fails on any disagreement.
 | Identity | yes | — |
 | Diagnostics | yes | — |
 | Receiver | yes | — (opens for any board: a firmware without `rc channels` (0x0D) answers `0x7F` and the panel says so) |
+| Modes | yes | — (rows are the board’s own `*_channel` parameters) |
 | Sensors | yes | — (opens for any board, like the Receiver: a firmware without `sensor info` (0x0E) answers `0x7F` and the panel says so) |
 | Motors & Servos | yes | — (opens for any board: the live levels come from STATUS, which every protocol version answers, and the descriptor list and the hold-to-run test each carry their own sentence naming whichever of `output info` (0x0F) and `output test` (0x10) a firmware does not answer — this is the one tab whose missing half would be dangerous rather than merely empty, so the refusal is written where the button would be rather than the tab being hidden) |
 | Blackbox | yes | — (opens for any board: `log source` (0x09) refuses a ring a device does not have, and the panel says which; a board without `LOG_STREAM` (0x11) still reads one record at a time — the Stream button is disabled and carries that as its reason, and a link that cannot push answers a zero rate and is told so) |

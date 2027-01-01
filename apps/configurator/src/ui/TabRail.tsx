@@ -94,6 +94,7 @@ const TAB_ICONS: Record<string, IconName> = {
   identity: 'id-number',
   diagnostics: 'diagnosis',
   receiver: 'satellite',
+  modes: 'switch',
   sensors: 'heat-grid',
   motors: 'cog',
   blackbox: 'database',

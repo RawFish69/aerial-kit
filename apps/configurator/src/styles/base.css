@@ -1583,3 +1583,20 @@ hr.rule {
   max-width: 100%;
   overflow-x: auto;
 }
+
+.modes .mode-row {
+  display: grid;
+  grid-template-columns: minmax(12rem, 1fr) 9rem 12rem 3rem;
+  gap: 8px 12px;
+  align-items: center;
+  padding: 8px 0;
+  border-top: 1px solid var(--rule);
+}
+
+.modes .mode-state { color: var(--ink-soft); text-align: right; }
+.modes .mode-state.on { color: var(--select); font-weight: 700; }
+.modes .mode-note { grid-column: 1 / -1; }
+
+@media (max-width: 640px) {
+  .modes .mode-row { grid-template-columns: 1fr 1fr; }
+}

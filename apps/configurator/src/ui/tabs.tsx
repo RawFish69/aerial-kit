@@ -12,6 +12,7 @@ import { BackupView } from './views/Backup';
 import { FirmwareView } from './views/Firmware';
 import { BLURBS, GroupView } from './views/Group';
 import { MissionView } from './views/Mission';
+import { ModesView } from './views/Modes';
 import { ParametersView } from './views/Parameters';
 import { PreflightView } from './views/Preflight';
 import {
@@ -409,6 +410,15 @@ export const TABS: readonly Tab[] = [
         onRead={onReadRc}
       />
       </div>
+    ),
+  },
+  {
+    id: 'modes',
+    label: 'Modes',
+    families: ['aerialkit'],
+    // Opens for any board: the rows are the board's own `*_channel` parameters.
+    render: ({ snapshot, actions, busy, onWatchRc, onSave }) => (
+      <ModesView snapshot={snapshot} actions={actions} busy={busy} onWatch={onWatchRc} onSave={onSave} />
     ),
   },
   {
