@@ -42,7 +42,9 @@ See [current runtime and protocol notes](docs/35-public-runtime-sync.md) and the
 - [Source](src/) - portable core, STM32F405/ESP32 ports and two board profiles
 - [Historical design/evidence](docs/) - records from the full verification tree
 
-The large C host-test and simulator harnesses, AT32F435 port, other ESP32 variants and WeAct board profile are excluded from this public component. Their original source remains in the development workspace and Git history. The public Makefile builds/checks the Feather image; it does not offer the former `make host`, `make test` or all-target CI commands. Python protocol clients remain available under `tools/`; simulator-based tools require an externally built simulator.
+Run the C unit tests with `make -C firmware/tests -j2` from the repository root; they need only a host C compiler. Python protocol clients are under `tools/`; the simulator-based ones need a simulator that is not in this repository.
+
+Supported boards are the Feather F405 and the ESP32.
 
 ## Licence
 
