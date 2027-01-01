@@ -1,21 +1,37 @@
-# AK Firmware - the Feather F405 image. ESP32DEV uses ports/esp32/.
+# AK Firmware - the ARM boards. The ESP32 boards use ports/esp32/.
+#
+#   make [BOARD=FEATHER_F405]
+#
+# BOARD is enough on its own: the arch, part, image name and output directory
+# follow from it. ARCH and PART may still be given, and one that does not belong
+# to the board is refused here rather than failing later under another name.
 BOARD ?= FEATHER_F405
-ARCH ?= stm32f405
-PART ?= stm32f405rg
-PRODUCT ?= aerialkit-feather-f405
-OUT ?= build/feather
+ifeq ($(BOARD),FEATHER_F405)
+BOARD_ARCH := stm32f405
+BOARD_PART := stm32f405rg
+BOARD_PRODUCT := aerialkit-feather-f405
+BOARD_OUT := build/feather
+else ifeq ($(BOARD),AERIALKIT_F405)
+BOARD_ARCH := stm32f405
+BOARD_PART := stm32f405rg
+BOARD_PRODUCT := aerialkit-f405
+BOARD_OUT := build/f405
+else
+$(error This Makefile builds BOARD=FEATHER_F405 or AERIALKIT_F405; the ESP32 boards use ESP-IDF)
+endif
+ARCH ?= $(BOARD_ARCH)
+PART ?= $(BOARD_PART)
+PRODUCT ?= $(BOARD_PRODUCT)
+OUT ?= $(BOARD_OUT)
 CROSS ?= arm-none-eabi-
 REV ?= $(shell git -C $(CURDIR) describe --always --dirty 2>/dev/null || echo unknown)
 STAMP ?= $(shell date +'%b %d %Y / %H:%M:%S')
 
-ifneq ($(BOARD),FEATHER_F405)
-$(error This public build supports BOARD=FEATHER_F405; ESP32DEV uses ESP-IDF)
+ifneq ($(ARCH),$(BOARD_ARCH))
+$(error $(BOARD) requires ARCH=$(BOARD_ARCH))
 endif
-ifneq ($(ARCH),stm32f405)
-$(error FEATHER_F405 requires ARCH=stm32f405)
-endif
-ifneq ($(PART),stm32f405rg)
-$(error FEATHER_F405 requires PART=stm32f405rg)
+ifneq ($(PART),$(BOARD_PART))
+$(error $(BOARD) requires PART=$(BOARD_PART))
 endif
 
 CC := $(CROSS)gcc
