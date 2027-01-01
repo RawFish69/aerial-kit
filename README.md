@@ -4,40 +4,13 @@
 
 ## Demo
 
-### Python simulation
-
-Autonomous flight - plan a path, then fly it:
-
-<table>
-  <tr>
-    <td width="50%" align="center"><img src="docs/forest_rotor.png" alt="Forest RRT* path with the RotorPy backend" width="100%"></td>
-    <td width="50%" align="center"><img src="docs/py_sim_planner.png" alt="RRT* path planned over mountain terrain" width="100%"></td>
-  </tr>
-  <tr>
-    <td valign="top"><em>RRT* through forest terrain on the RotorPy backend.</em></td>
-    <td valign="top"><em>RRT* over mountains - the planner climbs a 47 m ridge to reach the goal. Planned path dashed in orange, flown trajectory in cyan.</em></td>
-  </tr>
-</table>
-
-Standalone Python sim (Matplotlib 3D, follow camera):
-
-<table>
-  <tr>
-    <td width="50%" align="center"><img src="docs/teleop_follow.png" alt="Matplotlib 3D follow camera: quadrotor mid-turn with its 56 m flown path behind it" width="100%"></td>
-    <td width="50%" align="center"><img src="docs/fixed_wing.png" alt="Matplotlib 3D follow camera: banked twin-wing following its flown path" width="100%"></td>
-  </tr>
-  <tr>
-    <td valign="top"><em>Native multirotor backend - a 56 m climbing turn, teal trail showing where it has flown. Each propeller is coloured by thrust (grey idle → yellow → orange → red).</em></td>
-    <td valign="top"><em><a href="examples/fixed_wing">Twin-wing example</a> on the same renderer - banked 50° through the turn, flown path behind it, motors on the same colour map.</em></td>
-  </tr>
-</table>
-
 ### Custom 2.4 GHz LoRa / ELRS radio hardware
 
 The Aerial Kit 2.4 GHz USB transceiver is a fabricated
 **ESP32-S3-MINI-1U + SX1280 + RFX2401C** four-layer board. Its paired firmware
-includes an RF-off hardware diagnostic plus separate ExpressLRS TX and RX
-images, all built from a pinned upstream revision.
+includes an RF-off hardware diagnostic and a dual-role ExpressLRS image: one
+file holds TX and RX, and a switch picks the role at reset. It is built from a
+pinned upstream revision.
 
 <p align="center">
   <img src="hardware/overlays/elrs-usb-tx/rev-a3/previews/ak-tx-1200.png" alt="Fabricated Aerial Kit ELRS USB TX Rev A3 boards" width="82%">
@@ -58,7 +31,47 @@ SX1280/RFX2401C RF and control side.
 </table>
 
 [Hardware sources and pinout](hardware/overlays/elrs-usb-tx/rev-a3/) ·
-[Diagnostic, ExpressLRS TX and RX firmware](firmware/elrs-usb-tx-rev-a3/)
+[Diagnostic and dual-role ExpressLRS firmware](firmware/elrs-usb-tx-rev-a3/)
+
+### MuJoCo simulation
+
+Each of these is a closed-loop flight in MuJoCo, drawn off-screen: the
+controller flies the simulated vehicle, and the camera and props follow its
+state. [How to render them](examples/showcase/).
+
+<p align="center">
+  <img src="docs/showcase/twin_turn_loop.webp" alt="Grey and orange twin-motor flying wing banked in a turn over fields and conifers, seen from behind" width="100%">
+</p>
+
+*Twin-pusher flying wing (240 mm) holding a 34 m radius turn with L1/TECS guidance.*
+
+<p align="center">
+  <img src="docs/showcase/single_climb.webp" alt="Single-motor flying wing banked in a climbing turn, a dashed orange line marking the path it has flown" width="100%">
+</p>
+
+*Single-motor wing (434 mm) in a climbing turn; the dashed line is the path it has flown.*
+
+<p align="center">
+  <img src="docs/showcase/forest_flight_loop.webp" alt="5-inch quadrotor following a dashed blue planned path between conifers" width="100%">
+</p>
+
+*5" quad through a forest: A\* finds the route, a minimum-snap trajectory smooths
+it (dashed blue) and the geometric SE(3) controller flies it.*
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/showcase/forest_flight.webp" alt="Still of the quadrotor in the forest: flown path in orange behind it, planned path in blue ahead" width="100%"></td>
+    <td width="50%"><img src="docs/showcase/twin_turn.webp" alt="Still of the twin-motor wing in its turn" width="100%"></td>
+  </tr>
+  <tr>
+    <td valign="top"><em>Flown path in orange, the plan ahead in blue.</em></td>
+    <td valign="top"><em>The twin wing's ribs, elevons and pusher props.</em></td>
+  </tr>
+</table>
+
+The two wings are drawn from their CAD designs. Their mass, inertia,
+aerodynamic and thrust values are estimates, not measurements, so these flights
+do not predict how the real aircraft will fly.
 
 ### Web configurator
 
@@ -112,7 +125,7 @@ The ROS-free control package is also on [PyPI](https://pypi.org/project/aerial-k
 | PX4 | MAVLink over USB / UART / telemetry radio | [Guide](ros2_ws/src/mavlink_bridge/README.md) |
 | ArduPilot | MAVLink through the same backend | [Guide](ros2_ws/src/mavlink_bridge/README.md) |
 | ESP32 radio links | ESP-NOW, ELRS, LoRa and GPS | [Guide](firmware/legacy/README.md) |
-| **Aerial Kit ELRS USB TX Rev A3** | Custom hardware, RF-off diagnostic, ELRS TX/RX images and native-USB bench tools | [Firmware](firmware/elrs-usb-tx-rev-a3/README.md) · [Bench](docs/RADIO-BENCH.md) |
+| **Aerial Kit ELRS USB TX Rev A3** | Custom hardware, RF-off diagnostic, dual-role ELRS image and native-USB bench tools | [Firmware](firmware/elrs-usb-tx-rev-a3/README.md) · [Bench](docs/RADIO-BENCH.md) |
 | **Python protocol clients** | CRSF, Aerial Kit, MAVLink and gated-write MSP | [Protocol guide](docs/PROTOCOLS.md) |
 
 ## Start here

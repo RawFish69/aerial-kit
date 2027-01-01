@@ -234,8 +234,14 @@ class TwinWingSpec:
         s = _side_sign(side)
         e = self.elevons
         y0, y1 = float(e["inboard_y_m"]), float(e["outboard_y_m"])
-        p0 = np.array([self.hinge_x(y0), s * y0, self.wing_z(y0)])
-        p1 = np.array([self.hinge_x(y1), s * y1, self.wing_z(y1)])
+        points = e.get("hinge_points_m")
+        if points is not None:
+            # Measured hinge line (right side; the left one is its mirror),
+            # for a planform the linear taper cannot describe.
+            p0, p1 = (np.asarray(p, dtype=float) * [1.0, s, 1.0] for p in points)
+        else:
+            p0 = np.array([self.hinge_x(y0), s * y0, self.wing_z(y0)])
+            p1 = np.array([self.hinge_x(y1), s * y1, self.wing_z(y1)])
         direction = (p1 - p0) * s          # points toward +y on both sides
         direction /= np.linalg.norm(direction)
         # Rotation about +y moves a point behind the hinge (-x) to +z (down),
@@ -306,7 +312,8 @@ class TwinWingSpec:
         c = float(e["chord_fraction"]) * self.chord(ym)
         span = y1 - y0
         s = _side_sign(side)
-        com = np.array([self.hinge_x(ym) - 0.42 * c, s * ym, self.wing_z(ym)])
+        p0, p1, _ = self.elevon_hinge(side)
+        com = 0.5 * (p0 + p1) - np.array([0.42 * c, 0.0, 0.0])
         # Plate: span along y, chord along x, ~8 mm thick.
         t = 0.008
         inertia = np.diag([
@@ -360,8 +367,12 @@ class TwinWingSpec:
 
     # --------------------------------------------- aero model construction
     def fixed_wing_param_overrides(self) -> dict[str, Any]:
-        """The FixedWingParams fields this spec owns."""
-        return {
+        """The FixedWingParams fields this spec owns.
+
+        A spec without ``aero_coefficients`` keeps the FixedWingParams
+        defaults, which were chosen for the ~1.5 kg default airframe.
+        """
+        values = {
             "mass_kg": self.total_mass_kg,
             "wing_area_m2": float(self.aero["wing_area_m2"]),
             "wingspan_m": self.span,
@@ -369,6 +380,15 @@ class TwinWingSpec:
             "inertia_kg_m2": self.inertia_diag.copy(),
             "motor_separation_m": self.motor_separation_m,
         }
+        c = self.data.get("aero_coefficients")
+        if c:
+            names = {"cl_alpha_per_rad": "cl_alpha", "induced_drag_k": "k_induced"}
+            for key, value in c.items():
+                if key == "alpha_stall_deg":
+                    values["alpha_stall_rad"] = math.radians(float(value))
+                else:
+                    values[names.get(key, key)] = float(value)
+        return values
 
     def fixed_wing_params(self, **overrides: Any):
         from aerial_kit.dynamics.fixed_wing import FixedWingParams
