@@ -13,6 +13,23 @@
  * board asks for "an IMU on this bus" rather than for a part number it has to
  * know in advance.
  *
+ * **The accelerometer's sign, which is the driver's job and nobody else's.**
+ * A chip measures *specific force*: it reads +1 g on the axis that points UP
+ * while it sits still. The flight core's contract (ak_types.h, docs/31-contract.md
+ * C1) is the other one: `accel` is the *gravity direction* in the frame it is
+ * given, z = +1 with the board level and the right way up, because the
+ * estimator reads it as "down" (ak_estimator.c, est_body_up()). Those two differ
+ * by a minus sign, and no rotation can supply one - a proper rotation maps a
+ * right-handed frame to a right-handed frame - so the alignment settings can
+ * never make up for it. Every driver therefore negates the accelerometer on the
+ * way out, and the gyro, which needs no such flip, is left alone.
+ *
+ * Without the negation a real chip is read upside down: with the alignment left
+ * at zero, pitch and yaw come out mirrored, and with the alignment that is right
+ * for the gyro a level board reads as roll 180. A test that hands the estimator
+ * a vector directly cannot see this, so tools/host/test_imu_sign.c drives every
+ * driver with a chip's sign (make check-imu).
+ *
  * Probe is the first test and the cheapest one: every supported part answers a
  * who-am-i register, so a driver that is wrong about its part fails at `open`
  * instead of producing plausible numbers from the wrong registers.

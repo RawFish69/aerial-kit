@@ -12,6 +12,7 @@ ready to fly.
 make -C firmware/esc test            # host tests, warnings are errors
 make -C firmware/esc test-sanitize   # the same under ASan and UBSan
 make -C firmware/esc size            # object-only Cortex-M0+ and M4 build
+make -C firmware/esc insn-count      # instructions per entry point, under QEMU
 ```
 
 `size` needs `arm-none-eabi-gcc` on PATH, or `CROSS=/path/to/arm-none-eabi-`.

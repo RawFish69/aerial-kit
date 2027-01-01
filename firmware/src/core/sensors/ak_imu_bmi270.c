@@ -295,7 +295,7 @@ static int bmi_read(const ak_bus_t *bus, ak_imu_sample_t *sample)
         uint16_t g = (uint16_t)raw[6u + axis * 2u] |
                      (uint16_t)((uint16_t)raw[6u + axis * 2u + 1u] << 8);
 
-        sample->accel[axis] = to_float_signed(a) / BMI_ACC_LSB_PER_G;
+        sample->accel[axis] = -to_float_signed(a) / BMI_ACC_LSB_PER_G; /* the gravity direction, not the specific force the chip measures: see ak_imu.h */
         sample->gyro[axis] = ak_deg2rad(to_float_signed(g) /
                                         BMI_GYRO_LSB_PER_DPS);
     }

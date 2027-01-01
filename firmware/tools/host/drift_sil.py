@@ -81,8 +81,13 @@ def quad_angles(quat):
 
 
 def run(scenario: str, bias_dps: float, seconds: float, onset: str, gps: bool = False,
-        report_every: float = 30.0):
-    """``onset``: 'boot' (bias from power-up) or 'arm' (appears after arming)."""
+        report_every: float = 30.0, cruise: float | None = None, speeds: list | None = None):
+    """``onset``: 'boot' (bias from power-up) or 'arm' (appears after arming).
+
+    ``cruise``: a wing's ``wing_cruise_mps`` (None = the firmware default).
+    ``speeds``: a list to collect the true speed in, m/s (there is no wind, so
+    it is the air speed).
+    """
     bias = math.radians(bias_dps) * np.array([1.0, -1.0, 1.0])
     live = [bias if onset == "boot" else np.zeros(3)]
     wing = scenario.endswith("wing")
@@ -90,6 +95,8 @@ def run(scenario: str, bias_dps: float, seconds: float, onset: str, gps: bool = 
         sim = WingFirmwareInTheLoop(scenario.replace("-", "_"))
     else:
         sim = FirmwareInTheLoop("fpv_quad_5in")
+    if wing and cruise is not None:
+        sim.fc.set_wing_cruise(cruise)
     if wing and gps:
         add_gps(sim)
     add_bias(sim, live)
@@ -137,6 +144,8 @@ def run(scenario: str, bias_dps: float, seconds: float, onset: str, gps: bool = 
         est = sim.fc.attitude()
         err = max(abs(truth[0] - est[0]), abs(truth[1] - est[1]))
         window.append(math.degrees(err))
+        if speeds is not None:
+            speeds.append(float(np.linalg.norm(sim.state.velocity)))
         if sim.state.position[2] < 0.3:
             crashed = True
         if t >= next_report - 1e-9 or crashed or t >= seconds - 1e-9:
@@ -156,9 +165,17 @@ def main() -> int:
     parser.add_argument("--seconds", type=float, default=300.0)
     parser.add_argument("--onset", choices=("boot", "arm"), default="arm")
     parser.add_argument("--gps", action="store_true", help="wings only: feed GPS velocity")
+    parser.add_argument("--cruise", type=float,
+                        help="wings only: set wing_cruise_mps, m/s (default: the firmware's 20)")
     args = parser.parse_args()
-    rows, crashed = run(args.scenario, args.bias, args.seconds, args.onset, args.gps)
-    print(f"{args.scenario} bias={args.bias} deg/s onset={args.onset}{' gps' if args.gps else ''}")
+    speeds: list = []
+    rows, crashed = run(args.scenario, args.bias, args.seconds, args.onset, args.gps,
+                        cruise=args.cruise, speeds=speeds)
+    set_to = "" if args.cruise is None else f" cruise={args.cruise} m/s"
+    print(f"{args.scenario} bias={args.bias} deg/s onset={args.onset}{' gps' if args.gps else ''}{set_to}")
+    if args.scenario.endswith("wing"):
+        print(f"  true speed: mean {np.mean(speeds):.1f} m/s, "
+              f"5-95 % {np.percentile(speeds, 5):.1f}-{np.percentile(speeds, 95):.1f} m/s")
     for t, rms, peak in rows:
         print(f"  t<={t:4d} s  rms {rms:6.2f} deg  peak {peak:6.2f} deg")
     worst = max(r[2] for r in rows)

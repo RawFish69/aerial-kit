@@ -61,7 +61,7 @@ EXPECTED_PARAMETER_COUNT = 95  # 91 shared with the F405, plus the ESP32's
 # itself. That is what it was doing - 64 parameters came to 1135 bytes in a
 # 1024-byte record - until the Wi-Fi credentials needed room and somebody
 # measured it. The check below measures the same thing on the real firmware.
-CONFIG_RECORD_BYTES = 2048
+CONFIG_RECORD_BYTES = 3072
 
 PORT_DIR = "ports/esp32"
 CHIP = "esp32"

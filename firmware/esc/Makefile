@@ -16,20 +16,34 @@ CORE := src/ak_esc.c src/ak_esc_dshot.c
 FCSRC := $(addprefix $(FC)/,ak_dshot_gcr.c ak_dshot_edt.c ak_dshot_timing.c \
            ak_dshot_capture.c ak_output.c)
 HEADERS := $(wildcard include/*.h tests/*.h)
-TESTS := test_dshot test_safety test_braking test_motor
+TESTS := test_dshot test_safety test_braking test_motor test_faults
 
-.PHONY: all test test-sanitize size clean
+.PHONY: all test test-sanitize size insn-count clean
 all: test
 
 $(BUILD)/%: tests/%.c tests/rig.c $(CORE) $(FCSRC) $(HEADERS) Makefile
 	@mkdir -p $(@D)
 	$(CC) $(HOSTFLAGS) $< tests/rig.c $(CORE) $(FCSRC) -lm -o $@
 
+# Each test is its own job, and the fault matrix, the slowest, is two, so that
+# `test` keeps two cores busy without being asked to.
+# Longest first, so that two jobs finish close together.
+RUNS := run-motor run-faults-0 run-faults-1 run-braking run-safety run-dshot
+.PHONY: run $(RUNS)
+
 test: $(addprefix $(BUILD)/,$(TESTS))
-	@for t in $^; do ./$$t || exit 1; done
+	@$(MAKE) --no-print-directory -j2 -Otarget run BUILD=$(BUILD)
+
+run: $(RUNS)
+
+run-faults-0 run-faults-1: run-faults-%: $(BUILD)/test_faults
+	@./$< $*/2
+
+run-motor run-braking run-safety run-dshot: run-%: $(BUILD)/test_%
+	@./$<
 
 test-sanitize:
-	$(MAKE) test BUILD=build/sanitize CFLAGS='-O1 -g' \
+	$(MAKE) test BUILD=build/sanitize CFLAGS='-O2 -g' \
 	    SAN='-fsanitize=address,undefined -fno-sanitize-recover=all'
 
 # The core alone, as objects: proof it builds freestanding and a size figure.
@@ -43,6 +57,10 @@ size:
 	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m4 -c src/ak_esc_dshot.c -o build/m4/ak_esc_dshot.o
 	$(CROSS)size -t build/m0plus/*.o
 	$(CROSS)size -t build/m4/*.o
+
+# Instruction counts per entry point, under QEMU. Not part of CI.
+insn-count:
+	CROSS=$(CROSS) tools/insn_count.sh
 
 clean:
 	rm -rf build
