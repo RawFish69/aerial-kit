@@ -31,6 +31,10 @@ int ak_firmware_main(void);
  * `ak_flight.h`).
  */
 #define AK_DRAIN_QUOTA 32u
+/* The receiver takes more: it arrives at a fixed rate from an interrupt ring
+ * of this size, and 32 a pass is less than a fast CRSF link sends once the
+ * loop is slower than about 200 Hz. Emptying the ring is still bounded. */
+#define AK_RC_DRAIN_QUOTA 256u
 
 /*
  * The links the quota applies to, one at a time.
