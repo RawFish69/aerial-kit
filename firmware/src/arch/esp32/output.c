@@ -394,6 +394,7 @@ void ak_esp_output_report(ak_printf_fn out)
         out("           frames sent %u, skipped %u\n", frames_sent,
             frames_skipped);
     }
+    out("bidir:     not available on this board (docs/07-outputs.md)\n");
     out("servos:    %s\n", servos_ready ? "LEDC, 50 Hz, 16-bit"
                                         : "none: the LEDC channels did not come up");
 }

@@ -117,6 +117,101 @@ the one `timer_def_stm32f4xx.h` in the INAV checkout carries for TIM3_CH1
 (`D(1, 4, 5)`), and the stream's transfer-complete interrupt at vector 15 is
 what sets `busy` back to zero so the next frame can be handed over.
 
+## Bidirectional DShot: speed back from the ESC
+
+Off by default. `set dshot_bidir 1` turns it on for the Feather F405; `save`
+keeps it. The ESP32 board refuses it (below). **It has only been checked on a
+host. No board has driven an ESC this way and no waveform has been measured.**
+
+The ESC has to be set to the same mode. One that is not rejects every frame, so
+the motor does not run. On the ESC core in `firmware/esc` that is
+`cfg.bidirectional = 1`.
+
+| | `dshot_bidir 0` | `dshot_bidir 1` |
+| --- | --- | --- |
+| Line idle | low | high (internal pull-up while released) |
+| A bit | high pulse | low pulse, same widths |
+| Checksum | fold of the 12 bits | the same, inverted |
+| After a frame | nothing | the ESC sends 21 bits at 5/4 of the bit rate |
+
+The reply carries the time of one electrical revolution, or "not turning".
+
+### On the F405
+
+TIM3 does both directions. The frame goes out through the same DMA burst with
+the channel polarity flipped. In the burst's completion interrupt the four
+channels become input captures on both edges, each with its own DMA1 stream (all
+channel 5): CH1 stream 4, CH2 stream 5, CH3 stream 7, CH4 stream 2. The next
+write stops the capture, turns the timer back, starts its frame, and only then
+decodes what arrived, with the decoder behind the `dshot` console command.
+
+Motor output never waits for a reply. A missing or bad one changes a counter and
+nothing else.
+
+The loop has to be long enough for a frame and its reply, or the next frame
+would drive the line while the ESC still has it:
+
+| | DShot150 | DShot300 | DShot600 |
+| --- | --- | --- | --- |
+| Shortest loop allowed | 274 us | 162 us | 106 us |
+
+The default 1 kHz loop is well clear. A shorter one than the table allows (an
+8 kHz loop at DShot300) sets `dshot_bidir` back to 0 and says so. A window that
+is still closed early, by a late or bunched pass, is counted and not read.
+
+### What is reported
+
+`output` adds the state of each motor pad:
+
+```text
+bidir:     on, inverted frames, replies captured on TIM3; reporting only
+           reply windows cut short by the next frame: 0
+motor 1:   valid, last 12300 eRPM
+           replies good 5210, missing 0, bad checksum 2, bad frame 0
+motor 2:   no reply
+           replies good 0, missing 5212, bad checksum 0, bad frame 0
+```
+
+| State | Meaning |
+| --- | --- |
+| `no reply` | no speed has ever arrived |
+| `valid` | the speed is under 100 ms old; 0 eRPM is a stopped motor |
+| `stale` | the last speed is older than that |
+| `bad checksum` | the latest reply arrived and failed its checksum |
+| `bad frame` | the latest edges were not a reply |
+
+eRPM is electrical: mechanical rpm is eRPM x 2 / motor poles, and there is no
+pole count setting. Extended telemetry is never requested. The checksum is four
+bits, so a damaged reply can pass as a different speed (about 6 in 1000 of
+single wrong bits in the host test). Nothing in the control loop or the filters
+reads any of this.
+
+### Why the ESP32 board refuses it
+
+An RMT channel here is set up as a transmitter or as a receiver. Hearing a reply
+on the motor's own pin means a second channel per motor bound to the same pad,
+the pin driver released and the receiver armed within the ESC's turnaround of
+about 30 us, and all of it handed back before the next frame. The usual ways to
+do that depend on the ESP-IDF version (open-drain with loop-back, which also
+needs a faster pull-up than the pad has) or go round the driver through the GPIO
+matrix. None of it can be built or run here, so `set dshot_bidir 1` answers
+`this board cannot do bidirectional DShot` and the output stays normal.
+
+### What is checked, and what is not
+
+`make check-dshot-bidir` (from `firmware/`) runs this firmware's encoder into
+the ESC core's decoder, and the ESC core's replies into this firmware's decoder:
+every throttle value on every channel and rate, every reply value with the ESC's
+clock 5% out, and wrong checksums, damaged, truncated and missing replies.
+
+It does not touch the F405 driver. First things to check on a bench, props off:
+
+- the inverted frame and the reply on a scope, at each rate;
+- the hand-over: the FC drives the line until the completion interrupt releases
+  it, so the interrupt must run well inside the ESC's turnaround;
+- the rise time of the released line on the internal pull-up;
+- `output` against the ESC's own idea of its speed.
+
 ## Servos: ordinary PWM
 
 The board's servo timer - TIM2 on the WeAct board, TIM4 on the Feather, both on

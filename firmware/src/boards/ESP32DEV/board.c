@@ -183,6 +183,10 @@ void ak_board_output_init(void)
 }
 void ak_board_output_write(const ak_output_frame_t *frame) { ak_esp_output_write(frame); }
 void ak_board_output_set_rate(uint32_t khz) { ak_esp_output_set_rate(khz); }
+/* Refused: this port cannot turn an RMT transmit pin round to hear the reply,
+ * and an inverted frame nobody can listen after is a line fought over. See
+ * docs/07-outputs.md. */
+int ak_board_output_set_bidirectional(int on) { return !on; }
 void ak_board_output_report(ak_printf_fn out) { ak_esp_output_report(out); }
 uint32_t ak_board_output_dshot_hz(void) { return ak_esp_output_dshot_hz(); }
 uint32_t ak_board_output_dshot_period(void) { return ak_esp_output_dshot_period(); }

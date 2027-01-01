@@ -1,7 +1,9 @@
 #include "arch.h"
 
 #include "ak_output.h"
+#include "ak_dshot_bidir.h"
 #include "ak_dshot_timing.h"
+#include "ak_time.h"
 
 /*
  * Motors and servos on the STM32F405.
@@ -27,6 +29,15 @@
  * buffer starts at bit 2 and bit 1 is written directly. That off-by-one is the
  * kind of thing that shows up as a one-bit shift in the ESC's throttle, which
  * is why it is written down here and checked by eye on a scope.
+ *
+ * Bidirectional DShot is opt-in (ak_output_set_bidirectional) and uses the same
+ * timer and the same DMA burst, with the channel polarity flipped so that the
+ * line idles high. When the burst ends, TIM3 is turned round: the channels
+ * become input captures on both edges, each with its own DMA1 stream, and the
+ * ESC's reply lands as timestamps. The next write stops the capture whatever
+ * has or has not arrived, turns the timer back and sends its frame, so a reply
+ * can never hold up or change motor output; it is decoded after that frame has
+ * started. With the mode off none of this code touches a register.
  *
  * Every number in this file is a claim about hardware. The scope check is the
  * only thing that turns it into a fact - see docs/07-outputs.md.
@@ -54,6 +65,29 @@ static uint32_t dshot_hz = 300000u;
 static uint32_t dshot_frames;
 static uint32_t dshot_skipped;     /* frames that arrived while DMA was busy */
 static volatile int dshot_busy;
+
+/* Bidirectional DShot. `bidir_on` is what the hardware is set up for and
+ * changes only between frames; `bidir_wanted` is what was last asked. */
+#define AK_TIM_CC_DMA_REQUESTS (0xFu << 9)  /* TIM_DIER CC1DE..CC4DE */
+#define AK_TIM_CCMR_OUTPUT     0x6868u      /* two channels: PWM1, preload */
+#define AK_TIM_CCMR_CAPTURE    0x3131u      /* two channels: TIx, filter 8 */
+#define AK_TIM_CCER_NORMAL     0x1111u      /* four outputs, active high */
+#define AK_TIM_CCER_INVERTED   0x3333u      /* four outputs, active low */
+#define AK_TIM_CCER_CAPTURE    0xBBBBu      /* four inputs, both edges */
+
+/* TIM3 CH1..CH4 capture requests, all DMA1 channel 5 (RM0090 table 42). */
+static const uint8_t reply_stream[AK_MAX_MOTORS] = {
+    AK_DMA_TIM3_STREAM, 5u, 7u, 2u,
+};
+
+static volatile uint8_t bidir_on;
+static uint8_t bidir_wanted;
+static volatile uint8_t listening;
+/* Two banks: one is being captured into while the other is being decoded. */
+static uint16_t reply_edges[2][AK_MAX_MOTORS][AK_DSHOT_BIDIR_EDGES];
+static uint8_t reply_bank;
+static ak_dshot_telem_t reply_telem[AK_MAX_MOTORS];
+static uint32_t replies_cut; /* windows the next frame closed too early */
 
 static void gpio_af(uint32_t port, uint8_t pin, uint8_t af, uint32_t speed)
 {
@@ -102,6 +136,167 @@ static void servo_timer_clock(uint32_t timer)
         RCC_APB1ENR |= RCC_APB1ENR_TIM2EN;
     } else if (timer == TIM4_BASE) {
         RCC_APB1ENR |= RCC_APB1ENR_TIM4EN;
+    }
+}
+
+static void stream_stop(unsigned stream)
+{
+    DMA_SxCR(DMA1_BASE, stream) &= ~DMA_SxCR_EN;
+    /* EN reads back set until a transfer in progress has finished. Bounded:
+     * nothing on the output path may wait for ever. */
+    for (unsigned spin = 0u;
+         spin < 1000u && (DMA_SxCR(DMA1_BASE, stream) & DMA_SxCR_EN) != 0u;
+         spin++) {
+    }
+    if (stream < 4u) {
+        DMA_LIFCR(DMA1_BASE) = DMA_IFCR_CLEAR(stream);
+    } else {
+        DMA_HIFCR(DMA1_BASE) = DMA_IFCR_CLEAR(stream);
+    }
+}
+
+/* Stream 4 as the frame's burst, not yet enabled. */
+static void frame_stream_setup(void)
+{
+    DMA_SxCR(DMA1_BASE, AK_DMA_TIM3_STREAM) = 0;
+    DMA_SxPAR(DMA1_BASE, AK_DMA_TIM3_STREAM) =
+        (uint32_t)(uintptr_t)&TIM_DMAR(TIM3_BASE);
+    DMA_SxM0AR(DMA1_BASE, AK_DMA_TIM3_STREAM) = (uint32_t)(uintptr_t)&dshot_entries[AK_MAX_MOTORS];
+    DMA_SxNDTR(DMA1_BASE, AK_DMA_TIM3_STREAM) =
+        (AK_DSHOT_GROUPS - 1u) * AK_MAX_MOTORS;
+    DMA_SxCR(DMA1_BASE, AK_DMA_TIM3_STREAM) =
+        DMA_SxCR_DIR_M2P | DMA_SxCR_MINC | DMA_SxCR_PSIZE_16 |
+        DMA_SxCR_MSIZE_16 | DMA_SxCR_PL_HIGH | DMA_SxCR_TCIE |
+        DMA_SxCR_CHSEL(AK_DMA_TIM3_CHANNEL);
+}
+
+/* The pull on the four motor pads. Pulled up, the line stays at the inverted
+ * idle level while nothing drives it. */
+static void motor_pads_pull(uint32_t pull)
+{
+    static const struct {
+        uint32_t port;
+        uint8_t pin;
+    } pads[AK_MAX_MOTORS] = {
+        {GPIOA_BASE, 6u}, {GPIOA_BASE, 7u}, {GPIOB_BASE, 0u}, {GPIOB_BASE, 1u},
+    };
+
+    for (unsigned i = 0u; i < AK_MAX_MOTORS; i++) {
+        uint32_t shift = (uint32_t)pads[i].pin * 2u;
+        GPIO_PUPDR(pads[i].port) =
+            (GPIO_PUPDR(pads[i].port) & ~(0x3u << shift)) | (pull << shift);
+    }
+}
+
+/* TIM3 as the frame's four PWM outputs, at the polarity `ccer` says, with every
+ * compare value zero and the burst stream ready. Only between frames. */
+static void timer_drive(uint32_t ccer)
+{
+    stream_stop(AK_DMA_TIM3_STREAM);
+
+    TIM_CCER(TIM3_BASE) = 0u; /* the direction bits lock while enabled */
+    TIM_CCMR1(TIM3_BASE) = AK_TIM_CCMR_OUTPUT;
+    TIM_CCMR2(TIM3_BASE) = AK_TIM_CCMR_OUTPUT;
+    TIM_ARR(TIM3_BASE) = dshot_period;
+    TIM_CCR1(TIM3_BASE) = 0;
+    TIM_CCR2(TIM3_BASE) = 0;
+    TIM_CCR3(TIM3_BASE) = 0;
+    TIM_CCR4(TIM3_BASE) = 0;
+    TIM_EGR(TIM3_BASE) = TIM_EGR_UG;
+    TIM_SR(TIM3_BASE) = 0u;
+    TIM_CCER(TIM3_BASE) = ccer;
+
+    frame_stream_setup();
+}
+
+/* The other way: let go of the four lines and timestamp what arrives. Called
+ * from the burst's completion interrupt. */
+static void listen_begin(void)
+{
+    volatile uint32_t *const ccr[AK_MAX_MOTORS] = {
+        &TIM_CCR1(TIM3_BASE), &TIM_CCR2(TIM3_BASE),
+        &TIM_CCR3(TIM3_BASE), &TIM_CCR4(TIM3_BASE),
+    };
+
+    TIM_CCER(TIM3_BASE) = 0u;
+    TIM_CCMR1(TIM3_BASE) = AK_TIM_CCMR_CAPTURE;
+    TIM_CCMR2(TIM3_BASE) = AK_TIM_CCMR_CAPTURE;
+    TIM_ARR(TIM3_BASE) = 0xFFFFu;
+    TIM_EGR(TIM3_BASE) = TIM_EGR_UG; /* the window is timed from CNT = 0 */
+    TIM_CCER(TIM3_BASE) = AK_TIM_CCER_CAPTURE;
+
+    for (unsigned m = 0u; m < AK_MAX_MOTORS; m++) {
+        unsigned stream = reply_stream[m];
+
+        stream_stop(stream);
+        DMA_SxPAR(DMA1_BASE, stream) = (uint32_t)(uintptr_t)ccr[m];
+        DMA_SxM0AR(DMA1_BASE, stream) =
+            (uint32_t)(uintptr_t)reply_edges[reply_bank][m];
+        DMA_SxNDTR(DMA1_BASE, stream) = AK_DSHOT_BIDIR_EDGES;
+        DMA_SxCR(DMA1_BASE, stream) =
+            DMA_SxCR_MINC | DMA_SxCR_PSIZE_16 | DMA_SxCR_MSIZE_16 |
+            DMA_SxCR_PL_HIGH | DMA_SxCR_CHSEL(AK_DMA_TIM3_CHANNEL);
+        DMA_SxCR(DMA1_BASE, stream) |= DMA_SxCR_EN;
+    }
+
+    TIM_SR(TIM3_BASE) = 0u;
+    TIM_DIER(TIM3_BASE) = AK_TIM_CC_DMA_REQUESTS;
+    listening = 1u;
+}
+
+/* What one stopped window held, still to be decoded. */
+typedef struct {
+    unsigned edges[AK_MAX_MOTORS];
+    uint8_t bank;
+    uint8_t heard; /* there was a window, and it ran its whole length */
+} reply_window_t;
+
+/* Stops the capture, if one is running. Does not wait for the ESC. */
+static reply_window_t listen_end(void)
+{
+    reply_window_t window = {{0u}, 0u, 0u};
+
+    if (!listening) {
+        return window;
+    }
+    TIM_DIER(TIM3_BASE) = 0u;
+    /* The update flag means the counter has been right round, 780 us. */
+    window.heard =
+        (TIM_SR(TIM3_BASE) & TIM_SR_UIF) != 0u ||
+        TIM_CNT(TIM3_BASE) >= ak_dshot_bidir_listen_us(dshot_hz / 1000u) *
+                                  (AK_DSHOT_TIMER_HZ / 1000000u);
+    for (unsigned m = 0u; m < AK_MAX_MOTORS; m++) {
+        stream_stop(reply_stream[m]);
+        window.edges[m] =
+            AK_DSHOT_BIDIR_EDGES - DMA_SxNDTR(DMA1_BASE, reply_stream[m]);
+    }
+    listening = 0u;
+    if (!window.heard) {
+        /* The loop is shorter than a reply. A part of one can pass a four bit
+         * checksum, so none of it is read. */
+        replies_cut++;
+    }
+    window.bank = reply_bank;
+    reply_bank ^= 1u;
+    return window;
+}
+
+static void listen_report(const reply_window_t *window)
+{
+    if (!window->heard) {
+        return;
+    }
+
+    const uint32_t bit_ticks =
+        ak_dshot_bidir_reply_bit_ticks(AK_DSHOT_TIMER_HZ, dshot_hz / 1000u);
+    const uint32_t now = ak_time_ms();
+
+    for (unsigned m = 0u; m < AK_MAX_MOTORS; m++) {
+        uint16_t value = 0u;
+        ak_dshot_reply_t reply = ak_dshot_bidir_decode(
+            reply_edges[window->bank][m], window->edges[m], bit_ticks, &value);
+
+        ak_dshot_telem_update(&reply_telem[m], reply, value, now);
     }
 }
 
@@ -157,16 +352,7 @@ void ak_output_init(uint32_t timer, const ak_servo_out_t *servos, unsigned count
      * the order the buffer in ak_dshot_timing.c is laid out in. */
     TIM_DCR(TIM3_BASE) = TIM_DCR_DBA(0x34u / 4u) | TIM_DCR_DBL(3u);
 
-    DMA_SxCR(DMA1_BASE, AK_DMA_TIM3_STREAM) = 0;
-    DMA_SxPAR(DMA1_BASE, AK_DMA_TIM3_STREAM) =
-        (uint32_t)(uintptr_t)&TIM_DMAR(TIM3_BASE);
-    DMA_SxM0AR(DMA1_BASE, AK_DMA_TIM3_STREAM) = (uint32_t)(uintptr_t)&dshot_entries[AK_MAX_MOTORS];
-    DMA_SxNDTR(DMA1_BASE, AK_DMA_TIM3_STREAM) =
-        (AK_DSHOT_GROUPS - 1u) * AK_MAX_MOTORS;
-    DMA_SxCR(DMA1_BASE, AK_DMA_TIM3_STREAM) =
-        DMA_SxCR_DIR_M2P | DMA_SxCR_MINC | DMA_SxCR_PSIZE_16 |
-        DMA_SxCR_MSIZE_16 | DMA_SxCR_PL_HIGH | DMA_SxCR_TCIE |
-        DMA_SxCR_CHSEL(AK_DMA_TIM3_CHANNEL);
+    frame_stream_setup();
 
     NVIC_ISER0 = 1u << DMA1_STREAM4_IRQ;
 
@@ -181,6 +367,12 @@ void ak_output_init(uint32_t timer, const ak_servo_out_t *servos, unsigned count
      * timer's DMA request off between frames for the same reason. */
     TIM_DIER(TIM3_BASE) = 0u;
     TIM_EGR(TIM3_BASE) = TIM_EGR_UG;
+
+    /* The registers above are the normal mode's; the other is asked for
+     * again. */
+    bidir_on = 0u;
+    bidir_wanted = 0u;
+    listening = 0u;
 
     ak_output_set_rate(dshot_hz / 1000u);
     TIM_CR1(TIM3_BASE) |= TIM_CR1_CEN;
@@ -200,24 +392,16 @@ void ak_output_set_rate(uint32_t khz)
     dshot_ccr_zero = ak_dshot_ccr_zero((uint16_t)ticks);
     dshot_ccr_one = ak_dshot_ccr_one((uint16_t)ticks);
 
-    TIM_ARR(TIM3_BASE) = dshot_period;
+    /* A capture window keeps its own period; timer_drive() loads this one. */
+    if (!listening) {
+        TIM_ARR(TIM3_BASE) = dshot_period;
+    }
 }
 
-void ak_output_write(const ak_output_frame_t *frame)
+/* Encodes one frame per motor and starts the burst. */
+static void send_frame(const uint16_t dshot[AK_MAX_MOTORS])
 {
-    /* Servos: the compare value is the pulse width in microseconds, because
-     * the timer counts microseconds. Which compare register is the board's
-     * channel, and a board with no servo outputs writes none of them. */
-    for (unsigned i = 0; i < servo_count; i++) {
-        *channel_ccr(servo_timer, servo_channel[i]) = frame->servo_us[i];
-    }
-
-    if (dshot_busy) {
-        dshot_skipped++;
-        return;
-    }
-
-    ak_dshot_fill(dshot_entries, frame->dshot, dshot_ccr_zero, dshot_ccr_one);
+    ak_dshot_fill(dshot_entries, dshot, dshot_ccr_zero, dshot_ccr_one);
 
     /* Bit 1 by hand; the DMA starts at bit 2, one period behind. */
     TIM_CCR1(TIM3_BASE) = dshot_entries[0];
@@ -234,6 +418,53 @@ void ak_output_write(const ak_output_frame_t *frame)
     TIM_DIER(TIM3_BASE) |= TIM_DIER_CC1DE;
 }
 
+/* The same frame in bidirectional mode, or on the way into or out of it. The
+ * previous window is closed first and read last. */
+static void send_frame_turned_round(const uint16_t dshot[AK_MAX_MOTORS])
+{
+    const reply_window_t window = listen_end();
+    uint16_t words[AK_MAX_MOTORS];
+
+    if (bidir_on != bidir_wanted) {
+        motor_pads_pull(bidir_wanted ? GPIO_PUPD_PULLUP : GPIO_PUPD_NONE);
+        if (bidir_wanted) {
+            for (unsigned m = 0u; m < AK_MAX_MOTORS; m++) {
+                ak_dshot_telem_reset(&reply_telem[m]);
+            }
+            replies_cut = 0u;
+        }
+        bidir_on = bidir_wanted;
+    }
+    timer_drive(bidir_on ? AK_TIM_CCER_INVERTED : AK_TIM_CCER_NORMAL);
+
+    for (unsigned m = 0u; m < AK_MAX_MOTORS; m++) {
+        words[m] = bidir_on ? ak_dshot_bidir_frame(dshot[m]) : dshot[m];
+    }
+    send_frame(words);
+    listen_report(&window);
+}
+
+void ak_output_write(const ak_output_frame_t *frame)
+{
+    /* Servos: the compare value is the pulse width in microseconds, because
+     * the timer counts microseconds. Which compare register is the board's
+     * channel, and a board with no servo outputs writes none of them. */
+    for (unsigned i = 0; i < servo_count; i++) {
+        *channel_ccr(servo_timer, servo_channel[i]) = frame->servo_us[i];
+    }
+
+    if (dshot_busy) {
+        dshot_skipped++;
+        return;
+    }
+
+    if (bidir_on || bidir_wanted) {
+        send_frame_turned_round(frame->dshot);
+    } else {
+        send_frame(frame->dshot);
+    }
+}
+
 void DMA1_Stream4_IRQHandler(void)
 {
     /* Stream 4 lives in the high half of the flag registers. */
@@ -245,6 +476,10 @@ void DMA1_Stream4_IRQHandler(void)
      * zero and every output is low until the next frame. */
     dshot_busy = 0;
     dshot_frames++;
+
+    if (bidir_on) {
+        listen_begin();
+    }
 }
 
 uint32_t ak_output_dshot_hz(void)
@@ -292,4 +527,24 @@ uint32_t ak_output_frames_skipped(void)
 int ak_output_busy(void)
 {
     return dshot_busy;
+}
+
+void ak_output_set_bidirectional(int on)
+{
+    bidir_wanted = on ? 1u : 0u;
+}
+
+int ak_output_bidirectional(void)
+{
+    return bidir_wanted;
+}
+
+const ak_dshot_telem_t *ak_output_telemetry(unsigned motor)
+{
+    return motor < AK_MAX_MOTORS ? &reply_telem[motor] : 0;
+}
+
+uint32_t ak_output_replies_cut(void)
+{
+    return replies_cut;
 }
