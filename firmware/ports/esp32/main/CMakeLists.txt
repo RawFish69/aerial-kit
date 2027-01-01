@@ -16,8 +16,12 @@ set(AK_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../..")
 # project and the portable sources; what differs is the board file and the
 # sdkconfig fragment that names the target:
 #
-#   idf.py -B build-s3 -DAK_BOARD=ESP32S3DEV -DSDKCONFIG=build-s3/sdkconfig \
+#   idf.py -B build-s3 -DIDF_TARGET=esp32s3 -DAK_BOARD=ESP32S3DEV \
+#          -DSDKCONFIG=build-s3/sdkconfig \
 #          -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.s3" build
+#
+# IDF_TARGET has to be said: IDF takes the chip from the first defaults file
+# that names one, and sdkconfig.defaults says esp32.
 if(NOT DEFINED AK_BOARD)
     set(AK_BOARD "ESP32DEV")
 endif()
