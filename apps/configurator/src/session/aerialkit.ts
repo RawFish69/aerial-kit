@@ -39,11 +39,11 @@ export const DEFAULT_POLL_MS = 500;
  *
  * Faster than the status poll because the two answer different questions: a
  * status frame says whether the aircraft is armed, which does not need to be
- * smooth, and this one is a person moving a stick and watching a bar. Ten a
- * second is smooth enough to see and slow enough that a 115200 link still has
- * room for the parameter reads happening beside it.
+ * smooth, and this one is a person moving a stick and watching a bar. Twenty a
+ * second looks like movement, and its replies leave most of a 115200 link free
+ * for the parameter reads happening beside it.
  */
-export const DEFAULT_RC_POLL_MS = 100;
+export const DEFAULT_RC_POLL_MS = 50;
 
 /**
  * How often the sensor round is asked for while a view is watching.
@@ -135,6 +135,11 @@ export class AerialKitSession implements Session {
   private pollTimer: ReturnType<typeof setInterval> | null = null;
   private rcTimer: ReturnType<typeof setInterval> | null = null;
   private sensorTimer: ReturnType<typeof setInterval> | null = null;
+  /** One receiver or sensor round at a time. Without this a board slower than
+   *  the interval collects a queue of them, and the picture falls further
+   *  behind the sticks the longer the tab is open. */
+  private rcBusy = false;
+  private sensorBusy = false;
   private streamGraceTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new Set<() => void>();
 
@@ -1003,7 +1008,8 @@ export class AerialKitSession implements Session {
     // The same rule the status poll follows: a write in flight is a person
     // waiting, and a rc poll queued ahead of it in the client's own queue would
     // only make the write look slower than it is.
-    if (this.writesInFlight) return;
+    if (this.writesInFlight || this.rcBusy) return;
+    this.rcBusy = true;
     try {
       const state = await client.rcChannels();
       this.set({
@@ -1022,8 +1028,8 @@ export class AerialKitSession implements Session {
       // slow.
       this.publishDerived();
     } catch (error) {
-      // Not an event per failure. At ten polls a second an unreachable board
-      // would fill the log in under a minute and bury whatever else went
+      // Not an event per failure. At twenty polls a second an unreachable
+      // board would fill the log in under a minute and bury whatever else went
       // wrong; the count and the sentence on the panel are where this belongs,
       // and one event is emitted when failures *start*, so the log still has
       // the moment it began.
@@ -1031,6 +1037,8 @@ export class AerialKitSession implements Session {
       this.set({ rc: { ...this.state.rc, error: message(error), failed: this.state.rc.failed + 1 } });
       if (first) this.event('warn', `reading the receiver failed: ${message(error)}`);
       this.publishDerived();
+    } finally {
+      this.rcBusy = false;
     }
   }
 
@@ -1093,7 +1101,8 @@ export class AerialKitSession implements Session {
   async refreshSensors(): Promise<void> {
     const client = this.client;
     if (client === null || client.isClosed) return;
-    if (this.writesInFlight) return;
+    if (this.writesInFlight || this.sensorBusy) return;
+    this.sensorBusy = true;
     try {
       const answers: Record<number, SensorAnswer> = {};
       for (const { topic } of SENSOR_TOPICS_ORDERED) {
@@ -1120,6 +1129,8 @@ export class AerialKitSession implements Session {
       });
       if (first) this.event('warn', `reading the sensors failed: ${message(error)}`);
       this.publishDerived();
+    } finally {
+      this.sensorBusy = false;
     }
   }
 

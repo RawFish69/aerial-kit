@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { RC_MAX_CHANNELS, RcFlag, RcStatus, RcSwitch } from '../src/protocol/constants';
+import { Command, RC_MAX_CHANNELS, RcFlag, RcStatus, RcSwitch } from '../src/protocol/constants';
 import { parseRcChannels, ProtocolError } from '../src/protocol/messages';
 import { AerialKitClient } from '../src/protocol/client';
 import { AerialKitSession } from '../src/session/aerialkit';
@@ -268,9 +268,36 @@ describe('the session polls it, and only while someone is looking', () => {
     await settle();
     expect(session.snapshot.rc.polls).toBe(2);
 
-    vi.advanceTimersByTime(RC_POLL_MS * 3);
-    await settle();
+    for (let i = 0; i < 3; i++) {
+      vi.advanceTimersByTime(RC_POLL_MS);
+      await settle();
+    }
     expect(session.snapshot.rc.polls).toBe(5);
+  });
+
+  it('never queues a second ask behind a slow board', async () => {
+    const { session, link } = await connect({ receiver: 'crsf' });
+    // A board that takes two and a half intervals to answer. One ask may be
+    // outstanding; any more would show a stick position older than the reply.
+    const SLOW_MS = RC_POLL_MS * 2.5;
+    const write = link.write.bind(link);
+    let asked = 0;
+    link.write = (bytes) => {
+      if (bytes[3] === Command.RC_CHANNELS) asked += 1;
+      setTimeout(() => write(bytes), SLOW_MS);
+    };
+
+    session.watchRc(true);
+    await vi.advanceTimersByTimeAsync(RC_POLL_MS * 40);
+    const answered = session.snapshot.rc.polls;
+    // It keeps moving, though the parameter help read shares the link.
+    expect(answered).toBeGreaterThan(5);
+
+    session.watchRc(false);
+    await vi.advanceTimersByTimeAsync(RC_POLL_MS * 100);
+    // Only the one already on the wire is left to arrive.
+    expect(session.snapshot.rc.polls - answered).toBeLessThanOrEqual(1);
+    expect(asked).toBe(session.snapshot.rc.polls);
   });
 
   it('stops when watching stops, and keeps the last reading', async () => {
