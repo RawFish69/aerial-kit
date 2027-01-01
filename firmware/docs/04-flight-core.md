@@ -441,8 +441,11 @@ disarmed, which is how somebody who has not touched the switch finds out.
   dominate it for seconds at a time, so in flight it corrects with a 10 s time
   constant and learns the gyro bias, through gates on specific force, rotation
   and turn rate (a wing has its turns subtracted, and waits 15 s after its
-  motors come up). A biased gyro stays bounded instead of integrating without
-  limit, but the bound is degrees, not tenths, and yaw bias is not observable.
+  motors come up). Without a GPS speed a wing's turns are subtracted with
+  `wing_cruise_mps`, an unverified airspeed until measured
+  ([06-console.md](06-console.md)). A biased gyro stays bounded instead of
+  integrating without limit, but the bound is degrees, not tenths, and yaw bias
+  is not observable.
   Numbers: [evidence/estimator-gyro-drift.md](evidence/estimator-gyro-drift.md).
 - **The gains are not tuned**, and no sign in a mixer table has been checked
   against a real airframe. Every one of them is provisional until a bench test.

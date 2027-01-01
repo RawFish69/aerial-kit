@@ -12,7 +12,12 @@
 #include <stdarg.h>
 #include <stdio.h>
 
+#include <string.h>
+
 #include "ak_estimator.h"
+#include "ak_flight.h"
+#include "ak_mixer.h"
+#include "ak_params.h"
 #include "ak_selftest.h"
 
 #define DT  0.001f
@@ -138,6 +143,76 @@ static float hold(ak_estimator_t *est, float seconds, const float rate[3],
     return tilt_error_deg(est, 0.0f, 0.0f);
 }
 
+/* `wing_cruise_mps` through the real table: what it accepts, what it refuses
+ * and what a record saved before it existed does to it. */
+static void cruise_parameter(void)
+{
+    static ak_flight_t flight;
+    static ak_param_t items[AK_FLIGHT_PARAM_COUNT];
+    static const char *const bad[] = {
+        "0", "-20", "nan", "inf", "-inf", "4.9", "60.1", "1e3", "",
+        "9999999999999999999999999999999999999999",
+    };
+    ak_params_t params;
+    char msg[64];
+    float *value = &flight.cfg.wing_cruise_mps;
+    int refused = 1;
+
+    ak_flight_init(&flight, &ak_mixer_elevon_wing);
+    ak_params_init(&params, items,
+                   ak_flight_param_table(&flight, items, AK_FLIGHT_PARAM_COUNT));
+    check("wing_cruise_mps defaults to 20", *value == 20.0f, *value, "m/s");
+
+    for (unsigned i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        if (ak_params_set(&params, "wing_cruise_mps", bad[i], msg,
+                          sizeof msg) == 0 || *value != 20.0f) {
+            printf("     accepted '%s'\n", bad[i]);
+            refused = 0;
+            *value = 20.0f;
+        }
+    }
+    check("  zero, negative, non-finite and out of range refused", refused,
+          *value, "m/s");
+    check("  the limits themselves are accepted",
+          ak_params_set(&params, "wing_cruise_mps", "5", msg, sizeof msg) == 0 &&
+              ak_params_set(&params, "wing_cruise_mps", "60", msg,
+                            sizeof msg) == 0, *value, "m/s");
+
+    *value = 20.0f;
+    check("  a record saved without it loads and keeps 20",
+          ak_params_deserialize(&params, "max_tilt_deg=40\n", msg,
+                                sizeof msg) == 0 && *value == 20.0f &&
+              flight.cfg.max_tilt_deg == 40.0f, *value, "m/s");
+    check("  a stored value loads",
+          ak_params_deserialize(&params, "wing_cruise_mps=33.5\n", msg,
+                                sizeof msg) == 0 && *value == 33.5f,
+          *value, "m/s");
+    check("  a stored bad value is reported and not applied",
+          ak_params_deserialize(&params, "wing_cruise_mps=0\n", msg,
+                                sizeof msg) != 0 && *value == 33.5f &&
+              strstr(msg, "wing_cruise_mps") != 0, *value, "m/s");
+}
+
+/* A wing circling at `true_m_s` with a clean gyro and no measured speed: the
+ * settled bank error when the estimator assumes `assumed_m_s`. */
+static float circling_error(float true_m_s, float assumed_m_s)
+{
+    ak_estimator_t est;
+    float turn = G * tanf(20.0f * RAD) / true_m_s;
+    float rate[3] = { 0.0f, turn * sinf(20.0f * RAD), turn * cosf(20.0f * RAD) };
+    float force[3] = { 0.0f, 0.0f, 1.0f / cosf(20.0f * RAD) };
+
+    on_ground(&est, 5.0f, 0.0f);
+    est.in_flight = 1;
+    est.fixed_wing = 1;
+    est.cruise_m_s = assumed_m_s;
+    est.roll = 20.0f * RAD;
+    for (int i = 0; i < 300000; i++) {
+        feed(&est, rate, force, 0.0f);
+    }
+    return fabsf(est.roll - 20.0f * RAD) / RAD;
+}
+
 int main(void)
 {
     ak_estimator_t est;
@@ -221,6 +296,17 @@ int main(void)
             }
             check(cases[c].name, worst < cases[c].max, worst, "deg");
         }
+    }
+
+    cruise_parameter();
+    {
+        float right = circling_error(35.0f, 35.0f);
+        float unset = circling_error(35.0f, AK_WING_CRUISE_DEFAULT_M_S);
+
+        check("35 m/s circling, cruise speed set to 35", right < 1.0f, right,
+              "deg");
+        check("  and left at 20, for comparison", unset > 3.0f * right, unset,
+              "deg");
     }
 
     /* A quad accelerating at a held 17.5 deg: "down" is falsely along body z. */

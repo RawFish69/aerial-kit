@@ -71,9 +71,14 @@
  * rest of the roadmap's chain work; `ak_params_overflow()` still reports, and
  * the simulator now treats a nonzero count as a failure rather than a line to
  * scroll past.
+ *
+ * The record grew from 2048 to 3072 with `wing_cruise_mps`: the table at its
+ * defaults was 1989 bytes on the F405 and 2046 on the ESP32, so one more row
+ * made the ESP32 refuse `save`. A record written under the old limit is still
+ * valid - it is length-prefixed - and the F405's slot is 4096 bytes.
  */
 #define AK_PARAMS_MAX      128
-#define AK_PARAMS_TEXT_MAX 2048
+#define AK_PARAMS_TEXT_MAX 3072
 /* The longest value a text parameter can hold, including its terminator. A
  * Wi-Fi password is up to 63 characters and an SSID up to 32, and 64 is the
  * round number above both. */

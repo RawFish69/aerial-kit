@@ -28,6 +28,10 @@
  * reads as nose-up, and there is no measurement here to take it out with. */
 #define AK_ESTIMATOR_LAUNCH_HOLD_S 15.0f
 
+/* The air speed a fixed wing is assumed to fly at when none is measured, until
+ * its `wing_cruise_mps` parameter says otherwise. Not measured on any aircraft. */
+#define AK_WING_CRUISE_DEFAULT_M_S 20.0f
+
 typedef struct {
     /*
      * The attitude, carried as a quaternion (w, x, y, z), because body rates
@@ -58,10 +62,12 @@ typedef struct {
     int   in_flight;
     /* Set by the flight core for an aircraft that flies along its body x
      * axis: the centripetal acceleration of a turn is then subtracted, using
-     * the air speed from ak_estimator_aid_heading(), or a nominal one. */
+     * the air speed from ak_estimator_aid_heading(), or `cruise_m_s`. */
     int   fixed_wing;
     float speed_m_s;
     float speed_age_s;
+    /* The assumed air speed, used only while speed_m_s is stale or too slow. */
+    float cruise_m_s;
     /* Seconds of in-flight correction still to be skipped. */
     float hold_s;
     /* Learned gyro bias, body axes, rad/s, subtracted before integrating.

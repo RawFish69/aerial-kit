@@ -57,6 +57,7 @@ def _load():
     lib.akfc_velocity_mode.argtypes = [ctypes.c_void_p]
     lib.akfc_track_aligned.argtypes = [ctypes.c_void_p]
     lib.akfc_set_nav_cruise.argtypes = [ctypes.c_void_p, ctypes.c_float]
+    lib.akfc_set_wing_cruise.argtypes = [ctypes.c_void_p, ctypes.c_float]
     lib.akfc_nav_climb_integral.argtypes = [ctypes.c_void_p]
     lib.akfc_nav_climb_integral.restype = ctypes.c_float
     for name in ("akfc_rc_channels", "akfc_max_motors", "akfc_max_servos"):
@@ -151,6 +152,10 @@ class AkFlightCore:
     def set_nav_cruise(self, throttle: float) -> None:
         """The navigator's hover throttle (firmware parameter ``rth_cruise``)."""
         self._lib.akfc_set_nav_cruise(self._h, float(throttle))
+
+    def set_wing_cruise(self, speed_m_s: float) -> None:
+        """A wing's assumed air speed without GPS (firmware parameter ``wing_cruise_mps``)."""
+        self._lib.akfc_set_wing_cruise(self._h, float(speed_m_s))
 
     @property
     def nav_climb_integral(self) -> float:
