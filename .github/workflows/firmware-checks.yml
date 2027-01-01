@@ -86,6 +86,12 @@ jobs:
         run: make -C firmware check-dshot-bidir
       - name: PWM motor output on the F405 driver
         run: make -C firmware check-pwm
+      # The whole firmware against a simulated aircraft, the parser fuzzer,
+      # the checkers that drive the simulator, and the protocol clients.
+      - name: Simulated firmware
+        run: |
+          make -C firmware -j"$(nproc)" host
+          make -C firmware sil fuzz checks proto-test attitude-kinematics
       - name: Public firmware scope and source balance
         run: python scripts/check_source_scope.py
       - name: Board pin manifests

@@ -122,5 +122,7 @@ check-imu:
 	@mkdir -p build/host
 	$(HOST_CC) -std=c11 -O2 -Wall -Wextra -Isrc/core -Isrc/core/flight -Isrc/core/filter -Isrc/core/sensors tools/host/test_imu_sign.c $(HOST_SRCS) -lm -o build/host/test_imu_sign
 	build/host/test_imu_sign
+include sim.mk
+
 clean:
 	@python3 -c 'from pathlib import Path; import shutil; p=Path("$(OUT)").resolve(); root=Path.cwd().resolve(); assert p != root and root in p.parents, "OUT must be a child of firmware/"; shutil.rmtree(p, ignore_errors=True)'

@@ -3358,12 +3358,12 @@ static void test_supervisor_checks(void)
            ak_sup_check(&sup, &cfg, &s) == AK_SUP_NONE);
 
     ak_ctrl_output_t bad = good;
-    const float nan = 0.0f / 0.0f;
+    const float nan = __builtin_nanf("");
     bad.torque[1] = nan;
     s.out = &bad;
     int nan_torque = ak_sup_check(&sup, &cfg, &s) == AK_SUP_NAN;
     bad = good;
-    bad.thrust = 1.0f / 0.0f;
+    bad.thrust = __builtin_inff();
     expect("a NaN torque or an infinite thrust trips as nan",
            nan_torque && ak_sup_check(&sup, &cfg, &s) == AK_SUP_NAN);
     bad = good;
@@ -3491,7 +3491,7 @@ static void chaos_step(ak_controller_t *c, const ak_ctrl_input_t *in,
     }
     switch (k->fault) {
     case CHAOS_NAN:
-        out->torque[0] = 0.0f / 0.0f;
+        out->torque[0] = __builtin_nanf("");
         break;
     case CHAOS_INVALID:
         out->valid = 0u;
