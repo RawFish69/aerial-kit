@@ -44,6 +44,10 @@ the window, and held keys are released on focus loss.
 The follow camera is a third-person chase view: it stays behind the vehicle
 and turns with its heading rather than watching from a fixed compass bearing.
 
+For live MuJoCo flight with a USB RC transmitter (or keyboard) through the AK
+firmware without ROS, run `ak fly --airframe fpv_quad_5in --joystick` (see
+[`docs/JOYSTICK_FLYING.md`](../../docs/JOYSTICK_FLYING.md)).
+
 The [fixed-wing example](../fixed_wing) has its own teleop with different,
 plane-appropriate controls (pitch/bank/throttle rather than strafe/climb) --
 see `examples/fixed_wing/README.md`.

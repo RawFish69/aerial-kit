@@ -60,6 +60,11 @@ no rudder, so `Q`/`E` biases differential thrust rather than yawing directly:
 
 The follow camera is a third-person chase view: it stays behind the aircraft
 and turns with its heading rather than watching from a fixed compass bearing.
+
+For live MuJoCo flight with a USB RC transmitter (or keyboard) through the AK
+firmware without ROS, run `ak fly --airframe twin_wing --joystick` (see
+[`docs/JOYSTICK_FLYING.md`](../../docs/JOYSTICK_FLYING.md)).
+
 This airframe's aero model is a small-angle approximation with no rate
 limiter of its own; a sustained extreme input (e.g. holding full aileron for
 several seconds) can drive it into a regime the model was never fit for. The
