@@ -127,8 +127,6 @@ static float att_sync_eps_yaw(float yaw)
 #define AK_TRACK_ACQUIRE_TAU 0.75f
 #define AK_TRACK_ALIGNED_S 2.0f
 #define AK_TRACK_ALIGNED_RAD 0.2094395f /* 12 degrees */
-#define AK_TRACK_RELOSE_RAD 0.5235988f  /* 30 degrees */
-#define AK_TRACK_RELOSE_S 1.0f
 /* A course swinging faster than this is a turn or noise, not the straight leg
  * the alignment is allowed to learn from. */
 #define AK_TRACK_MAX_COURSE_RATE 0.6108652f /* 35 degrees/s */
@@ -476,7 +474,7 @@ void ak_estimator_init(ak_estimator_t *est, float tau)
     est->track_aligned = 0;
     est->track_last_course = 0.0f;
     est->track_have_course = 0;
-    est->track_misaligned_s = 0.0f;
+    est->track_course_dt = 0.0f;
 }
 
 void ak_estimator_reset_bias(ak_estimator_t *est)
@@ -500,7 +498,10 @@ void ak_estimator_aid_heading(ak_estimator_t *est, float course_rad,
     if (speed_m_s < AK_TRACK_MIN_SPEED) {
         /* Not moving in a direction worth believing. The alignment that was
          * earned while moving is kept - it does not rot in a hover - but a
-         * hover cannot earn more of it. */
+         * hover cannot earn more of it, and the course-rate span restarts once
+         * motion resumes. */
+        est->track_have_course = 0;
+        est->track_course_dt = 0.0f;
         return;
     }
 
@@ -531,12 +532,22 @@ void ak_estimator_aid_heading(ak_estimator_t *est, float course_rad,
      * evidence, and it is why the old "moving for two seconds" rule could
      * lock in a heading that was almost fifty degrees out.
      */
+    /* Measure course rate across the elapsed time between actual GPS course
+     * updates rather than dividing a 5 Hz course step by the 1 kHz loop dt. */
     float course_rate = 0.0f;
-    if (est->track_have_course) {
-        course_rate = ak_absf(ak_wrap_pi(course_rad - est->track_last_course)) / dt;
+    if (!est->track_have_course) {
+        est->track_last_course = course_rad;
+        est->track_have_course = 1;
+        est->track_course_dt = 0.0f;
+    } else if (course_rad != est->track_last_course) {
+        float span = est->track_course_dt + dt;
+        course_rate = ak_absf(ak_wrap_pi(course_rad - est->track_last_course)) /
+                      span;
+        est->track_last_course = course_rad;
+        est->track_course_dt = 0.0f;
+    } else {
+        est->track_course_dt += dt;
     }
-    est->track_last_course = course_rad;
-    est->track_have_course = 1;
 
     if (ak_absf(error) <= AK_TRACK_ALIGNED_RAD &&
         course_rate <= AK_TRACK_MAX_COURSE_RATE) {
@@ -545,15 +556,6 @@ void ak_estimator_aid_heading(ak_estimator_t *est, float course_rad,
         est->track_aligned_s = 0.0f;
     }
 
-    if (ak_absf(error) > AK_TRACK_RELOSE_RAD) {
-        est->track_misaligned_s += dt;
-    } else {
-        est->track_misaligned_s = 0.0f;
-    }
-    if (est->track_aligned &&
-        est->track_misaligned_s >= AK_TRACK_RELOSE_S) {
-        est->track_aligned = 0;
-    }
     if (!est->track_aligned &&
         est->track_aligned_s >= AK_TRACK_ALIGNED_S) {
         est->track_aligned = 1;

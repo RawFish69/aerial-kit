@@ -307,6 +307,49 @@ static void test_estimator(void)
            fabsf(est.yaw - ak_deg2rad(365.0f)) < 0.05f);
 
     /*
+     * 5 Hz GPS fixes delivered to the 1 kHz flight loop: a 1-degree jitter
+     * between 200 ms fixes is 5 deg/s, well under the 35 deg/s straight-leg
+     * gate. Dividing the 5 Hz step by the 1 ms loop dt would inflate it 200x
+     * to 1000 deg/s and prevent alignment from ever completing.
+     */
+    ak_estimator_init(&est, 0.5f);
+    est.yaw = ak_deg2rad(20.0f);
+    for (int ms = 0; ms < 4000; ms++) {
+        float jitter_deg = ((ms / 200) % 2 == 0) ? 20.0f : 21.0f;
+        ak_estimator_aid_heading(&est, ak_deg2rad(jitter_deg), 5.0f, 0.001f);
+    }
+    expect("5 Hz course jitter at 1 kHz loop rate still earns heading alignment",
+           est.track_aligned == 1);
+
+    /* A genuinely swinging course (>35 deg/s across 5 Hz fixes) still does not
+     * earn alignment. */
+    ak_estimator_init(&est, 0.5f);
+    est.yaw = 0.0f;
+    for (int ms = 0; ms < 4000; ms++) {
+        float fix_course_deg = (float)(ms / 200) * 10.0f; /* 50 deg/s */
+        est.yaw = ak_deg2rad(fix_course_deg);
+        ak_estimator_aid_heading(&est, ak_deg2rad(fix_course_deg), 5.0f, 0.001f);
+    }
+    expect("a course turning faster than 35 deg/s across 5 Hz fixes does not align",
+           est.track_aligned == 0);
+
+    /* Once aligned, a quadrotor braking or turning through >30 deg for >1 s
+     * keeps track_aligned instead of dropping steering mid-manoeuvre, and
+     * dropping below min speed keeps alignment while resetting course span. */
+    ak_estimator_init(&est, 0.5f);
+    est.yaw = 0.0f;
+    for (int ms = 0; ms < 2500; ms++) {
+        ak_estimator_aid_heading(&est, 0.0f, 5.0f, 0.001f);
+    }
+    for (int ms = 0; ms < 1500; ms++) {
+        est.yaw = ak_deg2rad(120.0f);
+        ak_estimator_aid_heading(&est, 0.0f, 5.0f, 0.001f);
+    }
+    ak_estimator_aid_heading(&est, 0.0f, 0.5f, 0.001f);
+    expect("an aligned heading survives a turn and hover without dropping alignment",
+           est.track_aligned == 1 && est.track_have_course == 0);
+
+    /*
      * And what the caller feeds it: the module reports motion over the
      * *ground*, and the track the aircraft made through the air is that vector
      * minus the wind. The three cases that matter are the ones the raw ground

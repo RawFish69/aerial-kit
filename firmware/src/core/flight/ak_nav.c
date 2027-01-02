@@ -535,7 +535,7 @@ static void wing_step(ak_nav_t *nav, const ak_nav_input_t *in,
  * says so.
  */
 #define AK_QUAD_NUDGE_TILT 0.35f
-#define AK_QUAD_NUDGE_SPEED 3.0f
+#define AK_QUAD_NUDGE_SPEED AK_NAV_QUAD_ALIGN_SPEED_MPS
 #define AK_QUAD_NUDGE_MS 8000u
 #define AK_QUAD_G 9.80665f
 /* The hover, before the landing: how close to the hover height counts as being

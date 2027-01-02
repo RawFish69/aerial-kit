@@ -89,7 +89,7 @@ typedef struct {
     int   track_aligned;
     float track_last_course;
     int   track_have_course;
-    float track_misaligned_s;
+    float track_course_dt;
 } ak_estimator_t;
 
 void ak_estimator_init(ak_estimator_t *est, float tau);

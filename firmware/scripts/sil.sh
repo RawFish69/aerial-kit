@@ -10,12 +10,7 @@
 #
 # A trailing !N marks a session that is known to fail exactly N of its checks.
 # It is reported as KNOWN and does not fail the run; any other count, including
-# zero, does. These are open questions about the firmware, not passes:
-#   - the quadrotor sessions: a return or mission needs its heading confirmed
-#     against the ground track (ak_estimator_aid_heading), and in these the
-#     quadrotor does not confirm it in time or at all.
-#   - fence: the wing yaws harder in a turn than the check allows with the
-#     estimator's in-flight correction.
+# zero, does. Every session below currently expects 0 failing checks.
 set -u
 
 sim=${1:?usage: sil.sh <aerialkit-fw-sim> [out-dir]}
@@ -57,19 +52,19 @@ done <<'SESSIONS'
 40 wing1lost
 16 bench
 75 mission
-70 fence !2
+70 fence
 100 quadrth
 70 gpslost
 130 gpslostland
 130 gpslostland norange
 100 quadrth norange
 100 quadrth rangefail
-100 quadrth bare !11
-130 mission quad !3
-150 mission quad calm !4
-130 mission quad flatpack !1
+100 quadrth bare
+130 mission quad
+150 mission quad calm
+130 mission quad flatpack
 130 mission quad takeback
-110 battery !2
+110 battery
 18 rate
 20 tilt
 14 launch
@@ -79,14 +74,14 @@ done <<'SESSIONS'
 100 quadrth nobaro
 20 noimu
 170 quadrth badfix
-100 quadrth gpsjump !9
-100 quadrth gyrobias !11
-100 quadrth noisy !10
+100 quadrth gpsjump
+100 quadrth gyrobias
+100 quadrth noisy
 55 wing noisy
 20 quad noisy
 20 quad rxfailsafe
 3 fault
-300 mission quad hold !4
+300 mission quad hold
 300 mission hold
 6 badboard
 2 badboard noout

@@ -289,6 +289,9 @@ static int   sim_mission_sagged;
 static float mission_start_alt_m;
 static float mission_min_m[2];
 static float mission_end_m[2];
+static float mission_hold_min_m;
+static float mission_hold_max_m;
+static int   mission_hold_samples;
 static float mission_end_alt_m;
 static int   mission_switch_on;
 static int   mission_finished;
@@ -1013,6 +1016,17 @@ static void imu_refresh(void)
     float ax = -ak_sinf(plant_pitch);
     float ay = ak_sinf(plant_roll);
     float az = ak_cosf(plant_roll) * ak_cosf(plant_pitch);
+
+    /* A turning fixed wing adds centripetal acceleration omega x (V, 0, 0),
+     * reported negated by the accelerometer alongside gravity. The estimator
+     * subtracts this same term in ak_estimator.c; leaving it out here made the
+     * estimator double-compensate every coordinated turn. */
+    if (!sim_flies_a_quad() && !sim_held) {
+        float v = ak_clampf(plant_airspeed_m_s, 0.0f, 40.0f);
+        float k = v / 9.80665f;
+        ay -= ak_deg2rad(plant_yaw_rate_dps) * k;
+        az += plant_pitch_rate * k;
+    }
 
     /* A real part measures this through its own noise. */
     ax += sim_noise(0.0016f);
@@ -5801,13 +5815,36 @@ static void sim_finish(void)
              * of altitude the short mission allows.
              */
             float held_m = mission_distance_m(1);
-            snprintf(detail, sizeof detail,
-                     "%d m from the last waypoint after %u s, %s",
-                     (int)held_m, virtual_ms / 1000u,
-                     mission_airframe == 0 ? "still holding station there"
-                                           : "still circling it");
-            report(held_m < arrive_m,
-                   "it is still at the last waypoint minutes later", detail);
+            if (mission_airframe == 0) {
+                snprintf(detail, sizeof detail,
+                         "%d m from the last waypoint after %u s, "
+                         "still holding station there",
+                         (int)held_m, virtual_ms / 1000u);
+                report(held_m < arrive_m,
+                       "it is still at the last waypoint minutes later",
+                       detail);
+            } else {
+                /* A fixed wing circles the waypoint rather than hovering on it,
+                 * and in wind the uncompensated orbit shifts downwind with
+                 * orbit phase. Measure the final 60 s orbit window so the check
+                 * confirms it still passes inside arrive_m and stays bounded
+                 * around the waypoint rather than depending on end-of-run phase. */
+                float wind_m_s = (float)sqrt(
+                    (double)(sim_wind_n_m_s * sim_wind_n_m_s +
+                             sim_wind_e_m_s * sim_wind_e_m_s));
+                float orbit_max_m = arrive_m + 12.0f * wind_m_s;
+                snprintf(detail, sizeof detail,
+                         "%d m after %u s (last 60 s: %d..%d m, limit %d m)",
+                         (int)held_m, virtual_ms / 1000u,
+                         (int)mission_hold_min_m,
+                         (int)mission_hold_max_m,
+                         (int)orbit_max_m);
+                report(mission_hold_samples > 0 &&
+                           mission_hold_min_m < arrive_m &&
+                           mission_hold_max_m < orbit_max_m,
+                       "it is still at the last waypoint minutes later",
+                       detail);
+            }
 
             snprintf(detail, sizeof detail,
                      "started at %.0f m, still at %.0f m",
@@ -6409,6 +6446,18 @@ static void sim_step(void)
         if (!mission_finished) {
             mission_end_m[0] = mission_distance_m(0);
             mission_end_m[1] = mission_distance_m(1);
+        }
+        if (sim_mission_hold && mission_stage == 20 &&
+            run_seconds > 60u &&
+            virtual_ms >= (run_seconds - 60u) * 1000u) {
+            float d1 = mission_distance_m(1);
+            if (mission_hold_samples == 0 || d1 < mission_hold_min_m) {
+                mission_hold_min_m = d1;
+            }
+            if (mission_hold_samples == 0 || d1 > mission_hold_max_m) {
+                mission_hold_max_m = d1;
+            }
+            mission_hold_samples++;
         }
         mission_step();
     }
