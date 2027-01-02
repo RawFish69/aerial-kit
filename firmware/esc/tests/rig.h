@@ -85,6 +85,11 @@ struct rig {
 #define RIG_TRUE_MA INT32_MIN /* force_ma: report the real current */
 
 void rig_init(rig_t *r, const motor_t *m, const ak_esc_config_t *cfg);
+/* Initialize only the 3-phase motor/inverter plant state (no internal HAL). */
+void rig_init_plant(rig_t *r, const motor_t *m);
+/* Step the 3-phase plant 1 us using an externally decoded bridge and phase. */
+double rig_step_plant(rig_t *r, const ak_esc_bridge_t *bridge,
+                      unsigned sense_phase);
 void rig_run_ms(rig_t *r, unsigned ms);
 /* Zero throttle long enough to arm. */
 void rig_arm(rig_t *r);

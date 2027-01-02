@@ -155,11 +155,8 @@ static void hal_dshot_reply(void *ctx, uint32_t levels, uint32_t bit_hz)
     }
 }
 
-void rig_init(rig_t *r, const motor_t *m, const ak_esc_config_t *cfg)
+void rig_init_plant(rig_t *r, const motor_t *m)
 {
-    const ak_esc_hal_t hal = {r, hal_set_bridge, hal_bemf_select,
-                              hal_timer_start, hal_dshot_reply};
-
     memset(r, 0, sizeof(*r));
     r->m = *m;
     r->supply_v = m->supply_v;
@@ -170,6 +167,14 @@ void rig_init(rig_t *r, const motor_t *m, const ak_esc_config_t *cfg)
     r->sense_on = 1;
     r->bemf_every = 2u;
     r->now = 0xFFF00000u; /* so the 32-bit clock wraps during the run */
+}
+
+void rig_init(rig_t *r, const motor_t *m, const ak_esc_config_t *cfg)
+{
+    const ak_esc_hal_t hal = {r, hal_set_bridge, hal_bemf_select,
+                              hal_timer_start, hal_dshot_reply};
+
+    rig_init_plant(r, m);
     (void)ak_esc_init(&r->esc, cfg, &hal);
 }
 
@@ -295,6 +300,14 @@ PLANT_UNCHECKED static double plant_step(rig_t *r)
     }
 
     return v[r->sense_phase] - (v[0] + v[1] + v[2]) / 3.0;
+}
+
+double rig_step_plant(rig_t *r, const ak_esc_bridge_t *bridge,
+                      unsigned sense_phase)
+{
+    r->bridge = *bridge;
+    r->sense_phase = sense_phase;
+    return plant_step(r);
 }
 
 static void send_frame(rig_t *r)
