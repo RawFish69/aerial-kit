@@ -155,8 +155,12 @@ class SimulatedIns:
         self.baro_updates = 0
         return self._estimate(truth)
 
-    def update(self, truth: SimState) -> SimState:
-        """Advance to ``truth.t`` and return the estimated state."""
+    def update(self, truth: SimState, *, gps_available: bool = True) -> SimState:
+        """Advance to ``truth.t`` and return the estimated state.
+
+        Pass ``gps_available=False`` to simulate a temporary GPS dropout without
+        queuing missed fixes when reception returns.
+        """
         if self._prev is None:
             return self.reset(truth)
         s = self.sensors
@@ -176,9 +180,10 @@ class SimulatedIns:
 
         position = np.asarray(truth.position, dtype=float)
         if t + 1e-9 >= self._next_gps:
-            noise = self._rng.normal(0.0, 1.0, size=3) * np.array([s.gps_sigma_xy_m, s.gps_sigma_xy_m, s.gps_sigma_z_m])
-            self.filter.update_gps(position + noise)
-            self.gps_updates += 1
+            if gps_available:
+                noise = self._rng.normal(0.0, 1.0, size=3) * np.array([s.gps_sigma_xy_m, s.gps_sigma_xy_m, s.gps_sigma_z_m])
+                self.filter.update_gps(position + noise)
+                self.gps_updates += 1
             self._next_gps += 1.0 / s.gps_rate_hz
             if self._next_gps <= t:  # a step longer than the GPS period
                 self._next_gps = t + 1.0 / s.gps_rate_hz
