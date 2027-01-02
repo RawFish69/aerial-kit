@@ -3,6 +3,8 @@
 #include <Wire.h>
 #include <stdarg.h>
 
+#include "aerialkit_diag_checks.h"
+
 namespace {
 
 constexpr uint8_t kFemTxEnable = 6;
@@ -27,6 +29,8 @@ constexpr uint8_t kLedBrightness = 26;  // 10% of 255
 HardwareSerial uart0(0);
 uint16_t radioVersion = 0;
 bool radioSpiOk = false;
+AerialKitPinIsolation busyDio1Isolation = AerialKitPinIsolation::Indeterminate;
+bool diagOverallPass = false;
 
 void forceRfShutdown()
 {
@@ -34,6 +38,39 @@ void forceRfShutdown()
     digitalWrite(kFemTxEnable, LOW);
     pinMode(kFemRxEnable, OUTPUT);
     digitalWrite(kFemRxEnable, LOW);
+}
+
+AerialKitPinPairProbe probePinPair(uint8_t pinA, uint8_t pinB)
+{
+    AerialKitPinPairProbe probe = {};
+
+    pinMode(pinA, INPUT_PULLUP);
+    pinMode(pinB, INPUT_PULLUP);
+    delayMicroseconds(200);
+    probe.a_both_up = digitalRead(pinA) == HIGH;
+    probe.b_both_up = digitalRead(pinB) == HIGH;
+
+    pinMode(pinA, INPUT_PULLDOWN);
+    pinMode(pinB, INPUT_PULLDOWN);
+    delayMicroseconds(200);
+    probe.a_both_down = digitalRead(pinA) == HIGH;
+    probe.b_both_down = digitalRead(pinB) == HIGH;
+
+    pinMode(pinA, INPUT_PULLUP);
+    pinMode(pinB, INPUT_PULLDOWN);
+    delayMicroseconds(200);
+    probe.a_when_a_up_b_down = digitalRead(pinA) == HIGH;
+    probe.b_when_a_up_b_down = digitalRead(pinB) == HIGH;
+
+    pinMode(pinA, INPUT_PULLDOWN);
+    pinMode(pinB, INPUT_PULLUP);
+    delayMicroseconds(200);
+    probe.a_when_a_down_b_up = digitalRead(pinA) == HIGH;
+    probe.b_when_a_down_b_up = digitalRead(pinB) == HIGH;
+
+    pinMode(pinA, INPUT);
+    pinMode(pinB, INPUT);
+    return probe;
 }
 
 void report(const char *fmt, ...)
@@ -150,34 +187,93 @@ void runHardwareDiagnostic()
            digitalRead(35), digitalRead(36), digitalRead(37), digitalRead(38));
 
     digitalWrite(kFemTxEnable, HIGH);
-    report("DIAG fem txen_high readback=%u", digitalRead(kFemTxEnable));
+    const bool femTxenOk = digitalRead(kFemTxEnable) == HIGH;
+    report("DIAG fem txen_high readback=%u", femTxenOk ? 1U : 0U);
     digitalWrite(kFemTxEnable, LOW);
     digitalWrite(kFemRxEnable, HIGH);
-    report("DIAG fem rxen_high readback=%u", digitalRead(kFemRxEnable));
+    const bool femRxenOk = digitalRead(kFemRxEnable) == HIGH;
+    report("DIAG fem rxen_high readback=%u", femRxenOk ? 1U : 0U);
     digitalWrite(kFemRxEnable, LOW);
     forceRfShutdown();
+    const bool femShutdownOk =
+        digitalRead(kFemTxEnable) == LOW && digitalRead(kFemRxEnable) == LOW;
     report("DIAG fem txen=%u rxen=%u final=shutdown",
            digitalRead(kFemTxEnable), digitalRead(kFemRxEnable));
 
+    // Probe BUSY/DIO1 isolation with weak internal pulls while SX1280 is held
+    // in reset so a board-level bridge (as seen on defective board C) is caught
+    // without driving push-pull contention.
     digitalWrite(kRadioReset, LOW);
     delay(10);
+    const AerialKitPinPairProbe busyDio1Probe =
+        probePinPair(kRadioDio1, kRadioBusy);
+    busyDio1Isolation = aerialkit_classify_pin_pair(busyDio1Probe);
+    report("DIAG radio_pin_isolation busy_dio1=%s up=%u,%u down=%u,%u ab=%u,%u ba=%u,%u",
+           aerialkit_pin_isolation_name(busyDio1Isolation),
+           busyDio1Probe.a_both_up ? 1U : 0U,
+           busyDio1Probe.b_both_up ? 1U : 0U,
+           busyDio1Probe.a_both_down ? 1U : 0U,
+           busyDio1Probe.b_both_down ? 1U : 0U,
+           busyDio1Probe.a_when_a_up_b_down ? 1U : 0U,
+           busyDio1Probe.b_when_a_up_b_down ? 1U : 0U,
+           busyDio1Probe.a_when_a_down_b_up ? 1U : 0U,
+           busyDio1Probe.b_when_a_down_b_up ? 1U : 0U);
+
     digitalWrite(kRadioReset, HIGH);
     delay(30);
     const bool notBusy = waitRadioNotBusy();
     radioVersion = static_cast<uint16_t>(readRadioRegister(0x0153) << 8) |
                    readRadioRegister(0x0154);
     radioSpiOk = notBusy && radioVersion != 0x0000 && radioVersion != 0xFFFF;
+    const bool radioBusyIdleLow = digitalRead(kRadioBusy) == LOW;
+    const bool radioDio1IdleLow = digitalRead(kRadioDio1) == LOW;
     report("DIAG sx1280 spi=%s version=0x%04X busy=%u dio1=%u",
            radioSpiOk ? "ok" : "failed",
            radioVersion,
-           digitalRead(kRadioBusy),
-           digitalRead(kRadioDio1));
+           radioBusyIdleLow ? 0U : 1U,
+           radioDio1IdleLow ? 0U : 1U);
+
+    const AerialKitPinIsolation j5_35_36 =
+        aerialkit_classify_pin_pair(probePinPair(35, 36));
+    const AerialKitPinIsolation j5_36_37 =
+        aerialkit_classify_pin_pair(probePinPair(36, 37));
+    const AerialKitPinIsolation j5_37_38 =
+        aerialkit_classify_pin_pair(probePinPair(37, 38));
+    const bool j5AllIsolated =
+        j5_35_36 == AerialKitPinIsolation::Ok &&
+        j5_36_37 == AerialKitPinIsolation::Ok &&
+        j5_37_38 == AerialKitPinIsolation::Ok;
+    report("DIAG j5_pin_isolation p35_36=%s p36_37=%s p37_38=%s status=%s",
+           aerialkit_pin_isolation_name(j5_35_36),
+           aerialkit_pin_isolation_name(j5_36_37),
+           aerialkit_pin_isolation_name(j5_37_38),
+           j5AllIsolated ? "ok" : "fault");
 
     testI2c("j3", kI2cSda, kI2cScl);
 
     neopixelWrite(kLedData, kLedBrightness, 0, 0);
     report("DIAG ws2812 gpio21=red at %u/255", kLedBrightness);
     forceRfShutdown();
+
+    const AerialKitDiagSummaryInputs summary = {
+        femTxenOk,
+        femRxenOk,
+        femShutdownOk,
+        radioSpiOk,
+        radioVersion,
+        radioBusyIdleLow,
+        radioDio1IdleLow,
+        busyDio1Isolation,
+        j5AllIsolated,
+    };
+    diagOverallPass = aerialkit_diag_overall_pass(summary);
+    report("DIAG summary overall=%s fem=%s spi=%s version=0x%04X busy_dio1=%s j5=%s",
+           diagOverallPass ? "PASS" : "FAIL",
+           (femTxenOk && femRxenOk && femShutdownOk) ? "ok" : "failed",
+           radioSpiOk ? "ok" : "failed",
+           radioVersion,
+           aerialkit_pin_isolation_name(busyDio1Isolation),
+           j5AllIsolated ? "ok" : "fault");
 }
 
 }  // namespace
