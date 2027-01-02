@@ -3,17 +3,23 @@
     python examples/showcase/forest_flight.py
 
 A* (``sim_py.planner``) finds a route between the trunks, the route becomes a
-minimum-snap trajectory, and the geometric SE(3) controller flies it on the
-MuJoCo multirotor backend (rotor thrusts, motor lag, drag). The blue dashes are
-the planned trajectory and the orange line is where the simulated quad went.
-The trees exist for the planner and the picture, not for the physics, so the
-run stops with an error if the flown path ever comes within a rotor's reach of
-a crown.
+minimum-snap trajectory, and the full-dynamics nonlinear MPC
+(``NMPCController``, iLQR over collective thrust and body rates with
+nose-forward yaw tracking) flies it on the MuJoCo multirotor backend (rotor
+thrusts, motor lag, drag). The blue dashes are the planned trajectory and the
+orange line is where the simulated quad went. The trees exist for the planner
+and the picture, not for the physics, so the run stops with an error if the
+flown path ever comes within a rotor's reach of a crown.
 
 Writes ``docs/showcase/forest_flight.webp`` (still) and ``forest_flight_loop.webp``.
 """
 
 from __future__ import annotations
+
+import os
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import argparse
 import math
@@ -31,7 +37,8 @@ if str(REPO) not in sys.path:
 
 from aerial_kit.airframes.multirotor_specs import load_multirotor_spec  # noqa: E402
 from aerial_kit.airframes.multirotor_specs.mjcf import multirotor_mjcf  # noqa: E402
-from aerial_kit.controllers.geometric import GeometricController, GeometricGains  # noqa: E402
+from aerial_kit.controllers.nmpc import NMPCController, NMPCGains  # noqa: E402
+from aerial_kit.dynamics.rotations import quat_to_rotmat, yaw_of  # noqa: E402
 from aerial_kit.sim.terrain import CylinderObstacle  # noqa: E402
 from aerial_kit.trajectory.min_snap import Limits, MinSnapTrajectory, thin_waypoints  # noqa: E402
 from aerial_kit.types import SimState, Waypoint  # noqa: E402
@@ -106,16 +113,49 @@ class Flight:
         v = self.velocity[max(0, i - half):i + half + 1].sum(axis=0)
         return math.atan2(v[1], v[0])
 
+    def yaw_error_deg(self, min_speed_mps: float = 0.5) -> np.ndarray:
+        """Signed nose-to-velocity heading error (deg) where horizontal speed exceeds ``min_speed_mps``."""
+        speed_xy = np.hypot(self.velocity[:, 0], self.velocity[:, 1])
+        indices = np.flatnonzero(speed_xy > min_speed_mps)
+        errors = np.empty(indices.size, dtype=float)
+        for out_k, idx in enumerate(indices):
+            nose = yaw_of(quat_to_rotmat(self.quat[idx]))
+            course = math.atan2(float(self.velocity[idx, 1]), float(self.velocity[idx, 0]))
+            errors[out_k] = math.degrees(math.atan2(math.sin(nose - course), math.cos(nose - course)))
+        return errors
+
 
 def fly(trajectory: MinSnapTrajectory, seconds: float | None = None) -> Flight:
     spec = load_multirotor_spec(AIRFRAME)
     backend = MujocoMultirotorBackend()
+    init_dir = trajectory.waypoints[1] - trajectory.waypoints[0]
+    yaw0 = math.atan2(float(init_dir[1]), float(init_dir[0]))
+    q0 = np.array([math.cos(0.5 * yaw0), 0.0, 0.0, math.sin(0.5 * yaw0)])
     backend.reset(SimState(position=trajectory.waypoints[0], velocity=np.zeros(3),
-                           attitude_quat=np.array([1.0, 0.0, 0.0, 0.0]), body_rates=np.zeros(3)),
+                           attitude_quat=q0, body_rates=np.zeros(3)),
                   {}, {"simulation": {"mujoco_multirotor": {"airframe": AIRFRAME}}})
     inertia = tuple(float(v) for v in spec.inertia_diag)
-    controller = GeometricController(
-        GeometricGains(mass_kg=spec.total_mass_kg, inertia_kgm2=inertia, omega_pos=4.0, omega_att=16.0),
+    controller = NMPCController(
+        NMPCGains(
+            mass_kg=spec.total_mass_kg,
+            inertia_kgm2=inertia,
+            k_rate=24.0,
+            k_att=10.0,
+            dt=0.04,
+            horizon=16,
+            q_pos=40.0,
+            q_vel=4.0,
+            q_tilt=0.4,
+            q_yaw=100.0,
+            r_thrust=0.02,
+            r_rate=0.08,
+            r_yaw_rate=0.03,
+            max_tilt_deg=65.0,
+            thrust_max=34.0,
+            rate_max_xy=7.0,
+            rate_max_z=6.0,
+            max_iter=6,
+        ),
         reference=trajectory.as_reference("velocity"))
     adr = [int(backend._model.jnt_qposadr[backend._mujoco.mj_name2id(
         backend._model, backend._mujoco.mjtObj.mjOBJ_JOINT, f"{r.name}_rotor_joint")]) for r in spec.rotors]
@@ -221,8 +261,11 @@ def build(still: bool = True, width: int = 1920, height: int = 1080):
     xml, files = world_xml(terrain, geoms + path_lines(planned, flight, i, still), body,
                            tree_assets + assets, width, height, sun=(0.22, -0.36, -0.80), gain=1.22)
     studio = Studio(xml, files, terrain, width, height)
+    yaw_err = flight.yaw_error_deg()
     stats = dict(clearance=margin, length=float(np.linalg.norm(np.diff(planned, axis=0), axis=1).sum()),
                  error=float(np.linalg.norm(flight.position - flight.reference, axis=1).max()),
+                 yaw_rms=float(np.sqrt(np.mean(yaw_err ** 2))) if yaw_err.size else 0.0,
+                 yaw_max=float(np.abs(yaw_err).max()) if yaw_err.size else 0.0,
                  trees=len(trees), duration=trajectory.duration)
     return studio, flight, i, stats
 
@@ -257,7 +300,9 @@ def main() -> None:
 
     studio, flight, i, stats = build(still=True)
     print(f"{stats['trees']} trees, route {stats['length']:.1f} m in {stats['duration']:.1f} s, "
-          f"tracking error up to {stats['error']:.2f} m, rotor clearance {stats['clearance']:.2f} m")
+          f"tracking error up to {stats['error']:.2f} m, "
+          f"yaw error {stats['yaw_rms']:.2f} deg RMS ({stats['yaw_max']:.2f} deg max), "
+          f"rotor clearance {stats['clearance']:.2f} m")
     pose(studio, flight, i)
     save_still(studio.render(chase(flight, i)), "forest_flight", args.out)
     if args.stills_only:

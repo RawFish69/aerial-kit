@@ -33,7 +33,7 @@ rendering pipeline:
 | `twin_turn.py` | **AK W2 Mk1** (240 mm twin-pusher CAD wing; `--wing single` for **AK W1 Mk1** 434 mm single wing), L1/TECS 3D alpine mountain-forest figure-8 with symmetric ±60° left/right bank reversals and 21 m canyon dive | `twin_turn_loop.webp` (`--still` adds `twin_turn.webp`) |
 | `quad_racing.py` | **AK Q5 Mk1** (5" deadcat FPV quad, `dc5` CAD visual mesh, `fpv_quad_5in` physics), A* gate/slalom route, 3-lap periodic minimum-snap trajectory, nonlinear MPC (NMPC) control | `quad_racing_loop.webp` (`--still` adds `quad_racing.webp`) |
 | `single_climb.py` | **AK W1 Mk1** (434 mm single-pusher wing), L1/TECS, climbing helix | `single_climb.webp` |
-| `forest_flight.py` | 5" quad, A* conifer route, minimum-snap trajectory, geometric SE(3) control | `forest_flight.webp`, `forest_flight_loop.webp` |
+| `forest_flight.py` | 5" quad, A* conifer route, minimum-snap trajectory, nonlinear MPC (NMPC) with nose-forward yaw tracking | `forest_flight.webp`, `forest_flight_loop.webp` |
 
 Output goes to `docs/showcase/` (`--out DIR` writes elsewhere). Looping clips
 are 960x540 animated WebP kept under 4.6 MB for fast GitHub README loading;
