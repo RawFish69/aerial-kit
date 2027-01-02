@@ -166,6 +166,86 @@ ample margin. On `STM32G071` (64 MHz), 1365 insns (~42.7 µs at 2 CPI under
 DShot300, a fused 16-bit edge decoder / `-O2` hot-path compile, and DWT/GPIO
 timing on silicon.
 
+## Wave 4 bring-up init, NVIC table, and standalone ELF link footprint
+
+`include/ak_esc_stm32_boot.h` and `src/ak_esc_stm32_boot.c` add CMSIS-free
+RCC/PWR/FLASH/GPIO/SCB/NVIC bring-up, reset-safe power-stage startup, and the
+vector table (`Reset_Handler`, `Default_Handler`, and active ESC IRQ entries).
+Minimal linker scripts live in `linker/stm32g431.ld` (128 KB flash, 32 KB
+SRAM) and `linker/stm32g071.ld` (128 KB flash, 36 KB SRAM; 32 KB with parity),
+each enforcing a 2 KB minimum stack-headroom `ASSERT`. Default pin assignments
+and `G071` `DMAMUX1` request IDs in `tools/link_check_main.c` are illustrative
+bring-up placeholders; no ESC schematic or PCB pinout is fixed in this
+repository.
+
+**Status: simulated and link-verified only — not yet flashed or run on
+hardware.**
+
+### Reset-safe power-stage startup sequence
+
+1. **FET pins forced LOW before TIM1 or PLL:** `ak_esc_stm32_boot_gpio_safe_init()`
+   enables GPIO port clocks first and drives all 6 FET pins via `BSRR` reset
+   (LOW), push-pull (`OTYPER=0`), internal pull-down (`PUPDR=2`), and GPIO
+   output mode (`MODER=1`) strictly before enabling `TIM1`'s clock or locking
+   the PLL.
+2. **Hardware break active before AF muxing:** `BKIN` and `BKIN2` are muxed to
+   `TIM1` AF with fail-safe internal pull toward the asserted break polarity
+   (pull-up for active-high, pull-down for active-low). Peripheral clocks are
+   then enabled and `TIM1` is locked with `BKE=1`, `BK2E=1`, `OSSI=1`, `OSSR=1`,
+   `MOE=0`, and `AOE=0`. `AOE` is never set anywhere.
+3. **Clocks and bounded polls:** `ak_esc_stm32_boot_clocks_init()` enables `PWR`
+   Range 1 (plus `PWR_CR5.R1MODE=0` boost mode on `G431` for 170 MHz), raises
+   `FLASH_ACR` wait states (`4 WS` + prefetch/`ICEN`/`DCEN` on `G431`, `2 WS` +
+   prefetch/`ICEN` on `G071`) strictly before switching `SYSCLK` to the HSI16
+   PLL (`16 / 4 * 85 / 2 = 170 MHz` on `G431`, `16 / 1 * 8 / 2 = 64 MHz` on
+   `G071`), and returns `-1` on any poll timeout without switching `SYSCLK`.
+4. **Gated PWM pin muxing:** `ak_esc_stm32_boot_pwm_pins_enable_af()` refuses to
+   switch the 6 FET pins to `TIM1` AF unless `BKE=1`, `BK2E=1`, `OSSI=1`,
+   `OSSR=1`, `AOE=0`, `MOE=0`, and `TIM1_CCER=0`.
+
+### NVIC priority hierarchy (`ak_esc_stm32_boot_nvic_init()`)
+
+All NVIC/SCB accesses use 32-bit aligned word transfers (mandatory on
+Cortex-M0+). `G071` rejects DMA channel pairs that share an NVIC IRQ line
+(`ch1/ch2` share IRQ 10; `ch3..6` share IRQ 11) so DShot and ADC sense never
+collapse onto one priority.
+
+| Domain | `STM32G431` (`PRIGROUP=5`, 2:2 split) | `STM32G071` (2-bit fixed levels) |
+| --- | --- | --- |
+| Fault (highest) | `TIM1_BRK_TIM15` (IRQ 24): preempt 0, sub 0 | `TIM1_BRK_UP_TRG_COM` (IRQ 13): level 0 |
+| Fast — comm | `TIM1_TRG_COM_TIM17` (26), `TIM2` (28), `COMP1_2_3` (64): preempt 1, sub 1 | `TIM1_CC` (14), `TIM2` (15), `ADC1_COMP` (12): level 1 |
+| Fast — sense | `DMA1` ADC ch (11+ch), `ADC1_2` (18): preempt 1, sub 2 | `DMA1` ADC ch (IRQ 10 for ch1): level 1 |
+| Fast — tick | `TIM1_UP_TIM16` (25), `TIM6_DAC` (54): preempt 1, sub 3 | `TIM6_DAC_LPTIM1` (17): level 1 |
+| DShot (lowest) | `TIM3` (29), `DMA1` DShot ch (11+ch): preempt 2, sub 0 | `TIM3` (16), `DMA1` DShot ch (IRQ 9 for ch0): level 2 |
+
+On `STM32G071`, `TIM1_BRK`, `TIM1_UP`, and `TIM1_COM` share IRQ 13, so
+`ak_esc_stm32_boot_g071_tim1_irq_dispatch()` services `BIF`/`B2IF` directly at
+priority 0, masks `UIE`/`COMIE`, records deferred flags under a brief `PRIMASK`
+critical section (avoiding `__atomic_*` libatomic calls absent on ARMv6-M),
+and pends `TIM6_DAC_LPTIM1` (IRQ 17, priority 1) via `NVIC_ISPR` so `ak_esc_t`
+stays strictly single-threaded. `tests/test_stm32_boot.c` verifies all register
+writes, sequencing, timeout paths, AF-enable guards, NVIC word alignment,
+priority ordering, and `G071` IRQ 13 deferral against an ordered mock trace.
+
+### Standalone linked ELF footprint (`make -C firmware/esc link-check`)
+
+Linked with `arm-none-eabi-gcc` 13.3.1 (`-Os -mthumb -ffreestanding
+-fno-builtin -nostdlib -Wl,--gc-sections -Wl,--no-undefined` + `-lgcc`, zero
+warnings, zero undefined symbols) using `tools/link_check_main.c` as the entry
+point pulling in `ak_esc.c`, `ak_esc_dshot.c`, `ak_esc_mailbox.c`,
+`ak_esc_port.c`, `ak_esc_stm32.c`, and `ak_esc_stm32_boot.c`. Simulated /
+link-verified only; not yet flashed on hardware.
+
+| Section / Total | `ak_esc_g071.elf` (`STM32G071`, M0+) | `ak_esc_g431.elf` (`STM32G431`, M4) |
+| --- | ---: | ---: |
+| `.isr_vector` | 192 B | 472 B |
+| `.text` | 11768 B | 10280 B |
+| `.rodata` | 340 B | 340 B |
+| `.data` | 0 B | 0 B |
+| `.bss` | 808 B | 804 B |
+| **Flash total** (`.isr_vector` + `.text` + `.rodata` + `.data`) | **12300 B** (9.4% of 128 KB) | **11092 B** (8.5% of 128 KB) |
+| **RAM total** (`.data` + `.bss`) | **808 B** (2.2% of 36 KB; 2.5% of 32 KB w/ parity) | **804 B** (2.5% of 32 KB) |
+
 ## State machine
 
 | State | Bridge | Leaves when |
