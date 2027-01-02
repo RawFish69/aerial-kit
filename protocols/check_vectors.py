@@ -176,24 +176,65 @@ def check_mavlink(document: dict[str, object]) -> None:
 def reassemble(segments: list[bytes]) -> bytes:
     by_sequence = {}
     total = None
+    last_sequence = None
+    saw_first = False
     for segment in segments:
+        assert len(segment) >= 5
         assert segment[0] == 0xA1
-        assert total is None or segment[3] == total
-        total = segment[3]
-        sequence = segment[2] & 0x3F
+        seg_total = int.from_bytes(segment[3:5], "big")
+        assert total is None or seg_total == total
+        total = seg_total
+        flags = segment[2]
+        sequence = flags & 0x3F
+        if flags & 0x40:
+            assert sequence == 0
+            saw_first = True
+        if flags & 0x80:
+            assert last_sequence is None or last_sequence == sequence
+            last_sequence = sequence
         assert sequence not in by_sequence
-        by_sequence[sequence] = segment[4:]
+        by_sequence[sequence] = segment[5:]
     assert by_sequence
-    assert 0 in by_sequence
-    assert max(by_sequence) == len(by_sequence) - 1
+    assert saw_first and 0 in by_sequence
+    assert last_sequence is not None
+    assert max(by_sequence) == last_sequence == len(by_sequence) - 1
     output = b"".join(by_sequence[index] for index in range(len(by_sequence)))
     assert len(output) == total
     return output
 
 
+def extract_msp_tunnel_segment(raw: bytes, frame_type: int) -> bytes:
+    payload = raw[3:-1]
+    assert len(payload) >= 6
+    msp = payload[2:]
+    if frame_type == 0x7A:
+        assert payload[:2] == b"\xC8\xEA"
+        assert msp[0] == 0x50
+        assert int.from_bytes(msp[2:4], "little") == 0x4B
+        length = int.from_bytes(msp[4:6], "little")
+        assert len(msp) == 6 + length + 1
+        assert crc8_dvb_s2(msp[1:-1]) == msp[-1]
+        return msp[6:-1]
+    if frame_type == 0x7B:
+        assert payload[:2] == b"\xEA\xC8"
+        assert msp[0] == 0x30
+        length = msp[1]
+        assert msp[2] == 0x4B
+        assert len(msp) == length + 3
+        assert crc8_dvb_s2(msp[1:-1]) == msp[-1]
+        return msp[3:-1]
+    raise AssertionError(f"unexpected tunnel frame type 0x{frame_type:02x}")
+
+
 def check_tunnel(document: dict[str, object]) -> None:
     assert document["schema_version"] == 1
     assert document["protocol"] == "akp-over-crsf"
+    tunnel = document["tunnel"]
+    assert tunnel["header_bytes"] == 5
+    assert tunnel["total_length_bytes"] == 2
+    assert tunnel["msp_function"] == 0x4B
+    assert tunnel["uplink_max_chunk_bytes"] == 3
+    assert tunnel["downlink_max_chunk_bytes"] == 49
     for case in document["cases"]:
         segments = [bytes.fromhex(item) for item in case["segments_hex"]]
         frames = [bytes.fromhex(item) for item in case["crsf_frames_hex"]]
@@ -204,7 +245,7 @@ def check_tunnel(document: dict[str, object]) -> None:
             assert raw[1] == len(raw) - 2
             assert raw[2] == frame_type
             assert raw[-1] == crc8_dvb_s2(raw[2:-1])
-            assert segment in raw
+            assert extract_msp_tunnel_segment(raw, frame_type) == segment
         if "expected_error" in case:
             selected = [segments[index] for index in case["delivery_order"]]
             try:

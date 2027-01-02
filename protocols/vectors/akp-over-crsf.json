@@ -4,21 +4,25 @@
       "akp_hex": "aa550101009dc8",
       "crsf_frame_types": [
         122,
+        122,
         122
       ],
       "crsf_frames_hex": [
-        "c80c7aeac8a1074007aa55010137",
-        "c80b7aeac8a1078107009dc893"
+        "c8137ac8ea50004b000800a107400007aa5501b825",
+        "c8137ac8ea50004b000800a10701000701009d0b25",
+        "c8117ac8ea50004b000600a107820007c863c7"
       ],
       "delivery_order": [
-        1,
-        0
+        2,
+        0,
+        1
       ],
       "name": "hello_uplink_reassembled_out_of_order",
       "reassembled_hex": "aa550101009dc8",
       "segments_hex": [
-        "a1074007aa550101",
-        "a1078107009dc8"
+        "a107400007aa5501",
+        "a10701000701009d",
+        "a107820007c8"
       ],
       "session": 7
     },
@@ -28,7 +32,7 @@
         123
       ],
       "crsf_frames_hex": [
-        "ea0f7bc8eaa107c007aa550101009dc8a2"
+        "c8147beac8300d4ba107c00007aa550101009dc8d14d"
       ],
       "delivery_order": [
         0
@@ -36,28 +40,58 @@
       "name": "hello_downlink_single_frame",
       "reassembled_hex": "aa550101009dc8",
       "segments_hex": [
-        "a107c007aa550101009dc8"
+        "a107c00007aa550101009dc8"
       ],
       "session": 7
+    },
+    {
+      "akp_hex": "aa5501875c00d00700000000c80000000000000000000000000000000000000000000000000000000000000000003c02d000000000000000005a00baff0b00d300e90001010101017b093d002efb370208000cde38f909f503817f733e1a807febe445",
+      "crsf_frame_types": [
+        123,
+        123,
+        123
+      ],
+      "crsf_frames_hex": [
+        "c83e7beac830374ba108400063aa5501875c00d00700000000c80000000000000000000000000000000000000000000000000000000000000000003c02d036d4",
+        "c83e7beac830374ba10801006300000000000000005a00baff0b00d300e90001010101017b093d002efb370208000cde38f909f503817f733e1a807febe4fdd4",
+        "c80e7beac830074ba1088200634565f9"
+      ],
+      "delivery_order": [
+        2,
+        0,
+        1
+      ],
+      "name": "log_get_downlink_multi_frame",
+      "reassembled_hex": "aa5501875c00d00700000000c80000000000000000000000000000000000000000000000000000000000000000003c02d000000000000000005a00baff0b00d300e90001010101017b093d002efb370208000cde38f909f503817f733e1a807febe445",
+      "segments_hex": [
+        "a108400063aa5501875c00d00700000000c80000000000000000000000000000000000000000000000000000000000000000003c02d0",
+        "a10801006300000000000000005a00baff0b00d300e90001010101017b093d002efb370208000cde38f909f503817f733e1a807febe4",
+        "a10882006345"
+      ],
+      "session": 8
     },
     {
       "akp_hex": "aa550101009dc8",
       "crsf_frame_types": [
         122,
+        122,
         122
       ],
       "crsf_frames_hex": [
-        "c80c7aeac8a1074007aa55010137",
-        "c80b7aeac8a1078107009dc893"
+        "c8137ac8ea50004b000800a107400007aa5501b825",
+        "c8137ac8ea50004b000800a10701000701009d0b25",
+        "c8117ac8ea50004b000600a107820007c863c7"
       ],
       "delivery_order": [
-        1
+        1,
+        2
       ],
       "expected_error": "missing-first-segment",
       "name": "lost_first_segment",
       "segments_hex": [
-        "a1074007aa550101",
-        "a1078107009dc8"
+        "a107400007aa5501",
+        "a10701000701009d",
+        "a107820007c8"
       ],
       "session": 7
     }
@@ -66,11 +100,13 @@
   "schema_version": 1,
   "source": {
     "akp": "firmware/src/core/ak_proto.h",
-    "crsf": "ExpressLRS 4.1.0 src/include/crsf_protocol.h MSP frame types"
+    "crsf": "ExpressLRS 4.1.0 src/include/crsf_protocol.h MSP frame types",
+    "tunnel": "firmware/src/core/ak_crsf_tunnel.c and aerial_kit/comms/crsf/tunnel.py"
   },
   "tunnel": {
-    "downlink_max_chunk_bytes": 54,
-    "forwarding_status": "candidate; verify TX/RX MSP forwarding before Phase 5 lands",
+    "downlink_max_chunk_bytes": 49,
+    "forwarding_status": "verified; MSP fn 0x4B uplink (3B) and downlink (49B)",
+    "header_bytes": 5,
     "header_fields": [
       "magic",
       "session",
@@ -78,13 +114,15 @@
       "total_length"
     ],
     "magic": 161,
+    "msp_function": 75,
     "seq_flags": {
       "first": 64,
       "last": 128,
       "sequence_mask": 63
     },
     "session_bytes": 1,
-    "total_length_bytes": 1,
-    "uplink_max_chunk_bytes": 4
+    "total_length_bytes": 2,
+    "total_length_endian": "big",
+    "uplink_max_chunk_bytes": 3
   }
 }

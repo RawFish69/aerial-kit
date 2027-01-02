@@ -49,9 +49,13 @@ AKP_VERSION = 1
 AKP_RESPONSE_BIT = 0x80
 
 TUNNEL_MAGIC = 0xA1
+TUNNEL_HEADER_BYTES = 5
 TUNNEL_FIRST = 0x40
 TUNNEL_LAST = 0x80
 TUNNEL_SEQUENCE_MASK = 0x3F
+TUNNEL_UPLINK_CHUNK = 3
+TUNNEL_DOWNLINK_CHUNK = 49
+TUNNEL_MSP_FUNCTION = 0x4B
 
 
 def crc8_dvb_s2(data: bytes) -> int:
@@ -236,7 +240,7 @@ def akp_frame(command: int, payload: bytes = b"") -> bytes:
 COMMANDS: dict[int, tuple[str, bytes, dict[str, object], bool]] = {
     0x01: ("hello", b"", {}, False),
     0x02: ("param_get", bytes((0,)), {"index": 0}, False),
-    0x03: ("param_set", bytes((0,)) + b"0.250\0", {"index": 0, "value": "0.250"}, True),
+    0x03: ("param_set", bytes((0,)) + b"0.250", {"index": 0, "value": "0.250"}, True),
     0x04: ("param_save", b"", {}, True),
     0x05: ("status", b"", {}, False),
     0x06: ("log_info", b"", {}, False),
@@ -290,6 +294,7 @@ def akp_vectors() -> dict[str, object]:
         ("param_get_refused", "param_get_past_end"),
         ("param_set_refused", "param_set_refused"),
         ("param_save", "param_save"),
+        ("log_get", "log_get_0"),
         ("telemetry_refused", "telemetry_rate"),
     ):
         item = frames[key]
@@ -312,6 +317,94 @@ def akp_vectors() -> dict[str, object]:
             "write": False,
         })
 
+    arm_flags = (1 << 5) | (1 << 7) | (1 << 10)
+    status_arm_payload = struct.pack(
+        "<BBBBhhhiiBBBBIBBh",
+        0, 1, 3, 12,
+        125, -40, 900,
+        473_977_000, 85_440_000,
+        0, 0, 0, 0,
+        arm_flags, 1, 42, 31,
+    )
+    cases.append({
+        "name": "reply_status_arm_flags",
+        "command": 0x85,
+        "response": True,
+        "raw_hex": akp_frame(0x85, status_arm_payload).hex(),
+        "payload_hex": status_arm_payload.hex(),
+        "decoded": {
+            "flight_state": 0,
+            "link_live": 1,
+            "gps_fix_type": 3,
+            "gps_satellites": 12,
+            "roll_deg": 12.5,
+            "pitch_deg": -4.0,
+            "yaw_deg": 90.0,
+            "lat": 47.3977,
+            "lon": 8.544,
+            "motors": [0, 0, 0, 0],
+            "arm_flags": arm_flags,
+            "arm_requested": True,
+            "arm_throttle_pct": 42,
+            "arm_tilt_deg": 31,
+            "arm_reasons": ["throttle", "not level", "controller"],
+        },
+        "write": False,
+    })
+
+    log_info_payload = struct.pack("<H", 6)
+    cases.append({
+        "name": "reply_log_info",
+        "command": 0x86,
+        "response": True,
+        "raw_hex": akp_frame(0x86, log_info_payload).hex(),
+        "payload_hex": log_info_payload.hex(),
+        "decoded": {"count": 6},
+        "write": False,
+    })
+
+    log_v5_record = (
+        struct.pack("<I", 2000)
+        + struct.pack("<3h", 0, 200, 0)
+        + struct.pack("<3h", 0, 0, 0)
+        + struct.pack("<3h", 0, 0, 0)
+        + struct.pack("<i", 0)
+        + struct.pack("<4h", 0, 0, 0, 0)
+        + struct.pack("<3b", 0, 0, 0)
+        + bytes((0, 0, 0, 60, 2, 0xD0))
+        + struct.pack("<2i", 0, 0)
+        + struct.pack("<3h", 90, -70, 11)
+        + struct.pack("<3H", 211, 233, 257)
+        + bytes((1, 1, 1))
+        + struct.pack("<I", 4_000_123)
+        + struct.pack("<3h", -1234, 567, 8)
+        + struct.pack("<9b", 12, -34, 56, -7, 9, -11, 3, -127, 127)
+        + struct.pack("<H", 15_987)
+        + bytes((2 | (6 << 2),))
+        + struct.pack("<3b", -128, 127, -21)
+    )
+    log_get_payload = bytes((0,)) + log_v5_record
+    cases.append({
+        "name": "reply_log_get",
+        "command": 0x87,
+        "response": True,
+        "raw_hex": akp_frame(0x87, log_get_payload).hex(),
+        "payload_hex": log_get_payload.hex(),
+        "decoded": {
+            "status": 0,
+            "record_bytes": 91,
+            "time_ms": 2000,
+            "state": 2,
+            "flags": 0xD0,
+            "sup_state": 2,
+            "sup_reason": 6,
+            "shadow_roll": -128,
+            "shadow_pitch": 127,
+            "shadow_yaw": -21,
+        },
+        "write": False,
+    })
+
     return {
         "schema_version": 1,
         "protocol": "akp",
@@ -326,7 +419,7 @@ def akp_vectors() -> dict[str, object]:
 
 def tunnel_segments(payload: bytes, session: int, chunk_size: int) -> list[bytes]:
     chunks = [payload[index:index + chunk_size]
-              for index in range(0, len(payload), chunk_size)]
+              for index in range(0, len(payload), chunk_size)] or [b""]
     segments = []
     for sequence, chunk in enumerate(chunks):
         flags = sequence & TUNNEL_SEQUENCE_MASK
@@ -334,45 +427,81 @@ def tunnel_segments(payload: bytes, session: int, chunk_size: int) -> list[bytes
             flags |= TUNNEL_FIRST
         if sequence == len(chunks) - 1:
             flags |= TUNNEL_LAST
-        segments.append(bytes((TUNNEL_MAGIC, session, flags, len(payload))) + chunk)
+        segments.append(
+            bytes((TUNNEL_MAGIC, session, flags))
+            + len(payload).to_bytes(2, "big")
+            + chunk
+        )
     return segments
+
+
+def msp_v2_request_frame(
+    segment: bytes,
+    *,
+    function: int = TUNNEL_MSP_FUNCTION,
+) -> bytes:
+    body = (
+        bytes((0, function & 0xFF, (function >> 8) & 0xFF))
+        + len(segment).to_bytes(2, "little")
+        + segment
+    )
+    msp = bytes((0x50,)) + body + bytes((crc8_dvb_s2(body),))
+    payload = bytes((
+        CRSF_ADDRESS_FLIGHT_CONTROLLER,
+        CRSF_ADDRESS_RADIO_TRANSMITTER,
+    )) + msp
+    return crsf_frame(CRSF_ADDRESS_FLIGHT_CONTROLLER, CRSF_TYPE_MSP_REQUEST, payload)
+
+
+def msp_response_frame(
+    segment: bytes,
+    *,
+    function: int = TUNNEL_MSP_FUNCTION,
+) -> bytes:
+    body = bytes((len(segment) + 1, function & 0xFF)) + segment
+    msp = bytes((0x30,)) + body + bytes((crc8_dvb_s2(body),))
+    payload = bytes((
+        CRSF_ADDRESS_RADIO_TRANSMITTER,
+        CRSF_ADDRESS_FLIGHT_CONTROLLER,
+    )) + msp
+    return crsf_frame(CRSF_ADDRESS_FLIGHT_CONTROLLER, CRSF_TYPE_MSP_RESPONSE, payload)
 
 
 def tunnel_vectors() -> dict[str, object]:
     akp = akp_frame(0x01)
     session = 7
-    up = tunnel_segments(akp, session, 4)
-    down = tunnel_segments(akp, session, 32)
-    up_frames = [
-        crsf_frame(0xC8, CRSF_TYPE_MSP_REQUEST,
-                   bytes((0xEA, 0xC8)) + segment).hex()
-        for segment in up
-    ]
-    down_frames = [
-        crsf_frame(0xEA, CRSF_TYPE_MSP_RESPONSE,
-                   bytes((0xC8, 0xEA)) + segment).hex()
-        for segment in down
-    ]
+    up = tunnel_segments(akp, session, TUNNEL_UPLINK_CHUNK)
+    down = tunnel_segments(akp, session, TUNNEL_DOWNLINK_CHUNK)
+    up_frames = [msp_v2_request_frame(segment).hex() for segment in up]
+    down_frames = [msp_response_frame(segment).hex() for segment in down]
+
+    log_reply = bytes.fromhex(fixture_frames()["log_get_0"]["reply"])
+    down_multi = tunnel_segments(log_reply, session + 1, TUNNEL_DOWNLINK_CHUNK)
+    down_multi_frames = [msp_response_frame(segment).hex() for segment in down_multi]
     return {
         "schema_version": 1,
         "protocol": "akp-over-crsf",
         "source": {
             "crsf": "ExpressLRS 4.1.0 src/include/crsf_protocol.h MSP frame types",
+            "tunnel": "firmware/src/core/ak_crsf_tunnel.c and aerial_kit/comms/crsf/tunnel.py",
             "akp": "firmware/src/core/ak_proto.h",
         },
         "tunnel": {
             "magic": TUNNEL_MAGIC,
+            "header_bytes": TUNNEL_HEADER_BYTES,
             "session_bytes": 1,
             "seq_flags": {
                 "sequence_mask": TUNNEL_SEQUENCE_MASK,
                 "first": TUNNEL_FIRST,
                 "last": TUNNEL_LAST,
             },
-            "total_length_bytes": 1,
+            "total_length_bytes": 2,
+            "total_length_endian": "big",
             "header_fields": ["magic", "session", "seq_flags", "total_length"],
-            "uplink_max_chunk_bytes": 4,
-            "downlink_max_chunk_bytes": 54,
-            "forwarding_status": "candidate; verify TX/RX MSP forwarding before Phase 5 lands",
+            "msp_function": TUNNEL_MSP_FUNCTION,
+            "uplink_max_chunk_bytes": TUNNEL_UPLINK_CHUNK,
+            "downlink_max_chunk_bytes": TUNNEL_DOWNLINK_CHUNK,
+            "forwarding_status": "verified; MSP fn 0x4B uplink (3B) and downlink (49B)",
         },
         "cases": [
             {
@@ -382,7 +511,7 @@ def tunnel_vectors() -> dict[str, object]:
                 "segments_hex": [segment.hex() for segment in up],
                 "crsf_frames_hex": up_frames,
                 "crsf_frame_types": [CRSF_TYPE_MSP_REQUEST] * len(up_frames),
-                "delivery_order": [1, 0],
+                "delivery_order": [2, 0, 1],
                 "reassembled_hex": akp.hex(),
             },
             {
@@ -396,13 +525,23 @@ def tunnel_vectors() -> dict[str, object]:
                 "reassembled_hex": akp.hex(),
             },
             {
+                "name": "log_get_downlink_multi_frame",
+                "session": session + 1,
+                "akp_hex": log_reply.hex(),
+                "segments_hex": [segment.hex() for segment in down_multi],
+                "crsf_frames_hex": down_multi_frames,
+                "crsf_frame_types": [CRSF_TYPE_MSP_RESPONSE] * len(down_multi_frames),
+                "delivery_order": [2, 0, 1],
+                "reassembled_hex": log_reply.hex(),
+            },
+            {
                 "name": "lost_first_segment",
                 "session": session,
                 "akp_hex": akp.hex(),
                 "segments_hex": [segment.hex() for segment in up],
                 "crsf_frames_hex": up_frames,
                 "crsf_frame_types": [CRSF_TYPE_MSP_REQUEST] * len(up_frames),
-                "delivery_order": [1],
+                "delivery_order": [1, 2],
                 "expected_error": "missing-first-segment",
             },
         ],

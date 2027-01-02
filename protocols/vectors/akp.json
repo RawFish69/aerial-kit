@@ -27,8 +27,8 @@
         "value": "0.250"
       },
       "name": "request_param_set",
-      "payload_hex": "00302e32353000",
-      "raw_hex": "aa5501030700302e32353000f166",
+      "payload_hex": "00302e323530",
+      "raw_hex": "aa5501030600302e3235300d64",
       "response": false,
       "write": true
     },
@@ -253,8 +253,8 @@
         "meaning": "version, product, parameter count"
       },
       "name": "captured_hello_reply",
-      "payload_hex": "0161657269616c6b69742d66343035002e003000c1010000920638cf",
-      "raw_hex": "aa5501811c0161657269616c6b69742d66343035002e003000c1010000920638cfd0a3",
+      "payload_hex": "0161657269616c6b69742d663430350054003000c10100003afbb0a8",
+      "raw_hex": "aa5501811c0161657269616c6b69742d663430350054003000c10100003afbb0a8e47a",
       "response": true,
       "write": false
     },
@@ -275,8 +275,8 @@
         "meaning": "flight state, link, fix, attitude, position, motors"
       },
       "name": "captured_status_reply",
-      "payload_hex": "0101030b7d00d8ff84038768111f3f0ef90228283c3c",
-      "raw_hex": "aa550185160101030b7d00d8ff84038768111f3f0ef90228283c3c8598",
+      "payload_hex": "0101030b7d00d8ff84038768111f3f0ef90228283c3c0000000000000000",
+      "raw_hex": "aa5501851e0101030b7d00d8ff84038768111f3f0ef90228283c3c00000000000000007d3d",
       "response": true,
       "write": false
     },
@@ -308,8 +308,8 @@
         "meaning": "an index one past the table: status 1, and nothing else"
       },
       "name": "captured_param_get_refused",
-      "payload_hex": "2e",
-      "raw_hex": "aa550102012e896a",
+      "payload_hex": "54",
+      "raw_hex": "aa550102015454b5",
       "response": false,
       "write": false
     },
@@ -369,6 +369,28 @@
       "write": false
     },
     {
+      "command": 7,
+      "decoded": {
+        "meaning": "one 91-byte record"
+      },
+      "name": "captured_log_get",
+      "payload_hex": "0000",
+      "raw_hex": "aa5501070200001084",
+      "response": false,
+      "write": false
+    },
+    {
+      "command": 135,
+      "decoded": {
+        "meaning": "one 91-byte record"
+      },
+      "name": "captured_log_get_reply",
+      "payload_hex": "00d00700000000c80000000000000000000000000000000000000000000000000000000000000000003c02d000000000000000005a00baff0b00d300e90001010101017b093d002efb370208000cde38f909f503817f733e1a807feb",
+      "raw_hex": "aa5501875c00d00700000000c80000000000000000000000000000000000000000000000000000000000000000003c02d000000000000000005a00baff0b00d300e90001010101017b093d002efb370208000cde38f909f503817f733e1a807febe445",
+      "response": true,
+      "write": false
+    },
+    {
       "command": 8,
       "decoded": {
         "meaning": "asked for 10 Hz over the console; refused, see anomalies"
@@ -387,6 +409,71 @@
       "name": "captured_telemetry_refused_reply",
       "payload_hex": "00",
       "raw_hex": "aa5501880100be53",
+      "response": true,
+      "write": false
+    },
+    {
+      "command": 133,
+      "decoded": {
+        "arm_flags": 1184,
+        "arm_reasons": [
+          "throttle",
+          "not level",
+          "controller"
+        ],
+        "arm_requested": true,
+        "arm_throttle_pct": 42,
+        "arm_tilt_deg": 31,
+        "flight_state": 0,
+        "gps_fix_type": 3,
+        "gps_satellites": 12,
+        "lat": 47.3977,
+        "link_live": 1,
+        "lon": 8.544,
+        "motors": [
+          0,
+          0,
+          0,
+          0
+        ],
+        "pitch_deg": -4.0,
+        "roll_deg": 12.5,
+        "yaw_deg": 90.0
+      },
+      "name": "reply_status_arm_flags",
+      "payload_hex": "0001030c7d00d8ff8403a850401c00b6170500000000a0040000012a1f00",
+      "raw_hex": "aa5501851e0001030c7d00d8ff8403a850401c00b6170500000000a0040000012a1f00e5d7",
+      "response": true,
+      "write": false
+    },
+    {
+      "command": 134,
+      "decoded": {
+        "count": 6
+      },
+      "name": "reply_log_info",
+      "payload_hex": "0600",
+      "raw_hex": "aa5501860206003a85",
+      "response": true,
+      "write": false
+    },
+    {
+      "command": 135,
+      "decoded": {
+        "flags": 208,
+        "record_bytes": 91,
+        "shadow_pitch": 127,
+        "shadow_roll": -128,
+        "shadow_yaw": -21,
+        "state": 2,
+        "status": 0,
+        "sup_reason": 6,
+        "sup_state": 2,
+        "time_ms": 2000
+      },
+      "name": "reply_log_get",
+      "payload_hex": "00d00700000000c80000000000000000000000000000000000000000000000000000000000000000003c02d000000000000000005a00baff0b00d300e90001010101017b093d002efb370208000cde38f909f503817f733e1a807feb",
+      "raw_hex": "aa5501875c00d00700000000c80000000000000000000000000000000000000000000000000000000000000000003c02d000000000000000005a00baff0b00d300e90001010101017b093d002efb370208000cde38f909f503817f733e1a807febe445",
       "response": true,
       "write": false
     }
