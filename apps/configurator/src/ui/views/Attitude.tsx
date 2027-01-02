@@ -5,7 +5,8 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { LiveView } from '../../session/types';
 import { motorLevel } from '../units';
-import { buildAirframe } from './airframes';
+import { buildAirframe, type AirframeModel } from './airframes';
+import { loadCadAirframe } from './cad-airframes';
 
 /**
  * The attitude, drawn three ways: the airframe in 3D, a horizon and heading
@@ -203,16 +204,36 @@ function Scene({
     north.position.set(0, -0.88, -3.2);
     scene.add(north);
 
-    const model = buildAirframe(airframe);
+    const disposeObjectTree = (root: THREE.Object3D) => {
+      root.traverse((object) => {
+        const mesh = object as THREE.Mesh;
+        mesh.geometry?.dispose();
+        const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+        const free = (m: THREE.Material) => {
+          (m as THREE.MeshStandardMaterial).map?.dispose();
+          m.dispose();
+        };
+        if (Array.isArray(mat)) mat.forEach(free);
+        else if (mat !== undefined) free(mat);
+      });
+    };
+
+    let activeModel: AirframeModel = buildAirframe(airframe);
     const pivot = new THREE.Group();
-    pivot.add(model.group);
+    pivot.add(activeModel.group);
     scene.add(pivot);
 
     // Frame the model by its size: a wing is twice as wide as a quad, and one
     // fixed camera cannot suit both.
-    const radius = new THREE.Box3().setFromObject(model.group).getSize(new THREE.Vector3()).length() / 2;
-    const home = new THREE.Vector3(1.9, 1.45, 2.5).normalize().multiplyScalar(radius * 2.25);
-    camera.position.copy(home);
+    const computeHome = (group: THREE.Object3D) => {
+      const r = new THREE.Box3().setFromObject(group).getSize(new THREE.Vector3()).length() / 2;
+      return {
+        radius: Math.max(r, 0.5),
+        home: new THREE.Vector3(1.9, 1.45, 2.5).normalize().multiplyScalar(Math.max(r, 0.5) * 2.25),
+      };
+    };
+    let framing = computeHome(activeModel.group);
+    camera.position.copy(framing.home);
     camera.lookAt(0, 0, 0);
 
     // Drag to orbit, scroll or pinch to zoom, right-drag to pan; double-click
@@ -220,16 +241,37 @@ function Scene({
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.12;
-    controls.minDistance = radius * 0.9;
-    controls.maxDistance = radius * 6;
+    controls.minDistance = framing.radius * 0.9;
+    controls.maxDistance = framing.radius * 6;
     controls.target.set(0, 0, 0);
     controls.update();
     const resetView = () => {
-      camera.position.copy(home);
+      camera.position.copy(framing.home);
       controls.target.set(0, 0, 0);
       controls.update();
     };
     renderer.domElement.addEventListener('dblclick', resetView);
+
+    // Upgrade to the real CAD airframe mesh (AK Q5 Mk1, AK W2 Mk1, AK W1 Mk1)
+    // once its binary .msh bundle loads; the procedural model renders immediately
+    // until then and stays as the fallback if assets are unavailable.
+    const abort = new AbortController();
+    void loadCadAirframe(airframe, import.meta.env.BASE_URL, abort.signal).then((cadModel) => {
+      if (cadModel === null || abort.signal.aborted) {
+        if (cadModel !== null) disposeObjectTree(cadModel.group);
+        return;
+      }
+      const previous = activeModel;
+      pivot.remove(previous.group);
+      disposeObjectTree(previous.group);
+      activeModel = cadModel;
+      pivot.add(cadModel.group);
+      framing = computeHome(cadModel.group);
+      controls.minDistance = framing.radius * 0.9;
+      controls.maxDistance = framing.radius * 6;
+      camera.position.copy(framing.home);
+      controls.update();
+    });
 
     const current = new THREE.Quaternion();
     const wanted = new THREE.Quaternion();
@@ -261,10 +303,10 @@ function Scene({
       current.slerp(wanted, reduceMotion ? 1 : 1 - Math.exp(-dt * 18));
       pivot.quaternion.copy(current);
 
-      model.props.forEach((prop, i) => {
+      activeModel.props.forEach((prop, i) => {
         const reported = motorLevel(t.motors[i] ?? 0);
         const level = t.spinPreview ? Math.max(reported, 0.35) : reported;
-        if (level > 0 && !reduceMotion) prop.rotateY((model.spins[i] ?? 1) * level * dt * 60);
+        if (level > 0 && !reduceMotion) prop.rotateY((activeModel.spins[i] ?? 1) * level * dt * 60);
         // The disc fills in as a prop speeds up, the way a spinning prop reads.
         const disc = prop.userData.disc as THREE.Mesh | undefined;
         if (disc !== undefined) (disc.material as THREE.MeshBasicMaterial).opacity = 0.05 + level * 0.18;
@@ -278,21 +320,12 @@ function Scene({
     frame = requestAnimationFrame(tick);
 
     return () => {
+      abort.abort();
       cancelAnimationFrame(frame);
       renderer.domElement.removeEventListener('dblclick', resetView);
       controls.dispose();
       observer.disconnect();
-      scene.traverse((object) => {
-        const mesh = object as THREE.Mesh;
-        mesh.geometry?.dispose();
-        const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
-        const free = (m: THREE.Material) => {
-          (m as THREE.MeshStandardMaterial).map?.dispose();
-          m.dispose();
-        };
-        if (Array.isArray(mat)) mat.forEach(free);
-        else if (mat !== undefined) free(mat);
-      });
+      disposeObjectTree(scene);
       environment.dispose();
       pmrem.dispose();
       renderer.dispose();
