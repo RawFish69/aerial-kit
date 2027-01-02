@@ -83,6 +83,8 @@ typedef struct {
     uint8_t dshot_tx_active;
     volatile uint8_t hw_fault_latched;
     uint8_t initialized;
+    uint8_t last_leg[AK_ESC_PHASES];
+    uint8_t last_pwm_mode;
     /* Diagnostic counters (written in their owning IRQ domain). */
     volatile uint32_t tim1_brk_count;
     uint32_t tim1_up_count;

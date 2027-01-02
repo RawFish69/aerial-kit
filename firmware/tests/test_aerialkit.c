@@ -4772,6 +4772,8 @@ static void group_sensors(void)
     test_accel_calibration();
     printf("\ni2c timing\n");
     test_i2c_timing();
+    printf("\nsensor driver and bus fault injection\n");
+    test_sensor_faults();
 }
 
 static void group_radio(void)

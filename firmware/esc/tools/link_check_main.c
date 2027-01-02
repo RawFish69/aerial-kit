@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "ak_esc.h"
+#include "ak_esc_cfg.h"
 #include "ak_esc_mailbox.h"
 #include "ak_esc_stm32.h"
 #include "ak_esc_stm32_boot.h"
@@ -50,7 +51,10 @@ int ak_esc_boot_main(void)
 {
     ak_esc_stm32_boot_cfg_t boot_cfg;
     ak_esc_stm32_hw_cfg_t hw_cfg;
+    ak_esc_cfg_block_t cfg_blk;
     ak_esc_config_t esc_cfg;
+    uint8_t cfg_wire[AK_ESC_CFG_BLOCK_SIZE];
+    size_t cfg_len = 0u;
 
     ak_esc_stm32_boot_default_cfg(&boot_cfg);
     if (ak_esc_stm32_boot_init(&boot_cfg, (uint32_t)(uintptr_t)&_svector,
@@ -69,8 +73,17 @@ int ak_esc_boot_main(void)
     if (ak_esc_stm32_init(&g_drv, &g_mbox, &hw_cfg, &g_hal) != 0) {
         return -1;
     }
-    ak_esc_default_config(&esc_cfg);
+    ak_esc_cfg_defaults(&cfg_blk);
+    if (ak_esc_cfg_encode(&cfg_blk, cfg_wire, sizeof(cfg_wire), &cfg_len) !=
+            AK_ESC_CFG_OK ||
+        ak_esc_cfg_decode(cfg_wire, cfg_len, &cfg_blk) != AK_ESC_CFG_OK) {
+        return -1;
+    }
+    ak_esc_cfg_to_runtime(&cfg_blk, &esc_cfg);
     if (ak_esc_init(&g_esc, &esc_cfg, &g_hal) != 0) {
+        return -1;
+    }
+    if (ak_esc_apply_cfg_block(&g_esc, &cfg_blk) != AK_ESC_CFG_OK) {
         return -1;
     }
     ak_esc_mailbox_init(&g_mbox, &g_esc);

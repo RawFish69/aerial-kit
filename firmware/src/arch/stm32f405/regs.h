@@ -492,12 +492,18 @@
  * whose timings are all wrong by the same factor. */
 #define I2C_CR2_FREQ_MASK 0x3Fu
 
-#define I2C_SR1_SB    (1u << 0)
-#define I2C_SR1_ADDR  (1u << 1)
-#define I2C_SR1_BTF   (1u << 2)
-#define I2C_SR1_RXNE  (1u << 6)
-#define I2C_SR1_TXE   (1u << 7)
-#define I2C_SR1_AF    (1u << 10)
+#define I2C_SR1_SB      (1u << 0)
+#define I2C_SR1_ADDR    (1u << 1)
+#define I2C_SR1_BTF     (1u << 2)
+#define I2C_SR1_RXNE    (1u << 6)
+#define I2C_SR1_TXE     (1u << 7)
+#define I2C_SR1_BERR    (1u << 8)
+#define I2C_SR1_ARLO    (1u << 9)
+#define I2C_SR1_AF      (1u << 10)
+#define I2C_SR1_OVR     (1u << 11)
+#define I2C_SR1_TIMEOUT (1u << 14)
+#define I2C_SR1_ERR     (I2C_SR1_BERR | I2C_SR1_ARLO | I2C_SR1_AF | \
+                         I2C_SR1_OVR | I2C_SR1_TIMEOUT)
 
 /* CCR: the period in APB1 clocks, DUTY for the fast-mode split, FS for which
  * mode it is describing. */

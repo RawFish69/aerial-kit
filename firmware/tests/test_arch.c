@@ -2102,6 +2102,13 @@ static void test_the_bus_that_stops_answering(void)
                 AK_BOARD_BARO_AF, AK_BOARD_BARO_SPEED);
     expect("and a base address that is not one of the three changes nothing",
            (RCC_APB1ENR & RCC_APB1ENR_I2C2EN) != 0u);
+    expect("a read into a null buffer fails cleanly",
+           ak_i2c_read_reg(AK_BOARD_BARO_I2C, AK_BOARD_BARO_ADDRESS, 0x00u, 0,
+                           1u) < 0);
+    expect("a background take into a null buffer fails cleanly",
+           ak_i2c_bg_take(0) < 0);
+    expect("a write to an unknown controller fails cleanly",
+           ak_i2c_write_reg(0x40000000u, AK_BOARD_BARO_ADDRESS, 0x00u, 1u) < 0);
 }
 
 /*

@@ -316,13 +316,16 @@ void test_board_ghf435(void)
     ak_i2c_init(AK_BOARD_BARO_I2C, AK_BOARD_BARO_SCL, AK_BOARD_BARO_SDA,
                 AK_BOARD_BARO_AF, AK_BOARD_BARO_SPEED);
     {
-        /* A DPS310's register file: the product id at 0x0D, and the two ready
-         * bits at 0x08 that say the coefficients are loaded and a measurement
-         * is waiting. */
-        uint8_t dps310[16] = { 0 };
+        /* A DPS310's register file: product id at 0x0D, ready bits at 0x08, and
+         * a sea-level c00 = 101325 Pa (0x18BCD) so the compensated reading is
+         * physically valid instead of 0 Pa. */
+        uint8_t dps310[0x29] = { 0 };
 
         dps310[0x08] = 0xF0u;
         dps310[0x0D] = 0x10u;
+        dps310[0x13] = 0x18u;
+        dps310[0x14] = 0xBCu;
+        dps310[0x15] = 0xD0u;
 
         const ak_bus_t *bus = ak_board_baro_bus();
         ak_baro_t part;

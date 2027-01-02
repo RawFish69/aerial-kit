@@ -521,6 +521,9 @@ int ak_i2c_read_reg(uint32_t i2c, uint8_t address, uint8_t reg, uint8_t *buf,
     if (len == 0u) {
         return 0;
     }
+    if (buf == 0) {
+        return -1;
+    }
     if (len > AK_I2C_CTRL2_CNT_MASK) {
         /* The count is eight bits. Artery's own driver chains transfers through
          * the reload bit for anything longer; nothing on this bus is longer

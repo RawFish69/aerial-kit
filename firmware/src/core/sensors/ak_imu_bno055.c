@@ -135,7 +135,8 @@ static int bno055_wait_booted(const ak_bus_t *bus)
 int ak_bno055_read_mode(const ak_bus_t *bus, uint8_t *mode)
 {
     uint8_t value = 0;
-    if (ak_bus_read(bus, BNO055_OPR_MODE, &value, 1) != 0) {
+    if (bus == 0 || mode == 0 ||
+        ak_bus_read(bus, BNO055_OPR_MODE, &value, 1) != 0) {
         return -1;
     }
     *mode = (uint8_t)(value & 0x0Fu);
@@ -145,7 +146,8 @@ int ak_bno055_read_mode(const ak_bus_t *bus, uint8_t *mode)
 int ak_bno055_read_status(const ak_bus_t *bus, uint8_t *status, uint8_t *error)
 {
     uint8_t value[2];
-    if (ak_bus_read(bus, BNO055_SYS_STATUS, value, 2) != 0) {
+    if (bus == 0 || status == 0 || error == 0 ||
+        ak_bus_read(bus, BNO055_SYS_STATUS, value, 2) != 0) {
         return -1;
     }
     *status = value[0];
@@ -156,7 +158,8 @@ int ak_bno055_read_status(const ak_bus_t *bus, uint8_t *status, uint8_t *error)
 int ak_bno055_read_calib(const ak_bus_t *bus, ak_bno055_calib_t *calib)
 {
     uint8_t value = 0;
-    if (ak_bus_read(bus, BNO055_CALIB_STAT, &value, 1) != 0) {
+    if (bus == 0 || calib == 0 ||
+        ak_bus_read(bus, BNO055_CALIB_STAT, &value, 1) != 0) {
         return -1;
     }
     calib->sys = (uint8_t)((value >> 6) & 0x03u);
@@ -169,7 +172,8 @@ int ak_bno055_read_calib(const ak_bus_t *bus, ak_bno055_calib_t *calib)
 int ak_bno055_read_selftest(const ak_bus_t *bus, ak_bno055_selftest_t *st)
 {
     uint8_t value = 0;
-    if (ak_bus_read(bus, BNO055_ST_RESULT, &value, 1) != 0) {
+    if (bus == 0 || st == 0 ||
+        ak_bus_read(bus, BNO055_ST_RESULT, &value, 1) != 0) {
         return -1;
     }
     st->accel = (uint8_t)(value & 0x01u);
@@ -359,6 +363,10 @@ static int bno055_read(const ak_bus_t *bus, ak_imu_sample_t *sample)
      * is the cheaper of the two.
      */
     uint8_t raw[18];
+    if (bus == 0 || sample == 0) {
+        return -1;
+    }
+    sample->valid = 0;
     if (ak_bus_read(bus, BNO055_ACC_DATA, raw, sizeof raw) != 0) {
         return -1;
     }
@@ -371,6 +379,7 @@ static int bno055_read(const ak_bus_t *bus, ak_imu_sample_t *sample)
         sample->gyro[axis] = to_float_signed_le(raw[g], raw[g + 1]) /
                              BNO055_GYRO_LSB_PER_RADS;
     }
+    sample->valid = 1;
     return 0;
 }
 

@@ -1,5 +1,8 @@
 #include "ak_baro.h"
 
+#include <float.h>
+#include <limits.h>
+
 /*
  * Bosch BMP280, and the BME280 that is the same part with a humidity sensor
  * bolted on (whose registers this driver never touches).
@@ -66,6 +69,13 @@
 /* The status register's bit 3 is set while a conversion is running. */
 #define BMP_STATUS_MEASURING 0x08u
 
+/* Raw 20-bit reset/skipped sentinel from the BMP280 datasheet. */
+#define BMP_ADC_SKIPPED      0x80000
+
+/* Upper bound for compensated Q24.8 pressure (200000 Pa = 2x sea level), wide
+ * enough for extreme synthetic test points while rejecting wrapped garbage. */
+#define BMP_MAX_PRESSURE_Q24_8 (200000LL * 256LL)
+
 typedef struct {
     uint16_t t1;
     int16_t  t2;
@@ -79,7 +89,6 @@ typedef struct {
     int16_t  p7;
     int16_t  p8;
     int16_t  p9;
-    int32_t  t_fine;
 } bmp_calib_t;
 
 /* One part per bus, the same way the DPS310 driver keeps its coefficients:
@@ -96,7 +105,7 @@ static int16_t i16_le(const uint8_t *b)
     return (int16_t)u16_le(b);
 }
 
-static int bmp_read_calibration(const ak_bus_t *bus)
+static int bmp_read_calibration(const ak_bus_t *bus, bmp_calib_t *out)
 {
     uint8_t cal[BMP_CALIB_LENGTH];
 
@@ -104,89 +113,180 @@ static int bmp_read_calibration(const ak_bus_t *bus)
         return -1;
     }
 
-    bmp_cal.t1 = u16_le(&cal[0]);
-    bmp_cal.t2 = i16_le(&cal[2]);
-    bmp_cal.t3 = i16_le(&cal[4]);
-    bmp_cal.p1 = u16_le(&cal[6]);
-    bmp_cal.p2 = i16_le(&cal[8]);
-    bmp_cal.p3 = i16_le(&cal[10]);
-    bmp_cal.p4 = i16_le(&cal[12]);
-    bmp_cal.p5 = i16_le(&cal[14]);
-    bmp_cal.p6 = i16_le(&cal[16]);
-    bmp_cal.p7 = i16_le(&cal[18]);
-    bmp_cal.p8 = i16_le(&cal[20]);
-    bmp_cal.p9 = i16_le(&cal[22]);
-    bmp_cal.t_fine = 0;
+    out->t1 = u16_le(&cal[0]);
+    out->t2 = i16_le(&cal[2]);
+    out->t3 = i16_le(&cal[4]);
+    out->p1 = u16_le(&cal[6]);
+    out->p2 = i16_le(&cal[8]);
+    out->p3 = i16_le(&cal[10]);
+    out->p4 = i16_le(&cal[12]);
+    out->p5 = i16_le(&cal[14]);
+    out->p6 = i16_le(&cal[16]);
+    out->p7 = i16_le(&cal[18]);
+    out->p8 = i16_le(&cal[20]);
+    out->p9 = i16_le(&cal[22]);
+
+    /* Reject all-zero or floating all-0xFF calibration blocks. */
+    if (out->t1 == 0u || out->p1 == 0u ||
+        (out->t1 == 0xFFFFu && out->p1 == 0xFFFFu)) {
+        return -1;
+    }
     return 0;
+}
+
+static int bmp_mul_i64_ok(int64_t a, int64_t b, int64_t *out)
+{
+    if (a == 0 || b == 0) {
+        *out = 0;
+        return 1;
+    }
+    if (a > 0) {
+        if (b > 0) {
+            if (a > INT64_MAX / b) {
+                return 0;
+            }
+        } else if (b < INT64_MIN / a) {
+            return 0;
+        }
+    } else if (b > 0) {
+        if (a < INT64_MIN / b) {
+            return 0;
+        }
+    } else if (a < INT64_MAX / b) {
+        return 0;
+    }
+    *out = a * b;
+    return 1;
+}
+
+static int bmp_add_i64_ok(int64_t a, int64_t b, int64_t *out)
+{
+    if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) {
+        return 0;
+    }
+    *out = a + b;
+    return 1;
+}
+
+static int bmp_sub_i64_ok(int64_t a, int64_t b, int64_t *out)
+{
+    if ((b < 0 && a > INT64_MAX + b) || (b > 0 && a < INT64_MIN + b)) {
+        return 0;
+    }
+    *out = a - b;
+    return 1;
 }
 
 /*
  * The datasheet's compensation is written with signed left shifts, and most of
  * these operands are negative for a real part's calibration (a `t_fine` below
  * the 128000 reference, a negative P4, a negative P7) - which is undefined
- * behaviour in C rather than "multiply by a power of two". It was found by
- * running the host suite under -fsanitize=undefined, on the bench part's own
- * calibration numbers: two "left shift of negative value" reports, and the
- * other three shifts in this function are the same shape and reachable with
- * other calibrations.
+ * behaviour in C rather than "multiply by a power of two".
  *
- * The numbers stay the datasheet's. The shift is done on the unsigned bit
- * pattern and converted back, which is the arithmetic every compiler this
- * firmware is built with has always produced for it, and which the sanitizer
- * can see is defined. (The right shifts are the datasheet's too, and those are
- * arithmetic - implementation-defined, not undefined, and the same everywhere
- * here.)
+ * Check that the value fits before shifting the unsigned bit pattern, so
+ * neither UB nor silent wrap can produce a plausible bogus pressure.
  */
-static int64_t bmp_shl(int64_t value, unsigned bits)
+static int bmp_shl_i64_ok(int64_t value, unsigned bits, int64_t *out)
 {
-    return (int64_t)((uint64_t)value << bits);
+    int64_t max_val = (int64_t)((1ULL << (63u - bits)) - 1u);
+    int64_t min_val = -max_val - 1;
+
+    if (value > max_val || value < min_val) {
+        return 0;
+    }
+    *out = (int64_t)((uint64_t)value << bits);
+    return 1;
 }
 
 /*
  * The datasheet's temperature compensation: hundredths of a degree, and a
- * `t_fine` that the pressure formula needs as well - which is why the
- * temperature is not optional even for a driver that only wants a height.
+ * `t_fine` that the pressure formula needs as well. Intermediates use int64_t
+ * so extreme raw/calibration combinations cannot overflow int32_t.
  */
-static void bmp_compensate_temperature(int32_t adc_t)
+static int bmp_compensate_temperature(int32_t adc_t, int32_t *t_fine_out)
 {
-    int32_t var1 = ((((adc_t >> 3) - ((int32_t)bmp_cal.t1 << 1))) *
-                    ((int32_t)bmp_cal.t2)) >> 11;
-    int32_t var2 = (((((adc_t >> 4) - ((int32_t)bmp_cal.t1)) *
-                      ((adc_t >> 4) - ((int32_t)bmp_cal.t1))) >> 12) *
-                    ((int32_t)bmp_cal.t3)) >> 14;
+    int64_t d1 = (int64_t)(adc_t >> 3) - ((int64_t)bmp_cal.t1 << 1);
+    int64_t var1 = (d1 * (int64_t)bmp_cal.t2) >> 11;
+    int64_t d2 = (int64_t)(adc_t >> 4) - (int64_t)bmp_cal.t1;
+    int64_t var2 = (((d2 * d2) >> 12) * (int64_t)bmp_cal.t3) >> 14;
+    int64_t sum = var1 + var2;
 
-    bmp_cal.t_fine = var1 + var2;
+    if (sum < (int64_t)INT32_MIN || sum > (int64_t)INT32_MAX) {
+        return -1;
+    }
+    *t_fine_out = (int32_t)sum;
+    return 0;
 }
 
 /*
- * And the pressure: pascals, through Q24.8. Every shift and every width is the
- * datasheet's; a narrower intermediate here is a number that looks like a
- * pressure and is not one, which is exactly the kind of bug that flies.
+ * And the pressure: pascals, through Q24.8. Every intermediate is guarded so
+ * corrupt coefficients or extreme raw values return 0 instead of overflowing
+ * or wrapping negative into a large positive pressure.
  */
-static uint32_t bmp_compensate_pressure(int32_t adc_p)
+static uint32_t bmp_compensate_pressure(int32_t adc_p, int32_t t_fine)
 {
-    int64_t var1 = ((int64_t)bmp_cal.t_fine) - 128000;
-    int64_t var2 = var1 * var1 * (int64_t)bmp_cal.p6;
+    int64_t tf = ((int64_t)t_fine) - 128000;
+    int64_t tf_sq;
+    int64_t var1;
+    int64_t var2;
+    int64_t a;
+    int64_t b;
     int64_t p;
 
-    var2 = var2 + bmp_shl(var1 * (int64_t)bmp_cal.p5, 17);
-    var2 = var2 + bmp_shl((int64_t)bmp_cal.p4, 35);
-    var1 = ((var1 * var1 * (int64_t)bmp_cal.p3) >> 8) +
-           bmp_shl(var1 * (int64_t)bmp_cal.p2, 12);
-    var1 = (((((int64_t)1) << 47) + var1)) * ((int64_t)bmp_cal.p1) >> 33;
+    if (!bmp_mul_i64_ok(tf, tf, &tf_sq) ||
+        !bmp_mul_i64_ok(tf_sq, (int64_t)bmp_cal.p6, &var2) ||
+        !bmp_mul_i64_ok(tf, (int64_t)bmp_cal.p5, &a) ||
+        !bmp_shl_i64_ok(a, 17u, &a) ||
+        !bmp_add_i64_ok(var2, a, &var2) ||
+        !bmp_shl_i64_ok((int64_t)bmp_cal.p4, 35u, &a) ||
+        !bmp_add_i64_ok(var2, a, &var2)) {
+        return 0u;
+    }
+
+    if (!bmp_mul_i64_ok(tf_sq, (int64_t)bmp_cal.p3, &a) ||
+        !bmp_mul_i64_ok(tf, (int64_t)bmp_cal.p2, &b) ||
+        !bmp_shl_i64_ok(b, 12u, &b) ||
+        !bmp_add_i64_ok(a >> 8, b, &var1) ||
+        !bmp_add_i64_ok(((int64_t)1) << 47, var1, &a) ||
+        !bmp_mul_i64_ok(a, (int64_t)bmp_cal.p1, &a)) {
+        return 0u;
+    }
+    var1 = a >> 33;
 
     if (var1 == 0) {
         /* The datasheet's own guard: a coefficient set that makes this zero is
          * a part that is not there, and dividing by it is a fault. */
-        return 0;
+        return 0u;
     }
 
     p = 1048576 - adc_p;
-    p = ((bmp_shl(p, 31) - var2) * 3125) / var1;
-    var1 = (((int64_t)bmp_cal.p9) * (p >> 13) * (p >> 13)) >> 25;
-    var2 = (((int64_t)bmp_cal.p8) * p) >> 19;
-    p = ((p + var1 + var2) >> 8) + bmp_shl((int64_t)bmp_cal.p7, 4);
+    if (!bmp_shl_i64_ok(p, 31u, &a) ||
+        !bmp_sub_i64_ok(a, var2, &a) ||
+        !bmp_mul_i64_ok(a, 3125, &a) ||
+        (a == INT64_MIN && var1 == -1)) {
+        return 0u;
+    }
+    p = a / var1;
 
+    int64_t q = p >> 13;
+    if (!bmp_mul_i64_ok((int64_t)bmp_cal.p9, q, &a) ||
+        !bmp_mul_i64_ok(a, q, &a) ||
+        !bmp_mul_i64_ok((int64_t)bmp_cal.p8, p, &b)) {
+        return 0u;
+    }
+    var1 = a >> 25;
+    var2 = b >> 19;
+
+    if (!bmp_add_i64_ok(p, var1, &a) ||
+        !bmp_add_i64_ok(a, var2, &a) ||
+        !bmp_shl_i64_ok((int64_t)bmp_cal.p7, 4u, &b) ||
+        !bmp_add_i64_ok(a >> 8, b, &p)) {
+        return 0u;
+    }
+
+    if (p <= 0 || p > BMP_MAX_PRESSURE_Q24_8) {
+        return 0u;
+    }
     return (uint32_t)p;
 }
 
@@ -197,16 +297,22 @@ static int bmp_trigger(const ak_bus_t *bus)
 
 static int bmp_init(const ak_bus_t *bus, ak_printf_fn out)
 {
+    uint8_t chip_id = 0;
+    bmp_calib_t cal;
+
     /* The reset procedure: write the command and wait for the part to come
-     * back, which the datasheet puts at two milliseconds. A barometer that was
-     * mid-measurement when the flight controller reset would otherwise keep
-     * whatever it had. */
+     * back, which the datasheet puts at two milliseconds. */
     if (ak_bus_write(bus, BMP_REG_RESET, BMP_CMD_RESET) != 0) {
         return -1;
     }
     ak_bus_delay_ms(bus, 2);
 
-    if (bmp_read_calibration(bus) != 0) {
+    if (ak_bus_read(bus, BMP_REG_CHIP_ID, &chip_id, 1) != 0 ||
+        (chip_id != BMP_WHOAMI_280 && chip_id != BMP_WHOAMI_BME280)) {
+        return -1;
+    }
+
+    if (bmp_read_calibration(bus, &cal) != 0) {
         return -1;
     }
 
@@ -217,6 +323,7 @@ static int bmp_init(const ak_bus_t *bus, ak_printf_fn out)
         return -1;
     }
 
+    bmp_cal = cal;
     if (out != 0) {
         out("baro:      configured for 8x pressure, 1x temperature, forced mode\n");
     }
@@ -227,6 +334,12 @@ static int bmp_read(const ak_bus_t *bus, ak_baro_sample_t *sample)
 {
     uint8_t status = 0;
     uint8_t raw[6];
+    int32_t t_fine = 0;
+
+    if (bus == 0 || sample == 0) {
+        return -1;
+    }
+    sample->valid = 0;
 
     if (ak_bus_read(bus, BMP_REG_STATUS, &status, 1) != 0) {
         return -1;
@@ -251,21 +364,44 @@ static int bmp_read(const ak_bus_t *bus, ak_baro_sample_t *sample)
                               ((uint32_t)raw[4] << 4) |
                               ((uint32_t)raw[5] >> 4));
 
-    bmp_compensate_temperature(adc_t);
+    if (adc_p == BMP_ADC_SKIPPED || adc_t == BMP_ADC_SKIPPED) {
+        (void)bmp_trigger(bus);
+        return -1;
+    }
 
-    int32_t temperature_centi = (bmp_cal.t_fine * 5 + 128) >> 8;
-    uint32_t pressure_q24_8 = bmp_compensate_pressure(adc_p);
+    if (bmp_compensate_temperature(adc_t, &t_fine) != 0) {
+        (void)bmp_trigger(bus);
+        return -1;
+    }
 
-    sample->pressure_pa = (float)(pressure_q24_8 >> 8) +
-                          (float)(pressure_q24_8 & 0xFFu) / 256.0f;
-    sample->temperature_c = (float)temperature_centi * 0.01f;
-    sample->valid = 1;
+    int64_t temp_num = (int64_t)t_fine * 5 + 128;
+    int32_t temperature_centi = (int32_t)(temp_num >> 8);
+    uint32_t pressure_q24_8 = bmp_compensate_pressure(adc_p, t_fine);
+
+    if (pressure_q24_8 == 0u) {
+        (void)bmp_trigger(bus);
+        return -1;
+    }
+
+    float pressure_pa = (float)(pressure_q24_8 >> 8) +
+                        (float)(pressure_q24_8 & 0xFFu) / 256.0f;
+    float temperature_c = (float)temperature_centi * 0.01f;
+
+    if (!(pressure_pa > 0.0f && pressure_pa <= FLT_MAX) ||
+        !(temperature_c >= -FLT_MAX && temperature_c <= FLT_MAX)) {
+        (void)bmp_trigger(bus);
+        return -1;
+    }
 
     /* And start the next one, so the part is measuring while the aircraft is
      * doing something else rather than while this driver waits. */
     if (bmp_trigger(bus) != 0) {
         return -1;
     }
+
+    sample->pressure_pa = pressure_pa;
+    sample->temperature_c = temperature_c;
+    sample->valid = 1;
     return 1;
 }
 

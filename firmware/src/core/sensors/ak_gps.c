@@ -59,6 +59,14 @@ void ak_gps_ubx_checksum(const uint8_t *data, uint16_t length, uint8_t *a,
     uint8_t sum_a = 0;
     uint8_t sum_b = 0;
 
+    if (a == 0 || b == 0) {
+        return;
+    }
+    if (data == 0) {
+        *a = 0;
+        *b = 0;
+        return;
+    }
     for (uint16_t i = 0; i < length; i++) {
         sum_a = (uint8_t)(sum_a + data[i]);
         sum_b = (uint8_t)(sum_b + sum_a);
@@ -69,6 +77,9 @@ void ak_gps_ubx_checksum(const uint8_t *data, uint16_t length, uint8_t *a,
 
 void ak_gps_init(ak_gps_t *gps)
 {
+    if (gps == 0) {
+        return;
+    }
     for (unsigned i = 0; i < sizeof gps->fix; i++) {
         ((uint8_t *)&gps->fix)[i] = 0;
     }
@@ -107,6 +118,9 @@ static void decode_pvt(ak_gps_t *gps, uint32_t now_ms)
 
 int ak_gps_feed(ak_gps_t *gps, uint8_t byte, uint32_t now_ms)
 {
+    if (gps == 0) {
+        return 0;
+    }
     gps->bytes++;
 
     if (gps->state != AK_GPS_STATE_SYNC1 &&
@@ -126,8 +140,11 @@ int ak_gps_feed(ak_gps_t *gps, uint8_t byte, uint32_t now_ms)
     case AK_GPS_STATE_SYNC2:
         /* A second sync byte that is itself a sync byte is the start of a new
          * frame, not noise: stay where we are rather than dropping it. */
-        gps->state = byte == AK_GPS_UBX_SYNC2 ? AK_GPS_STATE_CLASS
-                                              : AK_GPS_STATE_SYNC1;
+        if (byte == AK_GPS_UBX_SYNC2) {
+            gps->state = AK_GPS_STATE_CLASS;
+        } else if (byte != AK_GPS_UBX_SYNC1) {
+            gps->state = AK_GPS_STATE_SYNC1;
+        }
         break;
 
     case AK_GPS_STATE_CLASS:
@@ -216,36 +233,52 @@ int ak_gps_feed(ak_gps_t *gps, uint8_t byte, uint32_t now_ms)
     return 0;
 }
 
+static int gps_fix_type_has_3d(uint8_t fix_type)
+{
+    return fix_type == AK_GPS_FIX_3D || fix_type == AK_GPS_FIX_GNSS_DR;
+}
+
+static int gps_position_in_range(const ak_gps_fix_t *fix)
+{
+    return fix->lat_e7 >= -900000000 && fix->lat_e7 <= 900000000 &&
+           fix->lon_e7 >= -1800000000 && fix->lon_e7 <= 1800000000 &&
+           fix->speed_mm_s >= 0;
+}
+
 int ak_gps_fix_valid(const ak_gps_t *gps, uint32_t now_ms, uint32_t max_age_ms)
 {
-    if (!gps->have_fix || !gps->fix.fix_ok) {
+    if (gps == 0 || !gps->have_fix || !gps->fix.fix_ok) {
         return 0;
     }
     /*
-     * Three dimensions, not two.
-     *
-     * A 2D fix has a position and no height, and the fused altitude takes its
-     * absolute reference from the first fix the aircraft sees on the ground:
-     * anchoring that to whatever a 2D fix reports as "altitude" is how a return
-     * descends to the wrong ground level. INAV requires 3D for the same reason.
+     * Only 3D and GNSS+DR fixes have both position and altitude. Using `< 3`
+     * accepted TIME_ONLY (5) and reserved values as navigable 3D fixes.
      */
-    if (gps->fix.fix_type < AK_GPS_FIX_3D) {
+    if (!gps_fix_type_has_3d(gps->fix.fix_type)) {
         return 0;
     }
-    /*
-     * And enough satellites to believe it. A receiver with four in view can
-     * report a fix and be tens of metres out; the navigator would fly that
-     * error home. The floor is a parameter so that a part which reports fewer
-     * satellites than it is using can be accommodated - the default is INAV's.
-     */
     if (gps->fix.satellites < gps->min_sats) {
+        return 0;
+    }
+    if (!gps_position_in_range(&gps->fix)) {
         return 0;
     }
     return (uint32_t)(now_ms - gps->fix.last_fix_ms) <= max_age_ms;
 }
 
+static void print_scaled(ak_printf_fn out, int32_t value, uint32_t scale,
+                         unsigned digits)
+{
+    uint32_t mag = value < 0 ? (uint32_t)(-(int64_t)value) : (uint32_t)value;
+    out("%s%u.%0*u", value < 0 ? "-" : "", mag / scale, (int)digits,
+        mag % scale);
+}
+
 void ak_gps_report(const ak_gps_t *gps, ak_printf_fn out)
 {
+    if (gps == 0 || out == 0) {
+        return;
+    }
     out("gps:       %u bytes, %u messages, %u NAV-PVT, %u bad checksums, "
         "%u bad lengths, %u other\n",
         gps->bytes, gps->messages, gps->fix_messages, gps->checksum_errors,
@@ -265,20 +298,26 @@ void ak_gps_report(const ak_gps_t *gps, ak_printf_fn out)
      * firmware actually decides on. */
     if (!gps->fix.fix_ok) {
         out("usable:    no - the receiver does not trust this fix\n");
-    } else if (gps->fix.fix_type < AK_GPS_FIX_3D) {
-        out("usable:    no - a 2D fix has no height to anchor an altitude "
-            "to\n");
+    } else if (!gps_fix_type_has_3d(gps->fix.fix_type)) {
+        out("usable:    no - fix type %u has no 3D position to anchor an "
+            "altitude to\n",
+            gps->fix.fix_type);
     } else if (gps->fix.satellites < gps->min_sats) {
         out("usable:    no - %u satellites, and the navigator wants %u\n",
             gps->fix.satellites, gps->min_sats);
+    } else if (!gps_position_in_range(&gps->fix)) {
+        out("usable:    no - position or ground speed is out of range\n");
     } else {
         out("usable:    yes (needs %u satellites, has %u)\n", gps->min_sats,
             gps->fix.satellites);
     }
-    out("position:  %d.%07d, %d.%07d\n", gps->fix.lat_e7 / 10000000,
-        gps->fix.lat_e7 % 10000000, gps->fix.lon_e7 / 10000000,
-        gps->fix.lon_e7 % 10000000);
+    out("position:  ");
+    print_scaled(out, gps->fix.lat_e7, 10000000u, 7u);
+    out(", ");
+    print_scaled(out, gps->fix.lon_e7, 10000000u, 7u);
+    out("\n");
     out("altitude:  %d mm msl\n", gps->fix.alt_msl_mm);
-    out("motion:    %d mm/s, course %d.%05d deg\n", gps->fix.speed_mm_s,
-        gps->fix.course_e5 / 100000, gps->fix.course_e5 % 100000);
+    out("motion:    %d mm/s, course ", gps->fix.speed_mm_s);
+    print_scaled(out, gps->fix.course_e5, 100000u, 5u);
+    out(" deg\n");
 }

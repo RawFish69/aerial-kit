@@ -307,6 +307,12 @@ static int lsm6dso_init(const ak_bus_t *bus, ak_printf_fn out)
         return -1;
     }
 
+    uint8_t whoami = 0;
+    if (ak_bus_read(bus, LSM6DSO_WHOAMI, &whoami, 1) != 0 ||
+        whoami != LSM6DSO_WHOAMI_VALUE) {
+        return -1;
+    }
+
     if (out != 0) {
         /* Not the part's name: which of the family answered is the driver
          * table's business and it prints that itself. What is worth saying here
@@ -326,6 +332,11 @@ static float to_float_signed_le(uint8_t lo, uint8_t hi)
 static int lsm6dso_read(const ak_bus_t *bus, ak_imu_sample_t *sample)
 {
     uint8_t raw[12];
+
+    if (bus == 0 || sample == 0) {
+        return -1;
+    }
+    sample->valid = 0;
 
     /* One burst, and the part latches each register pair for the duration of
      * it, so the six values come from one sample rather than six instants. */

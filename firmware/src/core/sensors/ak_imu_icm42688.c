@@ -168,7 +168,8 @@ static uint32_t icm_set_rate(const ak_bus_t *bus, uint32_t hz, ak_printf_fn out)
     if (odr == 0) {
         return 0;
     }
-    if (icm_write_odr(bus, odr) != 0) {
+    if (ak_bus_write(bus, ICM_REG_BANK_SEL, ICM_BANK_0) != 0 ||
+        icm_write_odr(bus, odr) != 0) {
         return 0;
     }
     ak_bus_delay_ms(bus, ICM_CONFIG_DELAY_MS);
@@ -302,6 +303,11 @@ static int icm_read(const ak_bus_t *bus, ak_imu_sample_t *sample)
 {
     uint8_t raw[12];
 
+    if (bus == 0 || sample == 0) {
+        return -1;
+    }
+    sample->valid = 0;
+
     /* One burst for all six axes: two reads can straddle a sample boundary and
      * mix two moments into one attitude. */
     if (ak_bus_read(bus, ICM_ACCEL_DATA_X1, raw, sizeof raw) != 0) {
@@ -324,6 +330,7 @@ static int icm_read(const ak_bus_t *bus, ak_imu_sample_t *sample)
     sample->gyro[0] = ak_deg2rad(gx / ICM_GYRO_LSB_PER_DPS);
     sample->gyro[1] = ak_deg2rad(gy / ICM_GYRO_LSB_PER_DPS);
     sample->gyro[2] = ak_deg2rad(gz / ICM_GYRO_LSB_PER_DPS);
+    sample->valid = 1;
     return 0;
 }
 

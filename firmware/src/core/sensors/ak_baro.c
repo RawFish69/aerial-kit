@@ -31,7 +31,10 @@ const ak_baro_driver_t *const ak_baro_drivers[] = {
 const ak_baro_driver_t *ak_baro_detect(const ak_bus_t *bus,
                                        uint8_t *whoami_seen)
 {
-    if (bus == 0) {
+    if (whoami_seen != 0) {
+        *whoami_seen = 0;
+    }
+    if (bus == 0 || bus->read == 0) {
         return 0;
     }
 
@@ -61,6 +64,9 @@ int ak_baro_open(ak_baro_t *baro, const ak_bus_t *bus, ak_printf_fn out)
     uint8_t whoami = 0;
     const ak_baro_driver_t *driver;
 
+    if (baro == 0) {
+        return -1;
+    }
     baro->bus = bus;
     baro->driver = 0;
     baro->samples = 0;
@@ -68,7 +74,7 @@ int ak_baro_open(ak_baro_t *baro, const ak_bus_t *bus, ak_printf_fn out)
     baro->present = 0;
 
     driver = ak_baro_detect(bus, &whoami);
-    if (driver == 0) {
+    if (driver == 0 || driver->init == 0) {
         if (out != 0) {
             out("baro:      none (who-am-i 0x%02x)\n", whoami);
         }
@@ -91,8 +97,12 @@ int ak_baro_read(ak_baro_t *baro, ak_baro_sample_t *sample)
 {
     int got;
 
+    if (sample == 0) {
+        return -1;
+    }
     sample->valid = 0;
-    if (!baro->present) {
+    if (baro == 0 || !baro->present || baro->bus == 0 || baro->driver == 0 ||
+        baro->driver->read == 0) {
         return -1;
     }
 
@@ -103,6 +113,14 @@ int ak_baro_read(ak_baro_t *baro, ak_baro_sample_t *sample)
         return -1;
     }
     if (got > 0) {
+        if (!(sample->pressure_pa > 0.0f && sample->pressure_pa <= FLT_MAX) ||
+            !(sample->temperature_c >= -FLT_MAX &&
+              sample->temperature_c <= FLT_MAX)) {
+            baro->errors++;
+            sample->valid = 0;
+            return -1;
+        }
+        sample->valid = 1;
         baro->samples++;
     }
     return got;

@@ -1,0 +1,25 @@
+{
+  "source": "ak_lora_offline_fixture_v1",
+  "hardware_status": "host_simulation_only",
+  "events": [
+    {"type": "rc_rx", "t_ms": 10, "failsafe": false},
+    {"type": "rc_rx", "t_ms": 20, "failsafe": false},
+    {"type": "rc_rx", "t_ms": 30, "failsafe": false},
+    {"type": "link_stats", "t_ms": 35, "rssi_dbm": -44, "snr_db": 8, "uplink_lq": 100, "downlink_lq": 100, "tx_drive_dbm": 5},
+    {"type": "akp_tx", "t_ms": 40, "msg_id": 1, "bytes": 87},
+    {"type": "rc_rx", "t_ms": 50, "failsafe": false},
+    {"type": "crc_error", "t_ms": 62},
+    {"type": "rc_rx", "t_ms": 70, "failsafe": false},
+    {"type": "link_stats", "t_ms": 75, "rssi_dbm": -45, "snr_db": 7, "uplink_lq": 94, "downlink_lq": 100, "tx_drive_dbm": 5},
+    {"type": "rc_rx", "t_ms": 90, "failsafe": false},
+    {"type": "akp_done", "t_ms": 135, "msg_id": 1, "rtt_ms": 95, "retries": 1, "bytes": 55},
+    {"type": "akp_tx", "t_ms": 150, "msg_id": 2, "bytes": 24},
+    {"type": "rc_rx", "t_ms": 160, "failsafe": false},
+    {"type": "rc_rx", "t_ms": 170, "failsafe": false},
+    {"type": "akp_done", "t_ms": 182, "msg_id": 2, "rtt_ms": 32, "retries": 0, "bytes": 24},
+    {"type": "rc_rx", "t_ms": 190, "failsafe": false},
+    {"type": "link_stats", "t_ms": 195, "rssi_dbm": -43, "snr_db": 8, "uplink_lq": 97, "downlink_lq": 100, "tx_drive_dbm": 5},
+    {"type": "rc_rx", "t_ms": 210, "failsafe": false},
+    {"type": "safety_summary", "fem_violations": 0, "pa_clamp_rejects": 0, "role_faults": 0}
+  ]
+}

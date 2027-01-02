@@ -1339,6 +1339,8 @@ static void test_the_barometer_bus_a_slave_is_holding(void)
     expect("so the part answers afterwards, which is the point of it all",
            ak_i2c_read_reg(TEST_I2C, TEST_BARO_ADDRESS, 0x0Fu, regs, 1u) == 0 &&
                regs[0] == 0x5Au);
+    expect("an at32 i2c read into a null buffer fails cleanly",
+           ak_i2c_read_reg(TEST_I2C, TEST_BARO_ADDRESS, 0x0Fu, 0, 1u) < 0);
 
     /* --- a slave that gives up early is not clocked nine times ----------- */
 

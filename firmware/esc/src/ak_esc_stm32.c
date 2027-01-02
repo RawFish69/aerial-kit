@@ -49,7 +49,7 @@ static int32_t scale_q8(int32_t raw, uint16_t zero_raw, int32_t q8)
     return prod / 256;
 }
 
-static void tim1_force_all_off(const ak_esc_stm32_t *drv)
+static void tim1_force_all_off(ak_esc_stm32_t *drv)
 {
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_BDTR_OFF)) =
         tim1_bdtr_safe_base(drv);
@@ -74,6 +74,10 @@ static void tim1_force_all_off(const ak_esc_stm32_t *drv)
      * the TIM1_COM interrupt in a loop. */
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_SR_OFF)) =
         ~AK_ESC_TIM_SR_COMIF;
+    for (unsigned p = 0u; p < AK_ESC_PHASES; p++) {
+        drv->last_leg[p] = AK_ESC_LEG_FLOAT;
+    }
+    drv->last_pwm_mode = AK_ESC_PWM_DIODE_FREEWHEEL;
 }
 
 static void comp_disable_all(void)
@@ -310,6 +314,8 @@ int ak_esc_stm32_init(ak_esc_stm32_t *drv, ak_esc_mailbox_t *mbox,
         .dshot_tx_active = 0u,
         .hw_fault_latched = 0u,
         .initialized = 1u,
+        .last_leg = {AK_ESC_LEG_FLOAT, AK_ESC_LEG_FLOAT, AK_ESC_LEG_FLOAT},
+        .last_pwm_mode = AK_ESC_PWM_DIODE_FREEWHEEL,
     };
 
     /* 1. TIM1: safe off-state, center-aligned 48 kHz PWM (RCR=1 => 1 UEV per
@@ -440,11 +446,14 @@ void ak_esc_stm32_set_bridge(void *ctx, const ak_esc_bridge_t *bridge)
     uint32_t ccmr_ch[AK_ESC_PHASES];
     uint32_t ccr_ch[AK_ESC_PHASES];
     uint32_t new_ccer = 0u;
+    uint32_t switch_mask = 0u;
+    uint32_t pwm_ccer;
     uint32_t prev_ccer;
     uint32_t sr;
     uint32_t ccmr2;
     uint16_t duty;
     uint32_t scaled_ccr;
+    uint8_t next_leg[AK_ESC_PHASES];
     unsigned any_active = 0u;
 
     if (drv == NULL || !drv->initialized) {
@@ -459,31 +468,53 @@ void ak_esc_stm32_set_bridge(void *ctx, const ak_esc_bridge_t *bridge)
         tim1_force_all_off(drv);
         return;
     }
+    /* Reject unknown PWM mode values and refuse complementary active
+     * freewheeling if hardware deadtime is zero. */
+    if (bridge->pwm_mode > AK_ESC_PWM_DIODE_FREEWHEEL ||
+        (bridge->pwm_mode == AK_ESC_PWM_COMPLEMENTARY &&
+         (drv->profile->pwm.dtg_reg & AK_ESC_TIM_BDTR_DTG_Msk) == 0u)) {
+        tim1_force_all_off(drv);
+        return;
+    }
 
+    pwm_ccer = bridge->pwm_mode == AK_ESC_PWM_COMPLEMENTARY
+                   ? (AK_ESC_TIM_CCER_CC1E | AK_ESC_TIM_CCER_CC1NE)
+                   : AK_ESC_TIM_CCER_CC1E;
     duty = bridge->duty <= AK_ESC_DUTY_ONE ? bridge->duty : AK_ESC_DUTY_ONE;
     scaled_ccr = ((uint32_t)duty * (uint32_t)drv->arr) / AK_ESC_DUTY_ONE;
 
     for (unsigned p = 0u; p < AK_ESC_PHASES; p++) {
+        const uint32_t shift = AK_ESC_TIM_CCER_CH_SHIFT(p);
+
         switch (bridge->leg[p]) {
         case AK_ESC_LEG_PWM:
             ccmr_ch[p] = AK_ESC_TIM_CCMR_OCM_PWM1 | AK_ESC_TIM_CCMR_OCPE;
             ccr_ch[p] = scaled_ccr;
-            new_ccer |= (AK_ESC_TIM_CCER_CC1E | AK_ESC_TIM_CCER_CC1NE)
-                        << AK_ESC_TIM_CCER_CH_SHIFT(p);
+            new_ccer |= pwm_ccer << shift;
+            next_leg[p] = AK_ESC_LEG_PWM;
             any_active = 1u;
             break;
         case AK_ESC_LEG_LOW:
             ccmr_ch[p] = AK_ESC_TIM_CCMR_OCM_FORCE_INACT;
             ccr_ch[p] = 0u;
-            new_ccer |= (AK_ESC_TIM_CCER_CC1E | AK_ESC_TIM_CCER_CC1NE)
-                        << AK_ESC_TIM_CCER_CH_SHIFT(p);
+            new_ccer |= (AK_ESC_TIM_CCER_CC1E | AK_ESC_TIM_CCER_CC1NE) << shift;
+            next_leg[p] = AK_ESC_LEG_LOW;
             any_active = 1u;
             break;
         default:
             /* Any unrecognised value is forced to FLOAT per ak_esc_hal.h. */
             ccmr_ch[p] = AK_ESC_TIM_CCMR_OCM_FORCE_INACT;
             ccr_ch[p] = 0u;
+            next_leg[p] = AK_ESC_LEG_FLOAT;
             break;
+        }
+        /* Blank any leg changing role or active-freewheeling mode before
+         * updating CCR/CCMR to avoid glitches across PWM <-> LOW / CC1NE. */
+        if (next_leg[p] != drv->last_leg[p] ||
+            (next_leg[p] == AK_ESC_LEG_PWM &&
+             bridge->pwm_mode != drv->last_pwm_mode)) {
+            switch_mask |=
+                (AK_ESC_TIM_CCER_CC1E | AK_ESC_TIM_CCER_CC1NE) << shift;
         }
     }
 
@@ -492,13 +523,13 @@ void ak_esc_stm32_set_bridge(void *ctx, const ak_esc_bridge_t *bridge)
         return;
     }
 
-    /* Disable legs transitioning to FLOAT first so no glitch hits an open leg,
+    /* Disable legs transitioning to FLOAT or changing role/PWM mode first,
      * then update CCR/CCMR (keeping CH4 OC4 mode intact), then enable active
      * legs and MOE (never setting AOE). */
     prev_ccer =
         AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_CCER_OFF));
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_CCER_OFF)) =
-        prev_ccer & new_ccer;
+        (prev_ccer & new_ccer) & ~switch_mask;
 
     for (unsigned p = 0u; p < AK_ESC_PHASES; p++) {
         AK_ESC_REG32(AK_ESC_TIM_CCR(AK_ESC_TIM1_BASE, p)) = ccr_ch[p];
@@ -524,7 +555,12 @@ void ak_esc_stm32_set_bridge(void *ctx, const ak_esc_bridge_t *bridge)
      * and the BDTR store (a board port can also guard this write with PRIMASK). */
     if (fault_latched_load(drv) != 0u) {
         tim1_force_all_off(drv);
+        return;
     }
+    for (unsigned p = 0u; p < AK_ESC_PHASES; p++) {
+        drv->last_leg[p] = next_leg[p];
+    }
+    drv->last_pwm_mode = bridge->pwm_mode;
 }
 
 void ak_esc_stm32_bemf_select(void *ctx, unsigned phase, int rising)

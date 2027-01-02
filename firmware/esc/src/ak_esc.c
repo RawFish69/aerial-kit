@@ -106,8 +106,32 @@ static void bridge_off(ak_esc_t *esc)
     for (unsigned i = 0u; i < AK_ESC_PHASES; i++) {
         esc->bridge.leg[i] = AK_ESC_LEG_FLOAT;
     }
+    esc->bridge.pwm_mode = AK_ESC_PWM_DIODE_FREEWHEEL;
     esc->bridge.duty = 0u;
+    esc->decel = 0u;
     apply_bridge(esc);
+}
+
+static int bridge_is_off(const ak_esc_t *esc)
+{
+    return esc->bridge.duty == 0u &&
+           esc->bridge.leg[0] == AK_ESC_LEG_FLOAT &&
+           esc->bridge.leg[1] == AK_ESC_LEG_FLOAT &&
+           esc->bridge.leg[2] == AK_ESC_LEG_FLOAT;
+}
+
+static uint32_t ov_guard_mv(const ak_esc_config_t *c)
+{
+    return c->overvoltage_mv - c->brake_ov_margin_mv;
+}
+
+static uint8_t select_pwm_mode(const ak_esc_t *esc)
+{
+    if (esc->cfg.brake_mode == AK_ESC_BRAKE_COAST || esc->brake_ov_guarded ||
+        (esc->cfg.brake_mode == AK_ESC_BRAKE_ACTIVE_FREEWHEEL && esc->decel)) {
+        return AK_ESC_PWM_DIODE_FREEWHEEL;
+    }
+    return AK_ESC_PWM_COMPLEMENTARY;
 }
 
 static void enter(ak_esc_t *esc, ak_esc_state_t state)
@@ -151,6 +175,7 @@ static void drive_sector(ak_esc_t *esc)
     esc->bridge.leg[phase_of(esc, s->high)] = AK_ESC_LEG_PWM;
     esc->bridge.leg[phase_of(esc, s->low)] = AK_ESC_LEG_LOW;
     esc->bridge.leg[phase_of(esc, s->open)] = AK_ESC_LEG_FLOAT;
+    esc->bridge.pwm_mode = select_pwm_mode(esc);
     esc->bridge.duty = driven_duty(esc);
     apply_bridge(esc);
 }
@@ -689,7 +714,24 @@ void ak_esc_on_edges(ak_esc_t *esc, uint32_t now_us, const uint32_t *edges,
     uint16_t word;
     ak_esc_frame_t frame;
     const unsigned rate = ak_esc_dshot_decode_edges(edges, timer_hz, &word);
-    const int valid = rate != 0u &&
+    int rate_ok = rate != 0u;
+
+    switch (esc->cfg.dshot_mode) {
+    case AK_ESC_DSHOT_MODE_UNI_150:
+        rate_ok = (rate == 150u);
+        break;
+    case AK_ESC_DSHOT_MODE_UNI_300:
+    case AK_ESC_DSHOT_MODE_BIDIR_300:
+        rate_ok = (rate == 300u);
+        break;
+    case AK_ESC_DSHOT_MODE_UNI_600:
+    case AK_ESC_DSHOT_MODE_BIDIR_600:
+        rate_ok = (rate == 600u);
+        break;
+    default:
+        break;
+    }
+    const int valid = rate_ok &&
                       ak_esc_dshot_parse(word, esc->cfg.bidirectional, &frame);
 
     ak_esc_apply_frame(esc, now_us, &frame, valid);
@@ -707,10 +749,31 @@ static int driving(const ak_esc_t *esc)
 void ak_esc_on_sense(ak_esc_t *esc, uint32_t now_us,
                      const ak_esc_sense_t *sense)
 {
+    const uint32_t guard_mv = ov_guard_mv(&esc->cfg);
+    uint8_t guard_changed = 0u;
+
     esc->now_us = now_us;
     esc->sense = *sense;
     esc->have_sense = 1u;
     esc->last_sense_us = now_us;
+
+    if (sense->bus_mv >= guard_mv ||
+        (sense->phase_ma < 0 && esc->cfg.brake_mode != AK_ESC_BRAKE_COAST &&
+         sense->phase_ma < -esc->cfg.brake_limit_ma)) {
+        if (!esc->brake_ov_guarded) {
+            esc->brake_ov_guarded = 1u;
+            guard_changed = 1u;
+        }
+    } else if (esc->brake_ov_guarded) {
+        const uint32_t hyst = esc->cfg.brake_ov_margin_mv >> 1;
+        const uint32_t release_mv = guard_mv > hyst ? guard_mv - hyst : 0u;
+        const int32_t release_ma = esc->cfg.brake_limit_ma >> 1;
+
+        if (sense->bus_mv <= release_mv && sense->phase_ma >= -release_ma) {
+            esc->brake_ov_guarded = 0u;
+            guard_changed = 1u;
+        }
+    }
 
     if (magnitude(sense->phase_ma) >= esc->cfg.overcurrent_ma) {
         /* Two samples, so that one switching spike is not a fault. */
@@ -726,13 +789,24 @@ void ak_esc_on_sense(ak_esc_t *esc, uint32_t now_us,
 
     /* The current loop acts on every sample: a winding reaches the trip level
      * far sooner than the next tick. */
-    if (driving(esc) && sense->phase_ma > esc->cfg.current_limit_ma) {
-        const uint16_t duty = driven_duty(esc);
-        const uint16_t cut = (uint16_t)(duty / 8u + 1u);
+    if (driving(esc)) {
+        uint8_t bridge_dirty = 0u;
 
-        esc->duty_ceiling = duty > cut ? (uint16_t)(duty - cut) : 0u;
-        esc->bridge.duty = esc->duty_ceiling;
-        apply_bridge(esc);
+        if (guard_changed) {
+            esc->bridge.pwm_mode = select_pwm_mode(esc);
+            bridge_dirty = 1u;
+        }
+        if (sense->phase_ma > esc->cfg.current_limit_ma) {
+            const uint16_t duty = driven_duty(esc);
+            const uint16_t cut = (uint16_t)(duty / 8u + 1u);
+
+            esc->duty_ceiling = duty > cut ? (uint16_t)(duty - cut) : 0u;
+            esc->bridge.duty = esc->duty_ceiling;
+            bridge_dirty = 1u;
+        }
+        if (bridge_dirty) {
+            apply_bridge(esc);
+        }
     }
 }
 
@@ -819,9 +893,10 @@ static void slew_duty(ak_esc_t *esc)
 {
     const uint16_t target = throttle_duty(esc);
     const uint32_t up = (uint32_t)esc->duty + esc->cfg.duty_up_per_ms;
-    const int braking = braking_too_hard(esc);
+    const int braking = braking_too_hard(esc) || esc->brake_ov_guarded;
     const int slowing = esc->period_us >= esc->slowest_us;
 
+    esc->decel = esc->duty > target ? 1u : 0u;
     if (slowing) {
         esc->slowest_us = esc->period_us;
     }
@@ -939,6 +1014,11 @@ void ak_esc_default_config(ak_esc_config_t *cfg)
 {
     *cfg = (ak_esc_config_t){
         .bidirectional = 0,
+        .pole_pairs = 7,
+        .default_reversed = AK_ESC_DIR_NORMAL,
+        .dshot_mode = AK_ESC_DSHOT_MODE_UNI_AUTO,
+        .edt_default = 0,
+        .brake_mode = AK_ESC_BRAKE_DAMPED_LIGHT,
         .arm_ms = 300,
         .signal_timeout_ms = 100,
         .align_ms = 120,
@@ -966,6 +1046,7 @@ void ak_esc_default_config(ak_esc_config_t *cfg)
         .current_limit_ma = 40000,
         .brake_limit_ma = 15000,
         .overvoltage_mv = 29000,
+        .brake_ov_margin_mv = 1000,
         .brake_fault_ms = 200,
         .overcurrent_ma = 70000,
         .overtemp_c = 110,
@@ -976,7 +1057,12 @@ void ak_esc_default_config(ak_esc_config_t *cfg)
 
 static int config_ok(const ak_esc_config_t *c)
 {
-    return c->arm_ms > 0u && c->signal_timeout_ms > 0u && c->align_ms >= 2u &&
+    return c->pole_pairs >= 1u && c->pole_pairs <= 32u &&
+           c->default_reversed <= AK_ESC_DIR_REVERSED &&
+           c->dshot_mode <= AK_ESC_DSHOT_MODE_BIDIR_AUTO &&
+           c->edt_default <= 1u &&
+           c->brake_mode <= AK_ESC_BRAKE_DAMPED_LIGHT &&
+           c->arm_ms > 0u && c->signal_timeout_ms > 0u && c->align_ms >= 2u &&
            c->align_duty <= AK_ESC_DUTY_ONE / 4u &&
            c->start_duty <= AK_ESC_DUTY_ONE / 2u && c->start_erpm >= 100u &&
            c->start_end_erpm >= c->start_erpm && c->start_timeout_ms > 0u &&
@@ -988,7 +1074,9 @@ static int config_ok(const ak_esc_config_t *c)
            c->min_duty <= c->max_duty && c->max_duty <= AK_ESC_DUTY_ONE &&
            c->duty_up_per_ms > 0u && c->duty_down_per_ms > 0u &&
            c->current_limit_ma > 0 && c->brake_limit_ma > 0 &&
-           c->overvoltage_mv > c->undervoltage_mv && c->brake_fault_ms > 0u &&
+           c->overvoltage_mv > c->undervoltage_mv &&
+           c->brake_ov_margin_mv < (c->overvoltage_mv - c->undervoltage_mv) &&
+           c->brake_fault_ms > 0u &&
            c->overcurrent_ma > c->current_limit_ma &&
            c->overcurrent_ma > c->brake_limit_ma &&
            c->overtemp_clear_c < c->overtemp_c && c->sense_timeout_ms > 0u;
@@ -1011,5 +1099,29 @@ int ak_esc_init(ak_esc_t *esc, const ak_esc_config_t *cfg,
         return -1;
     }
     esc->cfg = *cfg;
+    esc->reversed = cfg->default_reversed;
+    esc->edt = cfg->edt_default;
+    esc->duty_ceiling = cfg->max_duty;
+    return 0;
+}
+
+int ak_esc_apply_config(ak_esc_t *esc, const ak_esc_config_t *cfg)
+{
+    if (esc == NULL || cfg == NULL || esc->hal.set_bridge == NULL) {
+        return -1;
+    }
+    if (esc->state != AK_ESC_DISARMED || esc->throttle != 0u ||
+        !bridge_is_off(esc) || !config_ok(cfg)) {
+        return -1;
+    }
+    esc->cfg = *cfg;
+    esc->reversed = cfg->default_reversed;
+    esc->edt = cfg->edt_default;
+    esc->arming = 0u;
+    esc->arm_frames = 0u;
+    esc->brake_ov_guarded = 0u;
+    esc->decel = 0u;
+    esc->duty_ceiling = cfg->max_duty;
+    bridge_off(esc);
     return 0;
 }

@@ -380,6 +380,10 @@ void test_arch_esp32_bus(void)
     ak_esp_i2c_forget_for_host();
     ak_host_i2c_set_register(0x0Du, 0x10u); /* the DPS310's product id */
     ak_host_i2c_set_register(0x08u, 0xF0u); /* coefficients and data ready */
+    /* c00 = 101325 Pa (0x18BCD) so compensated pressure is non-zero. */
+    ak_host_i2c_set_register(0x13u, 0x18u);
+    ak_host_i2c_set_register(0x14u, 0xBCu);
+    ak_host_i2c_set_register(0x15u, 0xD0u);
     {
         const ak_bus_t *bus = ak_esp_i2c_baro_bus(0, TEST_SCL, TEST_SDA,
                                                   400000u, TEST_I2C_ADDRESS);

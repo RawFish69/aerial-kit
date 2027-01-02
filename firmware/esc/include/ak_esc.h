@@ -42,8 +42,34 @@ typedef enum {
     AK_ESC_FAULT_OVERVOLTAGE
 } ak_esc_fault_t;
 
+typedef enum {
+    AK_ESC_DIR_NORMAL = 0,
+    AK_ESC_DIR_REVERSED = 1
+} ak_esc_dir_t;
+
+typedef enum {
+    AK_ESC_DSHOT_MODE_UNI_AUTO = 0,
+    AK_ESC_DSHOT_MODE_UNI_150 = 1,
+    AK_ESC_DSHOT_MODE_UNI_300 = 2,
+    AK_ESC_DSHOT_MODE_UNI_600 = 3,
+    AK_ESC_DSHOT_MODE_BIDIR_300 = 4,
+    AK_ESC_DSHOT_MODE_BIDIR_600 = 5,
+    AK_ESC_DSHOT_MODE_BIDIR_AUTO = 6
+} ak_esc_dshot_mode_t;
+
+typedef enum {
+    AK_ESC_BRAKE_COAST = 0,            /* diode freewheeling only */
+    AK_ESC_BRAKE_ACTIVE_FREEWHEEL = 1, /* complementary on drive, diode on decel */
+    AK_ESC_BRAKE_DAMPED_LIGHT = 2      /* complementary on drive and decel */
+} ak_esc_brake_mode_t;
+
 typedef struct {
     int bidirectional;         /* inverted checksum, and reply to each frame */
+    uint8_t pole_pairs;        /* 1..32 rotor magnetic pole pairs */
+    uint8_t default_reversed;  /* ak_esc_dir_t applied on init/config apply */
+    uint8_t dshot_mode;        /* ak_esc_dshot_mode_t */
+    uint8_t edt_default;       /* initial extended telemetry enable (0/1) */
+    uint8_t brake_mode;        /* ak_esc_brake_mode_t */
     uint16_t arm_ms;           /* steady zero throttle needed to arm */
     uint16_t signal_timeout_ms;
 
@@ -76,6 +102,7 @@ typedef struct {
     int32_t current_limit_ma;   /* duty is pulled back above this */
     int32_t brake_limit_ma;     /* and held up beyond this much braking */
     uint32_t overvoltage_mv;    /* or above this supply voltage */
+    uint32_t brake_ov_margin_mv;/* drop active freewheel this far below OV */
     uint16_t brake_fault_ms;    /* either one lasting this long is a fault */
     int32_t overcurrent_ma;     /* the bridge is cut beyond this, either way */
     int16_t overtemp_c;
@@ -149,6 +176,8 @@ typedef struct {
     uint16_t settled_ms;   /* time at the demanded duty without braking */
     uint16_t brake_ms;     /* how long braking has been too hard */
     uint8_t restarts;
+    uint8_t brake_ov_guarded; /* active freewheel paused near OV / brake limit */
+    uint8_t decel;            /* slewing down toward lower target duty */
 
     uint32_t desync_events;
 } ak_esc_t;
@@ -161,6 +190,11 @@ void ak_esc_default_config(ak_esc_config_t *cfg);
  * configuration or the required HAL functions are not usable. */
 int ak_esc_init(ak_esc_t *esc, const ak_esc_config_t *cfg,
                 const ak_esc_hal_t *hal);
+
+/* Apply a validated configuration only while disarmed, zero-throttle, and
+ * with the bridge off. Returns 0 on success or -1 without modifying `esc`
+ * if armed, spinning, faulted, or if `cfg` is out of bounds. */
+int ak_esc_apply_config(ak_esc_t *esc, const ak_esc_config_t *cfg);
 
 /* Call at 1 kHz. */
 void ak_esc_tick(ak_esc_t *esc, uint32_t now_us);

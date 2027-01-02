@@ -11,13 +11,14 @@ CFLAGS ?= -O2 -g
 SAN ?=
 HOSTFLAGS := -std=c11 $(WARN) $(CFLAGS) $(SAN) -Iinclude -Itests -I$(FC) -I../src/core
 
-CORE := src/ak_esc.c src/ak_esc_dshot.c src/ak_esc_mailbox.c src/ak_esc_port.c
+CORE := src/ak_esc.c src/ak_esc_cfg.c src/ak_esc_dshot.c src/ak_esc_mailbox.c \
+        src/ak_esc_port.c
 # The flight controller's side of the link, compiled unchanged.
 FCSRC := $(addprefix $(FC)/,ak_dshot_gcr.c ak_dshot_edt.c ak_dshot_timing.c \
            ak_dshot_capture.c ak_output.c)
 HEADERS := $(wildcard include/*.h tests/*.h)
-TESTS := test_dshot test_safety test_braking test_motor test_faults test_mailbox \
-         test_stress
+TESTS := test_dshot test_cfg test_safety test_braking test_motor test_faults \
+         test_mailbox test_stress
 STM32_TESTS := test_stm32_g431 test_stm32_g071 test_stm32_cl_g431 \
                test_stm32_cl_g071 test_stm32_boot_g431 test_stm32_boot_g071
 
@@ -56,7 +57,7 @@ $(BUILD)/test_stm32_boot_g071: tests/test_stm32_boot.c src/ak_esc_stm32_boot.c s
 # `test` keeps two cores busy without being asked to.
 # Longest first, so that two jobs finish close together.
 RUNS := run-motor run-faults-0 run-faults-1 run-stm32_cl_g431 \
-        run-stm32_cl_g071 run-braking run-safety run-dshot run-mailbox \
+        run-stm32_cl_g071 run-braking run-safety run-dshot run-cfg run-mailbox \
         run-stress run-stm32_g431 run-stm32_g071 run-stm32_boot_g431 \
         run-stm32_boot_g071
 .PHONY: run $(RUNS)
@@ -69,7 +70,7 @@ run: $(RUNS)
 run-faults-0 run-faults-1: run-faults-%: $(BUILD)/test_faults
 	@./$< $*/2
 
-run-motor run-braking run-safety run-dshot run-mailbox run-stress \
+run-motor run-braking run-safety run-dshot run-cfg run-mailbox run-stress \
 run-stm32_g431 run-stm32_g071 run-stm32_cl_g431 run-stm32_cl_g071 \
 run-stm32_boot_g431 run-stm32_boot_g071: run-%: $(BUILD)/test_%
 	@./$<
@@ -84,11 +85,13 @@ ARMFLAGS := -std=c11 -Os -mthumb -ffreestanding -ffunction-sections \
 size:
 	@mkdir -p build/m0plus build/m4
 	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m0plus -DAK_ESC_PORT_TARGET_G071 -c src/ak_esc.c -o build/m0plus/ak_esc.o
+	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m0plus -DAK_ESC_PORT_TARGET_G071 -c src/ak_esc_cfg.c -o build/m0plus/ak_esc_cfg.o
 	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m0plus -DAK_ESC_PORT_TARGET_G071 -c src/ak_esc_dshot.c -o build/m0plus/ak_esc_dshot.o
 	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m0plus -DAK_ESC_PORT_TARGET_G071 -c src/ak_esc_mailbox.c -o build/m0plus/ak_esc_mailbox.o
 	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m0plus -DAK_ESC_PORT_TARGET_G071 -c src/ak_esc_port.c -o build/m0plus/ak_esc_port.o
 	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m0plus -DAK_ESC_PORT_TARGET_G071 -c src/ak_esc_stm32.c -o build/m0plus/ak_esc_stm32.o
 	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m4 -DAK_ESC_PORT_TARGET_G431 -c src/ak_esc.c -o build/m4/ak_esc.o
+	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m4 -DAK_ESC_PORT_TARGET_G431 -c src/ak_esc_cfg.c -o build/m4/ak_esc_cfg.o
 	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m4 -DAK_ESC_PORT_TARGET_G431 -c src/ak_esc_dshot.c -o build/m4/ak_esc_dshot.o
 	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m4 -DAK_ESC_PORT_TARGET_G431 -c src/ak_esc_mailbox.c -o build/m4/ak_esc_mailbox.o
 	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m4 -DAK_ESC_PORT_TARGET_G431 -c src/ak_esc_port.c -o build/m4/ak_esc_port.o
@@ -97,9 +100,9 @@ size:
 	$(CROSS)size -t build/m4/*.o
 
 # Standalone freestanding ELF link check for STM32G071 (M0+) and STM32G431 (M4).
-BOOTSRC := src/ak_esc.c src/ak_esc_dshot.c src/ak_esc_mailbox.c \
-           src/ak_esc_port.c src/ak_esc_stm32.c src/ak_esc_stm32_boot.c \
-           tools/link_check_main.c
+BOOTSRC := src/ak_esc.c src/ak_esc_cfg.c src/ak_esc_dshot.c \
+           src/ak_esc_mailbox.c src/ak_esc_port.c src/ak_esc_stm32.c \
+           src/ak_esc_stm32_boot.c tools/link_check_main.c
 LINKFLAGS := $(ARMFLAGS) -fno-builtin -nostdlib -Wl,--gc-sections \
              -Wl,--no-undefined
 

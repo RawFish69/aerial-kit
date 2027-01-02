@@ -94,8 +94,11 @@ static int device_up(uint16_t address, uint32_t speed_hz)
 static int baro_read(void *ctx, uint8_t reg, uint8_t *buf, unsigned len)
 {
     (void)ctx;
-    if (dev_handle == 0) {
+    if (dev_handle == 0 || (len > 0u && buf == 0)) {
         return -1;
+    }
+    if (len == 0u) {
+        return 0;
     }
     /* Register byte, repeated start, then the bytes: one transaction, which is
      * what the parts expect and what the F405's bus does by hand. */

@@ -130,7 +130,7 @@ static int wait_set(uint32_t i2c, uint32_t mask)
          * and the boot probe of four empty addresses took seconds. AF is left
          * set for the caller, which clears it (start()) or resets the
          * peripheral. */
-        if ((sr1 & I2C_SR1_AF) != 0u) {
+        if ((sr1 & I2C_SR1_ERR) != 0u) {
             return -1;
         }
     }
@@ -365,11 +365,11 @@ static int start(uint32_t i2c, uint8_t address, int read)
     i2c_write(i2c, I2C_OFF_DR,
               (uint32_t)((address << 1) | (read ? 1u : 0u)));
     if (wait_set(i2c, I2C_SR1_ADDR) != 0) {
-        /* The address did not answer. AF is the flag for that and it has to be
-         * cleared by hand, or the next transaction inherits it. */
-        if ((i2c_read(i2c, I2C_OFF_SR1) & I2C_SR1_AF) != 0u) {
-            i2c_write(i2c, I2C_OFF_SR1,
-                      i2c_read(i2c, I2C_OFF_SR1) & ~I2C_SR1_AF);
+        /* Clear any latched error flags (AF, BERR, ARLO, OVR, TIMEOUT) so the
+         * next transaction does not inherit them. */
+        uint32_t sr1 = i2c_read(i2c, I2C_OFF_SR1);
+        if ((sr1 & I2C_SR1_ERR) != 0u) {
+            i2c_write(i2c, I2C_OFF_SR1, sr1 & ~I2C_SR1_ERR);
         }
         return -1;
     }
@@ -443,8 +443,8 @@ void ak_i2c_bg_step(void)
         return;
     }
     uint32_t sr1 = i2c_read(bg.i2c, I2C_OFF_SR1);
-    if ((sr1 & I2C_SR1_AF) != 0u) {
-        i2c_write(bg.i2c, I2C_OFF_SR1, sr1 & ~I2C_SR1_AF);
+    if ((sr1 & I2C_SR1_ERR) != 0u) {
+        i2c_write(bg.i2c, I2C_OFF_SR1, sr1 & ~I2C_SR1_ERR);
         reset_keeping_settings(bg.i2c);
         bg.phase = BG_FAILED;
         return;
@@ -516,6 +516,9 @@ void ak_i2c_bg_step(void)
 
 int ak_i2c_bg_take(uint8_t *buf)
 {
+    if (buf == 0) {
+        return -1;
+    }
     if (bg.phase == BG_FAILED) {
         bg.phase = BG_IDLE;
         return -1;
@@ -553,6 +556,9 @@ int ak_i2c_read_reg(uint32_t i2c, uint8_t address, uint8_t reg, uint8_t *buf,
     }
     if (len == 0u) {
         return 0;
+    }
+    if (buf == 0) {
+        return -1;
     }
 
     bg_finish(i2c);
@@ -666,10 +672,10 @@ int ak_i2c_read_reg(uint32_t i2c, uint8_t address, uint8_t reg, uint8_t *buf,
 
 int ak_i2c_write_reg(uint32_t i2c, uint8_t address, uint8_t reg, uint8_t value)
 {
-    bg_finish(i2c);
     if (!ak_i2c_known_controller(i2c)) {
         return -1;
     }
+    bg_finish(i2c);
 
     bus_unstick(i2c);
 

@@ -186,6 +186,14 @@ static int mpu_init(const ak_bus_t *bus, ak_printf_fn out)
         return -1;
     }
 
+    /* Confirm one of the supported MPU parts is still answering after config. */
+    uint8_t whoami = 0;
+    if (ak_bus_read(bus, MPU_WHOAMI, &whoami, 1) != 0 ||
+        (whoami != MPU_WHOAMI_6000 && whoami != MPU_WHOAMI_6500 &&
+         whoami != MPU_WHOAMI_9250)) {
+        return -1;
+    }
+
     if (out != 0) {
         /* Not the part's name: which of the family answered is the driver
          * table's business and it prints that itself. What is worth saying
@@ -203,6 +211,11 @@ static float to_float_signed(uint16_t raw)
 static int mpu_read(const ak_bus_t *bus, ak_imu_sample_t *sample)
 {
     uint8_t raw[14];
+
+    if (bus == 0 || sample == 0) {
+        return -1;
+    }
+    sample->valid = 0;
 
     if (ak_bus_read(bus, MPU_DATA, raw, sizeof raw) != 0) {
         return -1;

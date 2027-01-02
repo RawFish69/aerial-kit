@@ -1,5 +1,7 @@
 #include "ak_baro.h"
 
+#include <float.h>
+
 /*
  * Infineon DPS310, and the SPL06-003 that is the same part under another name.
  *
@@ -114,10 +116,11 @@ static int dps_set_bits(const ak_bus_t *bus, uint8_t reg, uint8_t bits)
     return 0;
 }
 
-static int dps_read_coefficients(const ak_bus_t *bus)
+static int dps_read_coefficients(const ak_bus_t *bus, uint8_t id,
+                                 dps_coefficients_t *cal)
 {
     uint8_t coef[21];
-    unsigned length = dps_id == DPS_ID_SPL06 ? 21u : 18u;
+    unsigned length = id == DPS_ID_SPL06 ? 21u : 18u;
 
     if (dps_read_regs(bus, DPS_REG_COEF, coef, length) != 0) {
         return -1;
@@ -125,45 +128,45 @@ static int dps_read_coefficients(const ak_bus_t *bus)
 
     /* Every field is two's complement, and the bit ranges are the datasheet's
      * table 8 - the comments are the bit ranges, not a decoration. */
-    dps_cal.c0 = (int16_t)twos_complement(((uint32_t)coef[0] << 4) |
-                                              (((uint32_t)coef[1] >> 4) & 0x0Fu),
-                                          12);
-    dps_cal.c1 = (int16_t)twos_complement((((uint32_t)coef[1] & 0x0Fu) << 8) |
-                                              (uint32_t)coef[2],
-                                          12);
-    dps_cal.c00 = twos_complement(((uint32_t)coef[3] << 12) |
-                                      ((uint32_t)coef[4] << 4) |
-                                      (((uint32_t)coef[5] >> 4) & 0x0Fu),
-                                  20);
-    dps_cal.c10 = twos_complement((((uint32_t)coef[5] & 0x0Fu) << 16) |
-                                      ((uint32_t)coef[6] << 8) |
-                                      (uint32_t)coef[7],
-                                  20);
-    dps_cal.c01 = (int16_t)twos_complement(((uint32_t)coef[8] << 8) |
-                                               (uint32_t)coef[9],
-                                           16);
-    dps_cal.c11 = (int16_t)twos_complement(((uint32_t)coef[10] << 8) |
-                                               (uint32_t)coef[11],
-                                           16);
-    dps_cal.c20 = (int16_t)twos_complement(((uint32_t)coef[12] << 8) |
-                                               (uint32_t)coef[13],
-                                           16);
-    dps_cal.c21 = (int16_t)twos_complement(((uint32_t)coef[14] << 8) |
-                                               (uint32_t)coef[15],
-                                           16);
-    dps_cal.c30 = (int16_t)twos_complement(((uint32_t)coef[16] << 8) |
-                                               (uint32_t)coef[17],
-                                           16);
+    cal->c0 = (int16_t)twos_complement(((uint32_t)coef[0] << 4) |
+                                           (((uint32_t)coef[1] >> 4) & 0x0Fu),
+                                       12);
+    cal->c1 = (int16_t)twos_complement((((uint32_t)coef[1] & 0x0Fu) << 8) |
+                                           (uint32_t)coef[2],
+                                       12);
+    cal->c00 = twos_complement(((uint32_t)coef[3] << 12) |
+                                   ((uint32_t)coef[4] << 4) |
+                                   (((uint32_t)coef[5] >> 4) & 0x0Fu),
+                               20);
+    cal->c10 = twos_complement((((uint32_t)coef[5] & 0x0Fu) << 16) |
+                                   ((uint32_t)coef[6] << 8) |
+                                   (uint32_t)coef[7],
+                               20);
+    cal->c01 = (int16_t)twos_complement(((uint32_t)coef[8] << 8) |
+                                            (uint32_t)coef[9],
+                                        16);
+    cal->c11 = (int16_t)twos_complement(((uint32_t)coef[10] << 8) |
+                                            (uint32_t)coef[11],
+                                        16);
+    cal->c20 = (int16_t)twos_complement(((uint32_t)coef[12] << 8) |
+                                            (uint32_t)coef[13],
+                                        16);
+    cal->c21 = (int16_t)twos_complement(((uint32_t)coef[14] << 8) |
+                                            (uint32_t)coef[15],
+                                        16);
+    cal->c30 = (int16_t)twos_complement(((uint32_t)coef[16] << 8) |
+                                            (uint32_t)coef[17],
+                                        16);
 
-    dps_cal.c31 = 0;
-    dps_cal.c40 = 0;
-    if (dps_id == DPS_ID_SPL06) {
-        dps_cal.c31 = (int16_t)twos_complement(((uint32_t)coef[18] << 4) |
-                                                   (((uint32_t)coef[19] >> 4) & 0x0Fu),
-                                               12);
-        dps_cal.c40 = (int16_t)twos_complement((((uint32_t)coef[19] & 0x0Fu) << 8) |
-                                                   (uint32_t)coef[20],
-                                               12);
+    cal->c31 = 0;
+    cal->c40 = 0;
+    if (id == DPS_ID_SPL06) {
+        cal->c31 = (int16_t)twos_complement(((uint32_t)coef[18] << 4) |
+                                                (((uint32_t)coef[19] >> 4) & 0x0Fu),
+                                            12);
+        cal->c40 = (int16_t)twos_complement((((uint32_t)coef[19] & 0x0Fu) << 8) |
+                                                (uint32_t)coef[20],
+                                            12);
     }
     return 0;
 }
@@ -172,11 +175,13 @@ static int dps_init(const ak_bus_t *bus, ak_printf_fn out)
 {
     uint8_t status = 0;
     uint8_t id = 0;
+    uint8_t id_after = 0;
+    dps_coefficients_t cal;
 
-    if (dps_read_regs(bus, DPS_REG_ID, &id, 1) != 0) {
+    if (dps_read_regs(bus, DPS_REG_ID, &id, 1) != 0 ||
+        (id != DPS_ID_DPS310 && id != DPS_ID_SPL06)) {
         return -1;
     }
-    dps_id = id;
 
     /* A soft reset, then the two ready bits: a part that has not finished
      * reading its own factory coefficients will answer everything else with
@@ -186,6 +191,10 @@ static int dps_init(const ak_bus_t *bus, ak_printf_fn out)
     }
     ak_bus_delay_ms(bus, DPS_RESET_DELAY_MS);
 
+    if (dps_read_regs(bus, DPS_REG_ID, &id_after, 1) != 0 || id_after != id) {
+        return -1;
+    }
+
     if (dps_read_regs(bus, DPS_REG_MEAS_CFG, &status, 1) != 0) {
         return -1;
     }
@@ -194,7 +203,7 @@ static int dps_init(const ak_bus_t *bus, ak_printf_fn out)
         return -1;
     }
 
-    if (dps_read_coefficients(bus) != 0) {
+    if (dps_read_coefficients(bus, id, &cal) != 0) {
         return -1;
     }
 
@@ -219,7 +228,7 @@ static int dps_init(const ak_bus_t *bus, ak_printf_fn out)
         return -1;
     }
 
-    if (dps_id != DPS_ID_SPL06) {
+    if (id != DPS_ID_SPL06) {
         /* The datasheet's temperature source bit: on the DPS310 the MEMS
          * temperature is the one the coefficients were measured against. */
         uint8_t source = 0;
@@ -240,6 +249,8 @@ static int dps_init(const ak_bus_t *bus, ak_printf_fn out)
         return -1;
     }
 
+    dps_cal = cal;
+    dps_id = id;
     if (out != 0) {
         out("baro:      %s\n", dps_id == DPS_ID_SPL06 ? "spl06-003" : "dps310");
     }
@@ -250,6 +261,11 @@ static int dps_read(const ak_bus_t *bus, ak_baro_sample_t *sample)
 {
     uint8_t status = 0;
     uint8_t raw[6];
+
+    if (bus == 0 || sample == 0) {
+        return -1;
+    }
+    sample->valid = 0;
 
     if (dps_read_regs(bus, DPS_REG_MEAS_CFG, &status, 1) != 0) {
         return -1;
@@ -286,19 +302,29 @@ static int dps_read(const ak_bus_t *bus, ak_baro_sample_t *sample)
     float c21 = (float)dps_cal.c21;
     float c40 = (float)dps_cal.c40;
     float c31 = (float)dps_cal.c31;
+    float pressure_pa;
+    float temperature_c;
 
     if (dps_id == DPS_ID_SPL06) {
-        sample->pressure_pa = c00 +
+        pressure_pa = c00 +
             p_scaled * (c10 + p_scaled * (c20 + p_scaled * (c30 + p_scaled * c40))) +
             t_scaled * c01 +
             t_scaled * p_scaled * (c11 + p_scaled * (c21 + p_scaled * c31));
     } else {
-        sample->pressure_pa = c00 +
+        pressure_pa = c00 +
             p_scaled * (c10 + p_scaled * (c20 + p_scaled * c30)) +
             t_scaled * c01 +
             t_scaled * p_scaled * (c11 + p_scaled * c21);
     }
-    sample->temperature_c = (float)dps_cal.c0 * 0.5f + (float)dps_cal.c1 * t_scaled;
+    temperature_c = (float)dps_cal.c0 * 0.5f + (float)dps_cal.c1 * t_scaled;
+
+    if (!(pressure_pa > 0.0f && pressure_pa <= FLT_MAX) ||
+        !(temperature_c >= -FLT_MAX && temperature_c <= FLT_MAX)) {
+        return -1;
+    }
+
+    sample->pressure_pa = pressure_pa;
+    sample->temperature_c = temperature_c;
     sample->valid = 1;
     return 1;
 }

@@ -54,7 +54,7 @@ unsigned ak_gps_config_frame(uint16_t measurement_ms, uint8_t *frame,
     unsigned keys = (unsigned)(sizeof messages / sizeof messages[0]);
     unsigned payload = 4u + keys * 5u + 12u; /* header, rates, message rates */
 
-    if (capacity < payload + 8u) {
+    if (frame == 0 || capacity < payload + 8u) {
         return 0;
     }
 

@@ -73,7 +73,8 @@ static void hal_set_bridge(void *ctx, const ak_esc_bridge_t *bridge)
         }
         driven |= bridge->leg[k] != AK_ESC_LEG_FLOAT;
     }
-    if (bridge->duty > AK_ESC_DUTY_ONE) {
+    if (bridge->pwm_mode > AK_ESC_PWM_DIODE_FREEWHEEL ||
+        bridge->duty > AK_ESC_DUTY_ONE) {
         r->bridge_bad++;
     }
     /* Nothing may be driven outside the three driving states. */

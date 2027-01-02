@@ -55,11 +55,17 @@ typedef struct {
 static inline int ak_bus_read(const ak_bus_t *bus, uint8_t reg, uint8_t *buf,
                               unsigned len)
 {
+    if (bus == 0 || bus->read == 0 || (len > 0u && buf == 0)) {
+        return -1;
+    }
     return bus->read(bus->ctx, reg, buf, len);
 }
 
 static inline int ak_bus_write(const ak_bus_t *bus, uint8_t reg, uint8_t value)
 {
+    if (bus == 0 || bus->write == 0) {
+        return -1;
+    }
     return bus->write(bus->ctx, reg, value);
 }
 
@@ -68,8 +74,14 @@ static inline int ak_bus_write(const ak_bus_t *bus, uint8_t reg, uint8_t value)
 static inline int ak_bus_write_burst(const ak_bus_t *bus, uint8_t reg,
                                      const uint8_t *buf, unsigned len)
 {
+    if (bus == 0 || (len > 0u && buf == 0)) {
+        return -1;
+    }
     if (bus->write_burst != 0) {
         return bus->write_burst(bus->ctx, reg, buf, len);
+    }
+    if (bus->write == 0) {
+        return -1;
     }
     for (unsigned i = 0; i < len; i++) {
         if (bus->write(bus->ctx, reg, buf[i]) != 0) {
@@ -81,7 +93,7 @@ static inline int ak_bus_write_burst(const ak_bus_t *bus, uint8_t reg,
 
 static inline void ak_bus_delay_ms(const ak_bus_t *bus, unsigned ms)
 {
-    if (bus->delay_ms != 0) {
+    if (bus != 0 && bus->delay_ms != 0) {
         bus->delay_ms(bus->ctx, ms);
     }
 }
@@ -90,7 +102,7 @@ static inline void ak_bus_delay_ms(const ak_bus_t *bus, unsigned ms)
  * call address, which no part in this firmware is strapped to). */
 static inline uint8_t ak_bus_address(const ak_bus_t *bus)
 {
-    if (bus->address != 0) {
+    if (bus != 0 && bus->address != 0) {
         return bus->address(bus->ctx);
     }
     return 0;

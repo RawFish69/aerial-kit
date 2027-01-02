@@ -1,5 +1,8 @@
 #include "ak_baro.h"
 
+#include <float.h>
+#include <limits.h>
+
 /*
  * Bosch BMP388, and the BMP390 that is the same part with a different chip id.
  *
@@ -93,11 +96,44 @@ typedef struct {
     int16_t  p9;
     int8_t   p10;
     int8_t   p11;
-    int64_t  t_lin; /* the temperature, in the fixed-point the pressure needs */
 } bmp388_calib_t;
 
 /* One part per bus, like the other barometer drivers: a board has one. */
 static bmp388_calib_t bmp388_cal;
+
+static int bmp388_mul_i64_ok(int64_t a, int64_t b, int64_t *out)
+{
+    if (a == 0 || b == 0) {
+        *out = 0;
+        return 1;
+    }
+    if (a > 0) {
+        if (b > 0) {
+            if (a > INT64_MAX / b) {
+                return 0;
+            }
+        } else if (b < INT64_MIN / a) {
+            return 0;
+        }
+    } else if (b > 0) {
+        if (a < INT64_MIN / b) {
+            return 0;
+        }
+    } else if (a < INT64_MAX / b) {
+        return 0;
+    }
+    *out = a * b;
+    return 1;
+}
+
+static int bmp388_add_i64_ok(int64_t a, int64_t b, int64_t *out)
+{
+    if ((b > 0 && a > INT64_MAX - b) || (b < 0 && a < INT64_MIN - b)) {
+        return 0;
+    }
+    *out = a + b;
+    return 1;
+}
 
 static uint16_t u16_le(const uint8_t *b)
 {
@@ -109,7 +145,7 @@ static int16_t i16_le(const uint8_t *b)
     return (int16_t)u16_le(b);
 }
 
-static int bmp388_read_calibration(const ak_bus_t *bus)
+static int bmp388_read_calibration(const ak_bus_t *bus, bmp388_calib_t *out)
 {
     uint8_t t[BMP388_CAL_T_LENGTH];
     uint8_t p[BMP388_CAL_P_LENGTH];
@@ -121,31 +157,35 @@ static int bmp388_read_calibration(const ak_bus_t *bus)
         return -1;
     }
 
-    bmp388_cal.t1 = u16_le(&t[0]);
-    bmp388_cal.t2 = u16_le(&t[2]);
-    bmp388_cal.t3 = (int8_t)t[4];
+    out->t1 = u16_le(&t[0]);
+    out->t2 = u16_le(&t[2]);
+    out->t3 = (int8_t)t[4];
 
-    bmp388_cal.p1 = i16_le(&p[0]);
-    bmp388_cal.p2 = i16_le(&p[2]);
-    bmp388_cal.p3 = (int8_t)p[4];
-    bmp388_cal.p4 = (int8_t)p[5];
-    bmp388_cal.p5 = u16_le(&p[6]);
-    bmp388_cal.p6 = u16_le(&p[8]);
-    bmp388_cal.p7 = (int8_t)p[10];
-    bmp388_cal.p8 = (int8_t)p[11];
-    bmp388_cal.p9 = i16_le(&p[12]);
-    bmp388_cal.p10 = (int8_t)p[14];
-    bmp388_cal.p11 = (int8_t)p[15];
-    bmp388_cal.t_lin = 0;
+    out->p1 = i16_le(&p[0]);
+    out->p2 = i16_le(&p[2]);
+    out->p3 = (int8_t)p[4];
+    out->p4 = (int8_t)p[5];
+    out->p5 = u16_le(&p[6]);
+    out->p6 = u16_le(&p[8]);
+    out->p7 = (int8_t)p[10];
+    out->p8 = (int8_t)p[11];
+    out->p9 = i16_le(&p[12]);
+    out->p10 = (int8_t)p[14];
+    out->p11 = (int8_t)p[15];
+
+    /* Reject all-zero or floating all-0xFF temperature trimming words. */
+    if (out->t1 == 0u || out->t2 == 0u ||
+        (out->t1 == 0xFFFFu && out->t2 == 0xFFFFu)) {
+        return -1;
+    }
     return 0;
 }
 
 /*
  * The datasheet's fixed-point temperature: hundredths of a degree, and a
- * `t_lin` the pressure formula needs as well - which is why a driver that only
- * wanted a height still has to compensate the temperature first.
+ * `t_lin` the pressure formula needs as well.
  */
-static int64_t bmp388_compensate_temperature(uint32_t raw)
+static int64_t bmp388_compensate_temperature(uint32_t raw, int64_t *t_lin_out)
 {
     int64_t partial1 = (int64_t)raw - (256 * (int64_t)bmp388_cal.t1);
     int64_t partial2 = (int64_t)bmp388_cal.t2 * partial1;
@@ -153,78 +193,96 @@ static int64_t bmp388_compensate_temperature(uint32_t raw)
     int64_t partial4 = partial3 * (int64_t)bmp388_cal.t3;
     int64_t partial5 = (partial2 * 262144) + partial4;
 
-    bmp388_cal.t_lin = partial5 / 4294967296;
-    return (bmp388_cal.t_lin * 25) / 16384;
+    *t_lin_out = partial5 / 4294967296;
+    return (*t_lin_out * 25) / 16384;
 }
 
 /*
- * And the pressure, in hundredths of a pascal. Every shift, every multiplier
- * and the order of the divisions are the datasheet's; the interim values reach
- * about 2e16 for a 24-bit raw reading, which is inside an int64 with three
- * orders of magnitude to spare - and that is worth knowing rather than
- * assuming, because the Bosch API splits one division in two ("dividing by 10
- * followed by multiplying by 10") to dodge an overflow it can see coming on
- * this arithmetic.
+ * And the pressure, in hundredths of a pascal. Every multiplication and
+ * addition is guarded so extreme raw readings or corrupt coefficients cannot
+ * trigger signed overflow or wrap silently into [3000000, 12500000].
  */
-static int64_t bmp388_compensate_pressure(uint32_t raw)
+static int64_t bmp388_compensate_pressure(uint32_t raw, int64_t t)
 {
-    int64_t t = bmp388_cal.t_lin;
-    int64_t partial1 = t * t;
-    int64_t partial2 = partial1 / 64;
-    int64_t partial3 = (partial2 * t) / 256;
-    int64_t partial4 = ((int64_t)bmp388_cal.p8 * partial3) / 32;
-    int64_t partial5 = ((int64_t)bmp388_cal.p7 * partial1) * 16;
-    int64_t partial6 = ((int64_t)bmp388_cal.p6 * t) * 4194304;
-    int64_t offset = ((int64_t)bmp388_cal.p5 * 140737488355328) + partial4 +
-                     partial5 + partial6;
+    int64_t partial1;
+    int64_t partial2;
+    int64_t partial3;
+    int64_t partial4;
+    int64_t partial5;
+    int64_t partial6;
+    int64_t offset;
     int64_t sensitivity;
+    int64_t term;
 
-    partial2 = ((int64_t)bmp388_cal.p4 * partial3) / 32;
-    partial4 = ((int64_t)bmp388_cal.p3 * partial1) * 4;
-    partial5 = (((int64_t)bmp388_cal.p2 - 16384) * t) * 2097152;
-    sensitivity = (((int64_t)bmp388_cal.p1 - 16384) * 70368744177664) +
-                  partial2 + partial4 + partial5;
-
-    partial1 = (sensitivity / 16777216) * (int64_t)raw;
-    partial2 = (int64_t)bmp388_cal.p10 * t;
-    partial3 = partial2 + (65536 * (int64_t)bmp388_cal.p9);
-    partial4 = (partial3 * (int64_t)raw) / 8192;
-
-    /*
-     * The step after this one multiplies by the raw reading *again*, and the
-     * datasheet's arithmetic assumes that product fits a signed 64-bit. It
-     * does until the raw reading passes about twelve million: with the bench
-     * part's calibration `partial4` is 1.14e12 there and the product wants
-     * 1.9e19 against a ceiling of 9.2e18. That is UB, not a wrap, and it was
-     * found by running this suite under -fsanitize=undefined - the reading
-     * that triggers it is a full-scale one, which the caller refuses anyway,
-     * so the bug was "the answer is refused after the undefined thing has
-     * already happened".
-     *
-     * So the multiplication is guarded, and a reading that cannot be carried
-     * gets the same answer the datasheet's own zero-division guard gives
-     * below: a value the caller's range check refuses. Bosch's API and
-     * Betaflight's port both write the unguarded product; this firmware does
-     * not, because the arithmetic here decides an altitude.
-     */
-    if (raw != 0u && (partial4 > INT64_MAX / (int64_t)raw ||
-                      partial4 < INT64_MIN / (int64_t)raw)) {
+    if (!bmp388_mul_i64_ok(t, t, &partial1)) {
         return 0;
     }
-    partial5 = (partial4 * (int64_t)raw) / 512;
+    partial2 = partial1 / 64;
+    if (!bmp388_mul_i64_ok(partial2, t, &partial3)) {
+        return 0;
+    }
+    partial3 /= 256;
+    if (!bmp388_mul_i64_ok((int64_t)bmp388_cal.p8, partial3, &partial4)) {
+        return 0;
+    }
+    partial4 /= 32;
+    if (!bmp388_mul_i64_ok((int64_t)bmp388_cal.p7, partial1, &partial5) ||
+        !bmp388_mul_i64_ok(partial5, 16, &partial5) ||
+        !bmp388_mul_i64_ok((int64_t)bmp388_cal.p6, t, &partial6) ||
+        !bmp388_mul_i64_ok(partial6, 4194304, &partial6) ||
+        !bmp388_mul_i64_ok((int64_t)bmp388_cal.p5, 140737488355328, &offset) ||
+        !bmp388_add_i64_ok(offset, partial4, &offset) ||
+        !bmp388_add_i64_ok(offset, partial5, &offset) ||
+        !bmp388_add_i64_ok(offset, partial6, &offset)) {
+        return 0;
+    }
+
+    if (!bmp388_mul_i64_ok((int64_t)bmp388_cal.p4, partial3, &partial2)) {
+        return 0;
+    }
+    partial2 /= 32;
+    if (!bmp388_mul_i64_ok((int64_t)bmp388_cal.p3, partial1, &partial4) ||
+        !bmp388_mul_i64_ok(partial4, 4, &partial4) ||
+        !bmp388_mul_i64_ok((int64_t)bmp388_cal.p2 - 16384, t, &partial5) ||
+        !bmp388_mul_i64_ok(partial5, 2097152, &partial5) ||
+        !bmp388_mul_i64_ok((int64_t)bmp388_cal.p1 - 16384, 70368744177664,
+                           &sensitivity) ||
+        !bmp388_add_i64_ok(sensitivity, partial2, &sensitivity) ||
+        !bmp388_add_i64_ok(sensitivity, partial4, &sensitivity) ||
+        !bmp388_add_i64_ok(sensitivity, partial5, &sensitivity)) {
+        return 0;
+    }
+
+    if (!bmp388_mul_i64_ok(sensitivity / 16777216, (int64_t)raw, &partial1) ||
+        !bmp388_mul_i64_ok((int64_t)bmp388_cal.p10, t, &partial2) ||
+        !bmp388_add_i64_ok(partial2, 65536 * (int64_t)bmp388_cal.p9,
+                           &partial3) ||
+        !bmp388_mul_i64_ok(partial3, (int64_t)raw, &partial4)) {
+        return 0;
+    }
+    partial4 /= 8192;
+
+    if (!bmp388_mul_i64_ok(partial4, (int64_t)raw, &partial5)) {
+        return 0;
+    }
+    partial5 /= 512;
     partial6 = (int64_t)raw * (int64_t)raw;
     partial2 = ((int64_t)bmp388_cal.p11 * partial6) / 65536;
     partial3 = (partial2 * (int64_t)raw) / 128;
-    partial4 = (offset / 4) + partial1 + partial5 + partial3;
+
+    if (!bmp388_add_i64_ok(offset / 4, partial1, &term) ||
+        !bmp388_add_i64_ok(term, partial5, &term) ||
+        !bmp388_add_i64_ok(term, partial3, &partial4)) {
+        return 0;
+    }
 
     /*
-     * The last step is unsigned, and that is not tidiness: the sum above is
-     * about 4.4e17 at sea level, and multiplying *that* by 25 overflows a
-     * signed 64-bit - it went negative here, which reads as a pressure below
-     * absolute zero and is what the host test caught. The Bosch API casts to
-     * uint64_t for the same reason. 1.1e19 is still inside an unsigned 64-bit
-     * by a comfortable margin.
+     * Reject non-positive values and values that would wrap uint64_t when
+     * multiplied by 25 (INT64_MAX exceeds UINT64_MAX / 25).
      */
+    if (partial4 <= 0 || (uint64_t)partial4 > UINT64_MAX / 25u) {
+        return 0;
+    }
     return (int64_t)(((uint64_t)partial4 * 25u) / 1099511627776u);
 }
 
@@ -236,15 +294,22 @@ static int bmp388_trigger(const ak_bus_t *bus)
 
 static int bmp388_init(const ak_bus_t *bus, ak_printf_fn out)
 {
+    uint8_t chip_id = 0;
+    bmp388_calib_t cal;
+
     /* The soft reset first, so a part that was mid-conversion when the flight
-     * controller reset starts from a known state. The datasheet allows two
-     * milliseconds and the references wait ten. */
+     * controller reset starts from a known state. */
     if (ak_bus_write(bus, BMP388_REG_CMD, BMP388_CMD_RESET) != 0) {
         return -1;
     }
     ak_bus_delay_ms(bus, 10);
 
-    if (bmp388_read_calibration(bus) != 0) {
+    if (ak_bus_read(bus, BMP388_REG_CHIP_ID, &chip_id, 1) != 0 ||
+        (chip_id != BMP388_WHOAMI_388 && chip_id != BMP388_WHOAMI_390)) {
+        return -1;
+    }
+
+    if (bmp388_read_calibration(bus, &cal) != 0) {
         return -1;
     }
     if (ak_bus_write(bus, BMP388_REG_CONFIG, BMP388_CONFIG) != 0) {
@@ -260,6 +325,7 @@ static int bmp388_init(const ak_bus_t *bus, ak_printf_fn out)
         return -1;
     }
 
+    bmp388_cal = cal;
     if (out != 0) {
         out("baro:      configured for 8x pressure, 1x temperature, forced mode\n");
     }
@@ -270,6 +336,12 @@ static int bmp388_read(const ak_bus_t *bus, ak_baro_sample_t *sample)
 {
     uint8_t status = 0;
     uint8_t raw[6];
+    int64_t t_lin = 0;
+
+    if (bus == 0 || sample == 0) {
+        return -1;
+    }
+    sample->valid = 0;
 
     if (ak_bus_read(bus, BMP388_REG_STATUS, &status, 1) != 0) {
         return -1;
@@ -292,26 +364,34 @@ static int bmp388_read(const ak_bus_t *bus, ak_baro_sample_t *sample)
     uint32_t adc_t = (uint32_t)raw[3] | ((uint32_t)raw[4] << 8) |
                      ((uint32_t)raw[5] << 16);
 
-    int64_t temperature_hundredths = bmp388_compensate_temperature(adc_t);
-    int64_t pressure_hundredths = bmp388_compensate_pressure(adc_p);
+    int64_t temperature_hundredths = bmp388_compensate_temperature(adc_t, &t_lin);
+    int64_t pressure_hundredths = bmp388_compensate_pressure(adc_p, t_lin);
 
     if (pressure_hundredths < BMP388_MIN_HUNDREDTHS ||
         pressure_hundredths > BMP388_MAX_HUNDREDTHS) {
-        /* Outside the range the part can measure. Said as an error rather than
-         * handed on: the altitude arithmetic would turn it into a height, and
-         * a height nobody can fly to. */
+        /* Re-trigger so forced mode does not stay asleep after one bad frame. */
+        (void)bmp388_trigger(bus);
         return -1;
     }
 
-    sample->pressure_pa = (float)pressure_hundredths / 100.0f;
-    sample->temperature_c = (float)temperature_hundredths / 100.0f;
-    sample->valid = 1;
+    float pressure_pa = (float)pressure_hundredths / 100.0f;
+    float temperature_c = (float)temperature_hundredths / 100.0f;
+
+    if (!(pressure_pa > 0.0f && pressure_pa <= FLT_MAX) ||
+        !(temperature_c >= -FLT_MAX && temperature_c <= FLT_MAX)) {
+        (void)bmp388_trigger(bus);
+        return -1;
+    }
 
     /* And start the next one, so the part measures while the aircraft does
      * something else rather than while this driver waits. */
     if (bmp388_trigger(bus) != 0) {
         return -1;
     }
+
+    sample->pressure_pa = pressure_pa;
+    sample->temperature_c = temperature_c;
+    sample->valid = 1;
     return 1;
 }
 

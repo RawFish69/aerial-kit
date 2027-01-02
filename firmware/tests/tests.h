@@ -49,6 +49,7 @@ void test_gyro_arm_calibration(void);
 void test_battery(void);
 void test_sbus(void);
 void test_i2c_timing(void);
+void test_sensor_faults(void);
 void test_bmi270(void);
 void test_lsm6dso(void);
 void test_bno055(void);

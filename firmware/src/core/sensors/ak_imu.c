@@ -1,5 +1,12 @@
 #include "ak_imu.h"
 
+#include <float.h>
+
+static int is_finite_f(float value)
+{
+    return value >= -FLT_MAX && value <= FLT_MAX;
+}
+
 /*
  * The parts this build knows about, in the order they are probed.
  *
@@ -44,6 +51,9 @@ const ak_imu_driver_t *ak_imu_detect(const ak_bus_t *bus, uint8_t *whoami_seen)
     if (whoami_seen != 0) {
         *whoami_seen = 0;
     }
+    if (bus == 0 || bus->read == 0) {
+        return 0;
+    }
     for (const ak_imu_driver_t *const *slot = ak_imu_drivers; *slot != 0;
          slot++) {
         const ak_imu_driver_t *driver = *slot;
@@ -81,6 +91,9 @@ uint8_t ak_imu_last_whoami(void)
 
 int ak_imu_open(ak_imu_t *imu, const ak_bus_t *bus, ak_printf_fn out)
 {
+    if (imu == 0) {
+        return -1;
+    }
     imu->bus = bus;
     imu->samples = 0;
     imu->errors = 0;
@@ -90,7 +103,7 @@ int ak_imu_open(ak_imu_t *imu, const ak_bus_t *bus, ak_printf_fn out)
     imu->driver = ak_imu_detect(bus, &whoami);
     last_whoami = whoami;
 
-    if (imu->driver == 0) {
+    if (imu->driver == 0 || imu->driver->init == 0) {
         last_result = whoami != 0 ? AK_IMU_UNKNOWN_PART : AK_IMU_NOBODY;
         if (out != 0) {
             if (whoami != 0) {
@@ -175,14 +188,27 @@ uint32_t ak_imu_set_rate(ak_imu_t *imu, uint32_t hz, ak_printf_fn out)
 
 int ak_imu_read(ak_imu_t *imu, ak_imu_sample_t *sample)
 {
+    if (sample == 0) {
+        return -1;
+    }
     sample->valid = 0;
 
-    if (!imu->present || imu->driver == 0) {
+    if (imu == 0 || !imu->present || imu->bus == 0 || imu->driver == 0 ||
+        imu->driver->read == 0) {
         return -1;
     }
     if (imu->driver->read(imu->bus, sample) != 0) {
+        sample->valid = 0;
         imu->errors++;
         return -1;
+    }
+    for (int axis = 0; axis < 3; axis++) {
+        if (!is_finite_f(sample->accel[axis]) ||
+            !is_finite_f(sample->gyro[axis])) {
+            sample->valid = 0;
+            imu->errors++;
+            return -1;
+        }
     }
 
     imu->samples++;

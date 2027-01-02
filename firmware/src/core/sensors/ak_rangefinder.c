@@ -18,7 +18,8 @@ const ak_rangefinder_driver_t *ak_rangefinder_detect(const ak_bus_t *bus)
         return 0;
     }
     for (unsigned i = 0; ak_range_drivers[i] != 0; i++) {
-        if (ak_range_drivers[i]->probe(bus) == 0) {
+        if (ak_range_drivers[i]->probe != 0 &&
+            ak_range_drivers[i]->probe(bus) == 0) {
             return ak_range_drivers[i];
         }
     }
@@ -28,6 +29,9 @@ const ak_rangefinder_driver_t *ak_rangefinder_detect(const ak_bus_t *bus)
 int ak_rangefinder_open(ak_rangefinder_t *rgf, const ak_bus_t *bus,
                         ak_printf_fn out)
 {
+    if (rgf == 0) {
+        return -1;
+    }
     const ak_rangefinder_driver_t *driver = ak_rangefinder_detect(bus);
 
     rgf->bus = bus;
@@ -41,6 +45,7 @@ int ak_rangefinder_open(ak_rangefinder_t *rgf, const ak_bus_t *bus,
     rgf->out_of_range = 0;
     rgf->faults = 0;
     rgf->rejected = 0;
+    rgf->reject_streak = 0;
 
     if (driver != 0 && out != 0) {
         out("rangefinder: %s at 0x%02x, up to %d.%02d m\r\n", driver->name,
@@ -56,7 +61,8 @@ int ak_rangefinder_read(ak_rangefinder_t *rgf, uint32_t now_ms,
     int32_t read_mm = AK_RANGE_NONE;
     int got;
 
-    if (!rgf->present) {
+    if (rgf == 0 || !rgf->present || rgf->bus == 0 || rgf->driver == 0 ||
+        rgf->driver->read == 0) {
         return AK_RANGE_IDLE;
     }
     /* The part is asked at its own rate and no faster, and the answer to "was
@@ -71,35 +77,39 @@ int ak_rangefinder_read(ak_rangefinder_t *rgf, uint32_t now_ms,
     rgf->polled = 1;
 
     got = rgf->driver->read(rgf->bus, &read_mm);
-    if (got < 0) {
+    if (got < 0 || (got > 0 && read_mm < 0)) {
         rgf->faults++;
-        /* A part that stops answering is not a part saying "the ground is
-         * close". The last distance goes with it: a landing may not be
-         * decided on a reading the part is no longer making. */
+        rgf->reject_streak = 0;
+        /* A part that stops answering or emits a negative distance is not a
+         * part saying "the ground is close". The last distance goes with it:
+         * a landing may not be decided on a reading the part is no longer
+         * making. */
         rgf->distance_mm = AK_RANGE_NONE;
         return AK_RANGE_FAULT;
     }
-    if (got == 0) {
+    if (got == 0 || read_mm >= rgf->driver->max_mm) {
         rgf->out_of_range++;
+        rgf->reject_streak = 0;
         rgf->distance_mm = AK_RANGE_NONE;
         return AK_RANGE_NOTHING;
     }
 
     /*
      * The spike filter: how fast the ground would have had to move to explain
-     * this reading, over the time since the last one. See the header for why
-     * it is a rate and not a distance.
+     * this reading, over the time since the last one. Computed in int64_t so
+     * extreme distances cannot overflow int32_t.
      */
     if (rgf->distance_mm >= 0 && now_ms != rgf->last_ms) {
-        int32_t step = read_mm - rgf->distance_mm;
+        int64_t step = (int64_t)read_mm - (int64_t)rgf->distance_mm;
         uint32_t elapsed_ms = now_ms - rgf->last_ms;
         if (step < 0) {
             step = -step;
         }
         int64_t limit_mm = (int64_t)AK_RANGE_SPIKE_MM_S *
                            (int64_t)elapsed_ms / 1000;
-        if ((int64_t)step > limit_mm) {
+        if (step > limit_mm) {
             rgf->rejected++;
+            rgf->reject_streak++;
             return AK_RANGE_NOTHING;
         }
     }
@@ -115,6 +125,7 @@ int ak_rangefinder_read(ak_rangefinder_t *rgf, uint32_t now_ms,
     rgf->distance_mm = read_mm;
     rgf->last_ms = now_ms;
     rgf->samples++;
+    rgf->reject_streak = 0;
     if (distance_mm != 0) {
         *distance_mm = read_mm;
     }
@@ -124,7 +135,7 @@ int ak_rangefinder_read(ak_rangefinder_t *rgf, uint32_t now_ms,
 int ak_rangefinder_valid(const ak_rangefinder_t *rgf, uint32_t now_ms,
                          uint32_t hold_ms)
 {
-    if (!rgf->present || rgf->distance_mm < 0) {
+    if (rgf == 0 || !rgf->present || rgf->distance_mm < 0) {
         return 0;
     }
     return (uint32_t)(now_ms - rgf->last_ms) <= hold_ms;

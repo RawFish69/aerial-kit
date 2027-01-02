@@ -4,11 +4,12 @@ Portable, zero-allocation C++17 framing, AKP tunnel reassembly, and link/failsaf
 supervision for running native AerialKit protocols on the **AerialKit 2.4GHz
 LoRa Transceiver** (Rev A3 hardware: ESP32-S3-MINI-1U + SX1280 + RFX2401C).
 
-Status: **host-tested protocol, SX1280 driver, host/FC bridge runtime, and
-two-node end-to-end simulation layer**. Production RF today continues to run
-the bench-tested ExpressLRS 4.1.0 dual-role release (`9b48f01f`); `ak-lora` has
-been exercised only against host mock SX1280 nodes and a simulated lossy 2.4 GHz
-RF air channel and has **not** been flashed or tested on physical hardware yet.
+Status: **host-tested protocol, SX1280 driver, ESP32-S3 HAL adapter, host/FC
+bridge runtime, and two-node end-to-end simulation layer**. Production RF today
+continues to run the bench-tested ExpressLRS 4.1.0 dual-role release
+(`9b48f01f`); `ak-lora` has been exercised only against host mock SX1280 /
+ESP32-S3 nodes and a simulated lossy 2.4 GHz RF air channel and has **not**
+been compiled with ESP-IDF or flashed/tested on physical hardware yet.
 
 ## Hardware contract (`include/ak_lora_rev_a3.h`)
 
@@ -111,6 +112,25 @@ FC UART <-- CRSF 0x16      + AA 55 AKP --> RxBridge <-> Sx1280Driver
   reaching `Sx1280Driver`, and any `GPIO4` role-switch mismatch permanently
   latches `RoleFault` and forces RFX2401C `FemMode::Shutdown (0/0)`.
 
+## ESP32-S3 HAL adapter (`include/ak_lora_esp32s3_hal.h`)
+
+Zero-allocation binding from `Sx1280Hal` to ESP32-S3 peripherals (`SPI2_HOST`,
+mode 0, 8 MHz default / 18 MHz max, `GPIO10..13` SPI, `GPIO14` reset, `GPIO9`
+falling-edge BUSY ISR, `GPIO8` rising-edge DIO1 ISR, `GPIO6`/`GPIO7` RFX2401C
+enables, `GPIO4` pull-up role select matching `R26`).
+
+- Compile-time `static_assert`s verify all 18 Rev A3 pin assignments against
+  `ak_lora_rev_a3.h`, pin uniqueness on `ESP32-S3-MINI-1U-N8`, RFX2401C Table 6,
+  `+5 dBm` max PA drive, `GPIO4` polarity, SPI clock ceiling, and the `26/255`
+  WS2812 brightness cap.
+- Runtime defense-in-depth refuses raw `SetTxParams` register values above `23`
+  (`+5 dBm`), blocks `SetTx`/`SetRx` when FEM pins do not match the operation,
+  enforces break-before-make `Shutdown (0/0)` transitions, and permanently
+  latches `RoleFault` on any `GPIO4` mismatch.
+- `EspIdfPlatformOps` provides the concrete ESP-IDF backend behind
+  `#if defined(ESP_PLATFORM) && !defined(AK_LORA_NO_ESP_IDF)`; it has not yet
+  been compiled with ESP-IDF or flashed on physical hardware.
+
 ## Running host tests
 
 ```bash
@@ -127,3 +147,12 @@ python3 -m unittest discover -s firmware/elrs-usb-tx-rev-a3/tests -p "test_ak_lo
   loss, continuous hopped RC control, multi-chunk round-trip AKP request/reply
   over packet loss and CRC corruption, link-loss failsafe entry/recovery, TX
   host RC timeout, FLRC mode, and `GPIO4` role-switch fault shutdown.
+- `tests/native_ak_lora/test_ak_lora_esp32s3_hal.cpp`: mock ESP32-S3 platform
+  test verifying pin-contract rejection, `SPI2_HOST` config & clock clamp,
+  BUSY/DIO1 ISR routing (including brief pulse latch and auto-clear),
+  RFX2401C break-before-make and illegal `1/1` rejection, HAL-level `+5 dBm`
+  register clamp, `GPIO4` boot/runtime fault latch, and optional
+  `--dump-telemetry` JSON emission from a two-node bridge run.
+- `tests/ak_lora_bench_analyzer.py` + `tests/fixtures/ak_lora_telemetry_sample.json`:
+  offline link-quality and AKP tunnel-latency JSON/JSONL analyzer producing
+  PASS/FAIL/NOT_TESTED reports (explicitly marked `host_simulation_only`).

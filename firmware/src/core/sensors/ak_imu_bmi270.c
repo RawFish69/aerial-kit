@@ -218,6 +218,13 @@ static int bmi_init(const ak_bus_t *bus, ak_printf_fn out)
     }
     ak_bus_delay_ms(bus, BMI_RESET_DELAY_MS);
 
+    /* Confirm the part came back from reset before uploading 8 KiB. */
+    uint8_t chip_id = 0;
+    if (ak_bus_read(bus, BMI_CHIP_ID, &chip_id, 1) != 0 ||
+        chip_id != BMI_WHOAMI_270) {
+        return -1;
+    }
+
     /* The configuration upload, in three parts: stop the part's power saving,
      * open the transfer, send the file, close it. */
     if (bmi_write(bus, BMI_PWR_CONF, BMI_PWR_CONF_HP) != 0 ||
@@ -282,6 +289,11 @@ static float to_float_signed(uint16_t raw)
 static int bmi_read(const ak_bus_t *bus, ak_imu_sample_t *sample)
 {
     uint8_t raw[12];
+
+    if (bus == 0 || sample == 0) {
+        return -1;
+    }
+    sample->valid = 0;
 
     if (ak_bus_read(bus, BMI_DATA, raw, sizeof raw) != 0) {
         return -1;

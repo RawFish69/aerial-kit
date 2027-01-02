@@ -136,7 +136,8 @@ static int imu_read(void *ctx, uint8_t reg, uint8_t *buf, unsigned len)
     uint8_t address = (uint8_t)(reg | 0x80u);
 
     (void)ctx;
-    if (imu_dev == 0 || len + 1u > AK_ESP_SPI_FRAME_MAX) {
+    if (imu_dev == 0 || (len > 0u && buf == 0) ||
+        len >= AK_ESP_SPI_FRAME_MAX) {
         return -1;
     }
 
@@ -176,7 +177,7 @@ static int imu_write_burst(void *ctx, uint8_t reg, const uint8_t *buf,
      * one expression, the compiler folds the second `len == 0` test into the
      * first and the coverage map loses the line - which is how this was found
      * (the map, not a bug). */
-    if (imu_dev == 0) {
+    if (imu_dev == 0 || (len > 0u && buf == 0)) {
         return -1;
     }
     if (len == 0u) {

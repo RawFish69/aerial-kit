@@ -78,8 +78,9 @@ static int tof10120_probe(const ak_bus_t *bus)
     if (tof10120_read_regs(bus, TOF10120_REG_ADDRESS, &answer, 1) != 0) {
         return -1;
     }
-    /* Zero is what a floating bus reads, and no TOF10120 answers with it. */
-    return answer != 0 ? 0 : -1;
+    /* Zero and 0xFF are what floating/pulled I2C lines read; neither is a
+     * TOF10120 address. */
+    return (answer != 0u && answer != 0xFFu) ? 0 : -1;
 }
 
 static int tof10120_read(const ak_bus_t *bus, int32_t *distance_mm)
@@ -87,6 +88,9 @@ static int tof10120_read(const ak_bus_t *bus, int32_t *distance_mm)
     uint8_t bytes[2];
     int32_t distance;
 
+    if (bus == 0 || distance_mm == 0) {
+        return -1;
+    }
     if (tof10120_read_regs(bus, TOF10120_REG_DISTANCE, bytes, 2) != 0) {
         return -1;
     }

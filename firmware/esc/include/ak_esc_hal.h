@@ -24,12 +24,20 @@ typedef enum {
     AK_ESC_LEG_LOW = 2    /* low side on continuously */
 } ak_esc_leg_t;
 
+typedef enum {
+    AK_ESC_PWM_COMPLEMENTARY = 0,  /* active freewheeling (CC1E|CC1NE) with
+                                      hardware-enforced dead time */
+    AK_ESC_PWM_DIODE_FREEWHEEL = 1 /* non-synchronous (CC1E only); low-side off
+                                      during PWM off-time */
+} ak_esc_pwm_mode_t;
+
 #define AK_ESC_PHASES 3u
 #define AK_ESC_DUTY_ONE 10000u /* duty is in 0.01 % steps */
 
 /* A zeroed bridge is all off. */
 typedef struct {
     uint8_t leg[AK_ESC_PHASES]; /* ak_esc_leg_t for phases A, B, C */
+    uint8_t pwm_mode;           /* ak_esc_pwm_mode_t for the PWM leg */
     uint16_t duty;              /* 0..AK_ESC_DUTY_ONE, for the PWM leg */
 } ak_esc_bridge_t;
 

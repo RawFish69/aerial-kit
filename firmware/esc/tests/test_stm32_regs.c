@@ -492,12 +492,91 @@ static void test_bridge_sectors_and_safety(void)
 
     /* All-FLOAT disables MOE while keeping safety bits intact. */
     {
-        const ak_esc_bridge_t off = {{0u, 0u, 0u}, 0u};
+        const ak_esc_bridge_t off = {{0u, 0u, 0u}, 0u, 0u};
         hal.set_bridge(hal.ctx, &off);
         settle();
         assert_tim1_safety();
         CHECK((TIM1_R(AK_ESC_TIM_BDTR_OFF) & AK_ESC_TIM_BDTR_MOE) == 0u,
               "all FLOAT kept MOE set");
+    }
+
+    /* Non-synchronous diode freewheeling drives CC1E only (CC1NE=0), while
+     * complementary active freewheeling enables CC1E|CC1NE with DTG set. */
+    {
+        const ak_esc_bridge_t diode = {
+            .leg = {AK_ESC_LEG_PWM, AK_ESC_LEG_LOW, AK_ESC_LEG_FLOAT},
+            .pwm_mode = AK_ESC_PWM_DIODE_FREEWHEEL,
+            .duty = 6000u,
+        };
+        const ak_esc_bridge_t comp = {
+            .leg = {AK_ESC_LEG_PWM, AK_ESC_LEG_LOW, AK_ESC_LEG_FLOAT},
+            .pwm_mode = AK_ESC_PWM_COMPLEMENTARY,
+            .duty = 6000u,
+        };
+        const ak_esc_bridge_t bad_mode = {
+            .leg = {AK_ESC_LEG_PWM, AK_ESC_LEG_LOW, AK_ESC_LEG_FLOAT},
+            .pwm_mode = 2u,
+            .duty = 6000u,
+        };
+        const uint32_t expect_ccr = (6000u * (uint32_t)EXPECTED_ARR) / 10000u;
+
+        hal.set_bridge(hal.ctx, &comp);
+        settle();
+        assert_tim1_safety();
+        assert_leg_state(0u, AK_ESC_LEG_PWM, expect_ccr);
+        assert_leg_state(1u, AK_ESC_LEG_LOW, 0u);
+        assert_leg_state(2u, AK_ESC_LEG_FLOAT, 0u);
+
+        hal.set_bridge(hal.ctx, &diode);
+        settle();
+        assert_tim1_safety();
+        CHECK((TIM1_R(AK_ESC_TIM_CCER_OFF) & 0xFu) == AK_ESC_TIM_CCER_CC1E,
+              "diode freewheel ccer=%x",
+              (unsigned)(TIM1_R(AK_ESC_TIM_CCER_OFF) & 0xFu));
+        CHECK(RAW(AK_ESC_TIM_CCR(AK_ESC_TIM1_BASE, 0u)) == expect_ccr,
+              "diode freewheel ccr mismatch");
+        assert_leg_state(1u, AK_ESC_LEG_LOW, 0u);
+        assert_leg_state(2u, AK_ESC_LEG_FLOAT, 0u);
+
+        /* Switch back to complementary and swap PWM/LOW roles cleanly. */
+        {
+            const ak_esc_bridge_t swap = {
+                .leg = {AK_ESC_LEG_LOW, AK_ESC_LEG_PWM, AK_ESC_LEG_FLOAT},
+                .pwm_mode = AK_ESC_PWM_COMPLEMENTARY,
+                .duty = 4000u,
+            };
+            const uint32_t swap_ccr = (4000u * (uint32_t)EXPECTED_ARR) / 10000u;
+
+            hal.set_bridge(hal.ctx, &swap);
+            settle();
+            assert_tim1_safety();
+            assert_leg_state(0u, AK_ESC_LEG_LOW, 0u);
+            assert_leg_state(1u, AK_ESC_LEG_PWM, swap_ccr);
+            assert_leg_state(2u, AK_ESC_LEG_FLOAT, 0u);
+        }
+
+        /* Unknown pwm_mode forces safe-off. */
+        hal.set_bridge(hal.ctx, &bad_mode);
+        settle();
+        assert_tim1_safety();
+        CHECK((TIM1_R(AK_ESC_TIM_BDTR_OFF) & AK_ESC_TIM_BDTR_MOE) == 0u &&
+                  TIM1_R(AK_ESC_TIM_CCER_OFF) == 0u,
+              "invalid pwm_mode kept bridge active");
+
+        /* Complementary active freewheeling is refused when deadtime DTG=0. */
+        {
+            ak_esc_port_profile_t zero_dt = *drv.profile;
+            const ak_esc_port_profile_t *saved = drv.profile;
+
+            zero_dt.pwm.dtg_reg = 0u;
+            drv.profile = &zero_dt;
+            hal.set_bridge(hal.ctx, &comp);
+            settle();
+            CHECK((TIM1_R(AK_ESC_TIM_BDTR_OFF) & AK_ESC_TIM_BDTR_MOE) == 0u &&
+                      TIM1_R(AK_ESC_TIM_CCER_OFF) == 0u,
+                  "zero DTG allowed complementary active freewheeling");
+            drv.profile = saved;
+        }
     }
 }
 
