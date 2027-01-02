@@ -11,12 +11,12 @@ CFLAGS ?= -O2 -g
 SAN ?=
 HOSTFLAGS := -std=c11 $(WARN) $(CFLAGS) $(SAN) -Iinclude -Itests -I$(FC) -I../src/core
 
-CORE := src/ak_esc.c src/ak_esc_dshot.c
+CORE := src/ak_esc.c src/ak_esc_dshot.c src/ak_esc_mailbox.c src/ak_esc_port.c
 # The flight controller's side of the link, compiled unchanged.
 FCSRC := $(addprefix $(FC)/,ak_dshot_gcr.c ak_dshot_edt.c ak_dshot_timing.c \
            ak_dshot_capture.c ak_output.c)
 HEADERS := $(wildcard include/*.h tests/*.h)
-TESTS := test_dshot test_safety test_braking test_motor test_faults
+TESTS := test_dshot test_safety test_braking test_motor test_faults test_mailbox
 
 .PHONY: all test test-sanitize size insn-count clean
 all: test
@@ -28,7 +28,8 @@ $(BUILD)/%: tests/%.c tests/rig.c $(CORE) $(FCSRC) $(HEADERS) Makefile
 # Each test is its own job, and the fault matrix, the slowest, is two, so that
 # `test` keeps two cores busy without being asked to.
 # Longest first, so that two jobs finish close together.
-RUNS := run-motor run-faults-0 run-faults-1 run-braking run-safety run-dshot
+RUNS := run-motor run-faults-0 run-faults-1 run-braking run-safety run-dshot \
+        run-mailbox
 .PHONY: run $(RUNS)
 
 test: $(addprefix $(BUILD)/,$(TESTS))
@@ -39,7 +40,7 @@ run: $(RUNS)
 run-faults-0 run-faults-1: run-faults-%: $(BUILD)/test_faults
 	@./$< $*/2
 
-run-motor run-braking run-safety run-dshot: run-%: $(BUILD)/test_%
+run-motor run-braking run-safety run-dshot run-mailbox: run-%: $(BUILD)/test_%
 	@./$<
 
 test-sanitize:
@@ -51,10 +52,14 @@ ARMFLAGS := -std=c11 -Os -mthumb -ffreestanding -ffunction-sections \
             -fdata-sections $(WARN) -Iinclude
 size:
 	@mkdir -p build/m0plus build/m4
-	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m0plus -c src/ak_esc.c -o build/m0plus/ak_esc.o
-	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m0plus -c src/ak_esc_dshot.c -o build/m0plus/ak_esc_dshot.o
-	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m4 -c src/ak_esc.c -o build/m4/ak_esc.o
-	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m4 -c src/ak_esc_dshot.c -o build/m4/ak_esc_dshot.o
+	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m0plus -DAK_ESC_PORT_TARGET_G071 -c src/ak_esc.c -o build/m0plus/ak_esc.o
+	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m0plus -DAK_ESC_PORT_TARGET_G071 -c src/ak_esc_dshot.c -o build/m0plus/ak_esc_dshot.o
+	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m0plus -DAK_ESC_PORT_TARGET_G071 -c src/ak_esc_mailbox.c -o build/m0plus/ak_esc_mailbox.o
+	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m0plus -DAK_ESC_PORT_TARGET_G071 -c src/ak_esc_port.c -o build/m0plus/ak_esc_port.o
+	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m4 -DAK_ESC_PORT_TARGET_G431 -c src/ak_esc.c -o build/m4/ak_esc.o
+	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m4 -DAK_ESC_PORT_TARGET_G431 -c src/ak_esc_dshot.c -o build/m4/ak_esc_dshot.o
+	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m4 -DAK_ESC_PORT_TARGET_G431 -c src/ak_esc_mailbox.c -o build/m4/ak_esc_mailbox.o
+	$(CROSS)gcc $(ARMFLAGS) -mcpu=cortex-m4 -DAK_ESC_PORT_TARGET_G431 -c src/ak_esc_port.c -o build/m4/ak_esc_port.o
 	$(CROSS)size -t build/m0plus/*.o
 	$(CROSS)size -t build/m4/*.o
 

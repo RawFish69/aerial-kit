@@ -1,22 +1,68 @@
-# AK ESC design, first milestone
+# AK ESC design, priority-split and port contracts
 
-Status: host simulation only. No target, never run on a motor.
+Status: host simulation and freestanding port contracts for `STM32G431` and
+`STM32G071`. Not yet run on motor hardware.
 
 ## Architecture
 
 ```
-  captured DShot edges ─┐                      ┌─> bridge: leg states + duty
-  comparator samples  ──┤                      ├─> comparator phase select
-  one shot timer      ──┼──> ak_esc_t (core) ──┼─> one shot timer
-  V / I / temperature ──┤                      └─> DShot reply levels
-  1 kHz tick          ──┘
-  hardware trip       ──>
+  DShot domain (lower NVIC prio)        Fast / commutation domain (higher NVIC prio)
+  ──────────────────────────────        ────────────────────────────────────────────
+  captured DShot edges                  comparator samples ──┐
+         │                              one-shot timer     ──┤
+         ▼                              V / I / temp sense ──┼──> ak_esc_t (core) ──> HAL outputs
+  ak_esc_dshot_on_edges()               1 kHz tick         ──┤
+    ├─> SPSC cmd ring  ───────────────> ak_esc_poll_mailbox()┘
+    └─< SPSC telem seqlock <─────────── ak_esc_mailbox_publish_telem()
+         │
+         ▼
+  dshot_reply() (~30 µs gap)            hardware break (prio 0) ──> MOE off + hw_fault_seq
 ```
 
-The core is plain integer C11 with no allocation and no registers. The compiler
-asks for `memcpy`, `memset` and libgcc's division helpers, which a port must
-link. A port supplies the four outputs in `ak_esc_hal.h` and calls the
-entry points in `ak_esc.h`. All entry points must run at one interrupt priority.
+The core (`ak_esc_t`) is plain integer C11 with no allocation and no vendor or
+CMSIS headers. The compiler asks for `memcpy`, `memset` and libgcc's division
+helpers on targets without hardware divide (`STM32G071`), which a port must
+link. A port supplies the four outputs in `ak_esc_hal.h` and follows one of
+two integration modes:
+
+1. **Single-priority mode (`ak_esc_on_edges()`):** all `ak_esc.h` entry points
+   run at one interrupt priority. Kept for backward compatibility and lockstep
+   testing (`firmware/tools/host/test_dshot_bidir.c`).
+2. **Priority-split mode (`ak_esc_mailbox.h`):**
+   - **DShot domain (lower NVIC priority):** decodes captured edges
+     (`ak_esc_dshot_decode_edges()`, `ak_esc_dshot_parse()`), enqueues commands
+     or reject notices into a lock-free 16-slot SPSC ring buffer, reads the
+     latest consistent telemetry snapshot through a single-writer seqlock
+     (`ak_esc_mailbox_read_telem()`), and fires `dshot_reply()` within the
+     ~30 µs reply gap without delaying commutation.
+   - **Fast / commutation domain (higher NVIC priority):** `ak_esc_on_bemf()`,
+     `ak_esc_on_timer()`, `ak_esc_on_sense()`, `ak_esc_tick()`, and
+     `ak_esc_poll_mailbox()` share non-preempting NVIC preemption priority so
+     `ak_esc_t` remains strictly single-threaded/non-reentrant.
+   - **Hardware break domain (highest NVIC priority 0):** hardware `BKIN`
+     disables `TIM1` outputs in silicon asynchronously and calls
+     `ak_esc_mailbox_request_hw_fault()`, which `ak_esc_poll_mailbox()` turns
+     into `ak_esc_on_hw_fault()` safely without reentering `ak_esc_t`.
+
+## Target port contracts (`STM32G431` & `STM32G071`)
+
+Target profiles live in `include/ak_esc_port.h`, `include/ak_esc_port_g431.h`,
+and `include/ak_esc_port_g071.h` (`src/ak_esc_port.c` validates them at runtime
+and `_Static_assert` checks invariants at compile time):
+
+| Parameter / Role | `STM32G431` (RM0440) | `STM32G071` (RM0444) |
+| --- | --- | --- |
+| Core & clock | Cortex-M4 @ 170 MHz (`idiv`) | Cortex-M0+ @ 64 MHz (no `idiv`) |
+| Flash / SRAM | 128 KB / 32 KB | 128 KB / 36 KB |
+| NVIC priority bits | 4 bits (`PRIGROUP=5`: 2-bit preempt, 2-bit sub) | 2 bits (4 preemption levels, fixed vector order) |
+| Fault / Break priority | Group 0 (`TIM1_BRK` + `BKIN` MOE off) | Level 0 (`TIM1_BRK` + `BKIN` MOE off) |
+| Fast / Commutation domain | Group 1 (sub 0 break sync, 1 COMP/TIM2, 2 ADC/DMA, 3 TIM6) | Level 1 (COMP1/2, TIM2, ADC1/DMA, TIM6; non-preempting) |
+| DShot capture / reply | Group 2 (`TIM3` + DMA @ 42.5 MHz, 16-bit unwrapped) | Level 2 (`TIM3` + DMA @ 32 MHz, 16-bit unwrapped) |
+| 3-phase PWM & deadtime | `TIM1` @ 48 kHz center-aligned, `ARR=1770`, `DTG=68` (400 ns) | `TIM1` @ 48 kHz center-aligned, `ARR=667`, `DTG=26` (406 ns) |
+| 1 MHz timebase & one-shot | `TIM2` (32-bit) | `TIM2` (32-bit) |
+| BEMF comparators | `COMP1`/`COMP2`/`COMP3` + `TIM1` blanking | `COMP1`/`COMP2` muxed + `TIM1` blanking |
+| Sense ADC | `ADC1`/`ADC2` triggered by `TIM1_TRGO2` | `ADC1` triggered by `TIM1_TRGO2` |
+| Safe off-state & watchdog | `OSSI=1, OSSR=1`, `BKIN`/`BKIN2`, `IWDG` | `OSSI=1, OSSR=1`, `BKIN`/`BKIN2`, `IWDG` |
 
 ## State machine
 

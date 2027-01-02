@@ -11,6 +11,7 @@
 #include <stdint.h>
 
 #include "ak_esc.h"
+#include "ak_esc_mailbox.h"
 
 void *memcpy(void *to, const void *from, size_t n);
 void *memset(void *to, int value, size_t n);
@@ -91,6 +92,7 @@ static void reply(void *ctx, uint32_t levels, uint32_t hz)
 }
 
 static ak_esc_t esc;
+static ak_esc_mailbox_t mbox;
 static const ak_esc_hal_t hal = {NULL, set_bridge, bemf_select, timer_start,
                                  reply};
 #define NOW 100000u
@@ -272,10 +274,65 @@ void _start(void)
     COUNT("frame, telemetry reply",
           ak_esc_on_edges(&esc, NOW, edges, 40000000u));
 
+    /* Split-priority DShot domain vs Fast-domain mailbox poll. */
+    running(0);
+    ak_esc_mailbox_init(&mbox, &esc);
+    frame(1100u, 0, edges);
+    COUNT("dshot, throttle",
+          ak_esc_dshot_on_edges(&mbox, NOW, edges, 40000000u, reply, NULL));
+
+    running(0);
+    ak_esc_mailbox_init(&mbox, &esc);
+    frame(1100u, 1, edges);
+    COUNT("dshot, rejected",
+          ak_esc_dshot_on_edges(&mbox, NOW, edges, 40000000u, reply, NULL));
+
+    running(1);
+    ak_esc_mailbox_init(&mbox, &esc);
+    frame(1100u, 1, edges);
+    COUNT("dshot, eRPM reply",
+          ak_esc_dshot_on_edges(&mbox, NOW, edges, 40000000u, reply, NULL));
+
+    running(1);
+    esc.edt = 1u;
+    ak_esc_mailbox_init(&mbox, &esc);
+    mbox.reply_count = 41u;
+    frame(1100u, 1, edges);
+    COUNT("dshot, telemetry reply",
+          ak_esc_dshot_on_edges(&mbox, NOW, edges, 40000000u, reply, NULL));
+
+    running(1);
+    ak_esc_mailbox_init(&mbox, &esc);
+    COUNT("mbox, poll idle", ak_esc_poll_mailbox(&esc, &mbox, NOW));
+
+    running(1);
+    ak_esc_mailbox_init(&mbox, &esc);
+    frame(1100u, 1, edges);
+    ak_esc_dshot_on_edges(&mbox, NOW, edges, 40000000u, reply, NULL);
+    COUNT("mbox, poll throttle", ak_esc_poll_mailbox(&esc, &mbox, NOW));
+    expect(esc.throttle == 1100u, "mbox poll");
+
+    running(1);
+    ak_esc_mailbox_init(&mbox, &esc);
+    COUNT("mbox, publish telem", ak_esc_mailbox_publish_telem(&esc, &mbox));
+
     say("sizeof(ak_esc_t) ");
     {
         char text[8];
         unsigned v = sizeof(ak_esc_t), i = 7u;
+
+        text[i] = '\0';
+        do {
+            text[--i] = (char)('0' + v % 10u);
+            v /= 10u;
+        } while (v != 0u);
+        say(&text[i]);
+    }
+    say("\n");
+    say("sizeof(ak_esc_mailbox_t) ");
+    {
+        char text[8];
+        unsigned v = sizeof(ak_esc_mailbox_t), i = 7u;
 
         text[i] = '\0';
         do {

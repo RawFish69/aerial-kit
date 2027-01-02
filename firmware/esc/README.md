@@ -21,6 +21,13 @@ make -C firmware/esc insn-count      # instructions per entry point, under QEMU
 
 - `include/ak_esc_hal.h`: what a port must provide. A half bridge can be off,
   PWM or low; there is no value that turns both of its transistors on.
+- `include/ak_esc_mailbox.h`, `src/ak_esc_mailbox.c`: lock-free SPSC mailbox
+  splitting DShot capture/reply (lower NVIC priority) from commutation, sense,
+  and tick (higher NVIC priority).
+- `include/ak_esc_port.h`, `include/ak_esc_port_g431.h`,
+  `include/ak_esc_port_g071.h`, `src/ak_esc_port.c`: freestanding, CMSIS-free
+  target port contracts and NVIC/timer/ADC/PWM profiles for `STM32G431` and
+  `STM32G071`.
 - `src/ak_esc.c`: arming, alignment, start, sensorless commutation, duty ramps,
   current limiting, desync and stall handling, protections.
 - `src/ak_esc_dshot.c`: DShot150/300/600 decoding and bidirectional replies

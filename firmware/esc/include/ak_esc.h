@@ -169,6 +169,12 @@ void ak_esc_tick(ak_esc_t *esc, uint32_t now_us);
 void ak_esc_on_edges(ak_esc_t *esc, uint32_t now_us, const uint32_t *edges,
                      uint32_t timer_hz);
 
+/* Apply one already-decoded DShot frame (or a rejected-frame notice when
+ * `valid` is zero) in the core's priority domain. Used by ak_esc_on_edges()
+ * and by the priority-split mailbox consumer ak_esc_poll_mailbox(). */
+void ak_esc_apply_frame(ak_esc_t *esc, uint32_t frame_us,
+                        const ak_esc_frame_t *frame, int valid);
+
 /* A comparator sample of the selected phase: `above` is non-zero when the
  * floating phase is above the virtual neutral. Call as often as the hardware
  * allows, at moments when the reading is valid (PWM on time). */

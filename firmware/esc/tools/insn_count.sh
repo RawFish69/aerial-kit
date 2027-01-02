@@ -13,13 +13,17 @@ for target in "cortex-m0plus cortex-m0" "cortex-m4 cortex-m4"; do
     mkdir -p "$out"
     "${CROSS}gcc" -std=c11 -Os -mthumb -mcpu="$cpu" -ffreestanding \
         -fno-builtin -nostdlib -static -Iinclude -Wall -Wextra -Werror \
-        tools/insn_count.c src/ak_esc.c src/ak_esc_dshot.c -lgcc \
-        -o "$out/insn_count.elf"
+        tools/insn_count.c src/ak_esc.c src/ak_esc_dshot.c \
+        src/ak_esc_mailbox.c -lgcc -o "$out/insn_count.elf"
     "$QEMU" -cpu "$model" -one-insn-per-tb -d exec,nochain -D "$out/trace.log" \
         "$out/insn_count.elf" >"$out/names.txt"
     echo "== $cpu"
     awk '
-        FNR == NR { if ($0 !~ /^sizeof/) name[++names] = $0; else size = $0; next }
+        FNR == NR {
+            if ($0 !~ /^sizeof/) name[++names] = $0
+            else size = (size ? size "\n" : "") $0
+            next
+        }
         /^Trace/ {
             if ($NF == "mark") {
                 if (!in_mark) {

@@ -634,43 +634,51 @@ static void score_link(ak_esc_t *esc, int good)
     }
 }
 
-void ak_esc_on_edges(ak_esc_t *esc, uint32_t now_us, const uint32_t *edges,
-                     uint32_t timer_hz)
+void ak_esc_apply_frame(ak_esc_t *esc, uint32_t frame_us,
+                        const ak_esc_frame_t *frame, int valid)
 {
-    uint16_t word;
-    ak_esc_frame_t frame;
-    const unsigned rate = ak_esc_dshot_decode_edges(edges, timer_hz, &word);
-
-    esc->now_us = now_us;
-    if (rate == 0u ||
-        !ak_esc_dshot_parse(word, esc->cfg.bidirectional, &frame)) {
+    esc->now_us = frame_us;
+    if (!valid || frame == NULL) {
         esc->bad_frames++;
         score_link(esc, 0);
         return;
     }
     score_link(esc, 1);
     /* A gap in the link starts the arming time over. */
-    if (now_us - esc->last_frame_us >
+    if (frame_us - esc->last_frame_us >
         1000u * (uint32_t)esc->cfg.signal_timeout_ms) {
         esc->arming = 0u;
     }
     /* On a bad link the throttle holds, and the signal timeout runs. */
     if (!esc->link_bad) {
-        esc->last_frame_us = now_us;
+        esc->last_frame_us = frame_us;
     }
 
     if (esc->link_bad) {
         esc->command_count = 0u;
-    } else if (frame.value >= 1u && frame.value < AK_ESC_DSHOT_THROTTLE_MIN) {
-        command_frame(esc, &frame);
+    } else if (frame->value >= 1u &&
+               frame->value < AK_ESC_DSHOT_THROTTLE_MIN) {
+        command_frame(esc, frame);
         throttle_frame(esc, 0u); /* a command also means no throttle */
     } else {
         esc->command_count = 0u;
-        if (frame.value <= esc->throttle || esc->good_frames >= LINK_TRUST) {
-            throttle_frame(esc, frame.value);
+        if (frame->value <= esc->throttle || esc->good_frames >= LINK_TRUST) {
+            throttle_frame(esc, frame->value);
         }
     }
-    if (esc->cfg.bidirectional) {
+}
+
+void ak_esc_on_edges(ak_esc_t *esc, uint32_t now_us, const uint32_t *edges,
+                     uint32_t timer_hz)
+{
+    uint16_t word;
+    ak_esc_frame_t frame;
+    const unsigned rate = ak_esc_dshot_decode_edges(edges, timer_hz, &word);
+    const int valid = rate != 0u &&
+                      ak_esc_dshot_parse(word, esc->cfg.bidirectional, &frame);
+
+    ak_esc_apply_frame(esc, now_us, &frame, valid);
+    if (valid && esc->cfg.bidirectional) {
         reply(esc, rate);
     }
 }
