@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -202,8 +203,10 @@ class CrsfRadio:
         arm_hold_sec: float = 1.0,
         throttle_min: float = 0.0,
     ) -> None:
-        if send_rate_hz <= 0:
+        if not (math.isfinite(send_rate_hz) and send_rate_hz > 0):
             raise ValueError("send_rate_hz must be positive")
+        if not (math.isfinite(arm_hold_sec) and arm_hold_sec >= 0):
+            raise ValueError("arm_hold_sec must be non-negative and finite")
         self.link = link
         self.channel_map = channel_map or CrsfChannelMap()
         self.send_rate_hz = float(send_rate_hz)

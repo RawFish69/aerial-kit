@@ -340,3 +340,28 @@ def test_udp_transport_buffers_one_datagram_for_small_reads() -> None:
     finally:
         receiver.close()
         sender.close()
+
+
+@pytest.mark.parametrize("bad_timeout", [-1.0, float("nan"), float("-inf"), float("inf")])
+def test_transports_reject_negative_or_non_finite_timeouts(bad_timeout: float) -> None:
+    with pytest.raises(ValueError, match="timeout"):
+        MemoryTransport(timeout=bad_timeout)
+    with pytest.raises(ValueError, match="timeout"):
+        SerialTransport("/dev/null", auto_open=False, timeout=bad_timeout)
+    with pytest.raises(ValueError, match="timeout"):
+        TcpTransport.connect("127.0.0.1", 1, timeout=bad_timeout)
+    with pytest.raises(ValueError, match="timeout"):
+        UdpTransport.connect("127.0.0.1", 1, timeout=bad_timeout)
+
+    transport = MemoryTransport(timeout=0.0)
+    with pytest.raises(ValueError, match="timeout"):
+        transport.read(4, timeout=bad_timeout)
+    with pytest.raises(ValueError, match="timeout"):
+        transport.read_exact(4, timeout=bad_timeout)
+
+
+def test_memory_transport_zero_timeout_remains_valid() -> None:
+    transport = MemoryTransport(timeout=0.0)
+    assert transport.read(4) == b""
+    with pytest.raises(TransportTimeout):
+        transport.read_exact(4)

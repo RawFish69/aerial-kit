@@ -38,6 +38,7 @@ typed client supports, including parameter and mission writes. The
 """
 
 import argparse
+import math
 import struct
 import sys
 import time
@@ -325,6 +326,13 @@ class Timeout(IOError):
     """The vehicle did not say anything in time."""
 
 
+def _validate_timeout(timeout):
+    value = float(timeout)
+    if not (math.isfinite(value) and value >= 0):
+        raise ValueError("timeout must be a non-negative finite number")
+    return value
+
+
 class Mavlink:
     """A ground station's side of the conversation, read-only.
 
@@ -339,7 +347,7 @@ class Mavlink:
         self.write = write
         self.system = system
         self.component = component
-        self.timeout = timeout
+        self.timeout = _validate_timeout(timeout)
         self.sequence = 0
         self.frames = 0
         self.dropped = 0        # bytes that were not part of a frame
@@ -373,7 +381,8 @@ class Mavlink:
         Callers that want a snapshot use this to collect a stream in one pass
         instead of waiting for each message separately.
         """
-        deadline = time.time() + (self.timeout if timeout is None else timeout)
+        wait = self.timeout if timeout is None else _validate_timeout(timeout)
+        deadline = time.time() + wait
         while True:
             left = deadline - time.time()
             if left <= 0:
@@ -396,7 +405,7 @@ class Mavlink:
         """The next frame, or None - and it *resynchronises* rather than
         giving up: a link that carries a vehicle's console output (which this
         one does - the same UART the console is on) has text between frames."""
-        deadline = time.time() + timeout
+        deadline = time.time() + _validate_timeout(timeout)
 
         def byte():
             left = deadline - time.time()
@@ -436,18 +445,18 @@ class Mavlink:
         mean "read until one arrives" - and a heartbeat is always welcome,
         because it is how the vehicle's own address is learned.
         """
-        deadline = time.time() + (self.timeout if timeout is None
-                                  else timeout)
+        wait = self.timeout if timeout is None else _validate_timeout(timeout)
+        deadline = time.time() + wait
         wanted = {wanted} if isinstance(wanted, str) else set(wanted)
         while True:
             left = deadline - time.time()
             if left <= 0:
                 raise Timeout("no %s within %.1f s" % (", ".join(sorted(wanted)),
-                                                       timeout or self.timeout))
+                                                       wait))
             frame = self._read_frame(left)
             if frame is None:
                 raise Timeout("no %s within %.1f s" % (", ".join(sorted(wanted)),
-                                                       timeout or self.timeout))
+                                                       wait))
             try:
                 name, fields, header = parse(frame)
             except ValueError:
@@ -507,6 +516,7 @@ class Mavlink:
         telemetry radio takes tens of seconds, and this is a read-only view
         rather than a flow-control problem to solve.
         """
+        wait = _validate_timeout(timeout)
         if self.vehicle is None:
             self.identify()
         system, component = self.vehicle
@@ -514,7 +524,7 @@ class Mavlink:
                                          "target_component": component})
         found = {}
         count = None
-        deadline = time.time() + timeout
+        deadline = time.time() + wait
         while time.time() < deadline:
             if count is not None and len(found) >= count:
                 break
@@ -584,7 +594,7 @@ def state(mav, timeout=2.0):
         "SYS_STATUS", "SERVO_OUTPUT_RAW", "RC_CHANNELS", "STATUSTEXT",
     }
     seen = set()
-    deadline = time.time() + timeout
+    deadline = time.time() + _validate_timeout(timeout)
     while time.time() < deadline and not wanted.issubset(seen):
         try:
             name, fields, _header = mav.receive(

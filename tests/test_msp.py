@@ -145,3 +145,24 @@ def test_firmware_tool_is_a_thin_importable_wrapper() -> None:
     )
     assert result.returncode == 0
     assert "--port" in result.stdout
+
+
+@pytest.mark.parametrize("bad_timeout", [-1.0, float("nan"), float("-inf"), float("inf")])
+def test_msp_rejects_negative_or_non_finite_timeouts(bad_timeout: float) -> None:
+    sent: list[bytes] = []
+    read_fn = lambda _count, _timeout: b""
+    write_fn = sent.append
+
+    with pytest.raises(ValueError, match="timeout"):
+        MspClient(read_fn, write_fn, timeout=bad_timeout)
+    with pytest.raises(ValueError, match="timeout"):
+        Msp(read_fn, write_fn, timeout=bad_timeout)
+
+    client = MspClient(read_fn, write_fn, timeout=0.0)
+    with pytest.raises(ValueError, match="timeout"):
+        client.request(msp.MSP_API_VERSION, timeout=bad_timeout)
+    with pytest.raises(ValueError, match="timeout"):
+        client.request_v2(msp.MSP2_CLI_SETTING, b"x", timeout=bad_timeout)
+    with pytest.raises(ValueError, match="timeout"):
+        client.setting_info("x", timeout=bad_timeout)
+    assert sent == []

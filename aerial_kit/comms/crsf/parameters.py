@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import struct
 import time
 from collections import deque
@@ -257,6 +258,13 @@ def parse_parameter_record(record: bytes) -> CrsfParameter:
     return result
 
 
+def _validate_timeout(timeout: float) -> float:
+    value = float(timeout)
+    if not (math.isfinite(value) and value >= 0):
+        raise ValueError("timeout must be a non-negative finite number")
+    return value
+
+
 class CrsfParameterClient:
     """Synchronous device and parameter client over a ``CrsfLink``."""
 
@@ -273,18 +281,22 @@ class CrsfParameterClient:
         self.link = link
         self.destination = destination
         self.origin = origin
-        self.timeout = timeout
-        self.chunk_interval = max(0.0, float(chunk_interval))
+        self.timeout = _validate_timeout(timeout)
+        interval = float(chunk_interval)
+        if not (math.isfinite(interval) and interval >= 0):
+            raise ValueError("chunk_interval must be a non-negative finite number")
+        self.chunk_interval = interval
         self.max_chunk_attempts = max(1, int(max_chunk_attempts))
         self._pending_frames: deque[CrsfFrame] = deque()
 
     def ping(self, *, destination: int | None = None, timeout: float | None = None) -> CrsfDeviceInfo:
+        wait = self.timeout if timeout is None else _validate_timeout(timeout)
         target = self.destination if destination is None else destination
         frame = make_device_ping(destination=target, origin=self.origin)
         self.link.transport.write(frame)
         reply = self._wait_for(
             CRSF_FRAMETYPE_DEVICE_INFO,
-            timeout=self.timeout if timeout is None else timeout,
+            timeout=wait,
         )
         return parse_device_info(reply)
 
@@ -292,7 +304,7 @@ class CrsfParameterClient:
         chunks: dict[int, bytes] = {}
         total: int | None = None
         attempts: dict[int, int] = {}
-        per_chunk_timeout = self.timeout if timeout is None else timeout
+        per_chunk_timeout = self.timeout if timeout is None else _validate_timeout(timeout)
         while total is None or len(chunks) < total:
             missing = [
                 index for index in range(total or 1) if index not in chunks
@@ -366,6 +378,7 @@ class CrsfParameterClient:
         timeout: float | None = None,
         on_parameter: Callable[[CrsfParameter], None] | None = None,
     ) -> dict[int, CrsfParameter]:
+        wait = self.timeout if timeout is None else _validate_timeout(timeout)
         pending = [root]
         result: dict[int, CrsfParameter] = {}
         while pending:
@@ -373,7 +386,7 @@ class CrsfParameterClient:
             if field_id in result:
                 continue
             try:
-                parameter = self.read_parameter(field_id, timeout=timeout)
+                parameter = self.read_parameter(field_id, timeout=wait)
             except CrsfError as exc:
                 raise CrsfProtocolError(
                     f"parameter tree stopped at field {field_id}: {exc}"
@@ -395,7 +408,8 @@ class CrsfParameterClient:
     ) -> CrsfParameter | None:
         if not allow_write:
             raise CrsfWriteRefused("CRSF parameter writes require allow_write=True")
-        parameter = self.read_parameter(field_id, timeout=timeout)
+        wait = self.timeout if timeout is None else _validate_timeout(timeout)
+        parameter = self.read_parameter(field_id, timeout=wait)
         if parameter.type in ("string", "info", "folder"):
             raise CrsfWriteRefused(f"{parameter.type} parameters are not writable here")
         type_id = next(
@@ -419,7 +433,7 @@ class CrsfParameterClient:
         self.link.transport.write(request)
         if not verify:
             return None
-        updated = self.read_parameter(field_id, timeout=timeout)
+        updated = self.read_parameter(field_id, timeout=wait)
         if int(updated.value if updated.value is not None else -1) != int(value):
             raise CrsfWriteRefused(
                 f"parameter {field_id} did not confirm value {value}"
@@ -444,6 +458,7 @@ class CrsfParameterClient:
         timeout: float = 4.0,
     ) -> bytes:
         """Read and validate the module's six-byte ExpressLRS UID."""
+        wait = _validate_timeout(timeout)
         last: CrsfTimeout | None = None
         for _ in range(max(1, attempts)):
             request = encode_uid_request(
@@ -454,7 +469,7 @@ class CrsfParameterClient:
             try:
                 response = self._wait_for(
                     CRSF_FRAMETYPE_MSP_RESPONSE,
-                    timeout=timeout,
+                    timeout=wait,
                     addresses=True,
                 )
             except CrsfTimeout as exc:
@@ -513,7 +528,7 @@ class CrsfParameterClient:
         field_id: int | None = None,
         addresses: bool = False,
     ) -> CrsfFrame:
-        deadline = time.monotonic() + timeout
+        deadline = time.monotonic() + _validate_timeout(timeout)
         while (remaining := deadline - time.monotonic()) >= 0:
             if self._pending_frames:
                 frame = self._pending_frames.popleft()

@@ -7,6 +7,7 @@ pyserial only when opened, and creating an object does not open a device.
 from __future__ import annotations
 
 import errno
+import math
 import select
 import socket
 import threading
@@ -69,6 +70,13 @@ def _set_modem_line(handle: object, name: str, value: bool) -> None:
             raise
 
 
+def _validate_timeout(timeout: float) -> float:
+    value = float(timeout)
+    if not (math.isfinite(value) and value >= 0):
+        raise ValueError("timeout must be a non-negative finite number")
+    return value
+
+
 class Link(ABC):
     """Thread-safe byte link with single-reader polling or callback mode.
 
@@ -78,9 +86,7 @@ class Link(ABC):
     """
 
     def __init__(self, *, timeout: float = 0.05) -> None:
-        if timeout < 0:
-            raise ValueError("timeout must be non-negative")
-        self.timeout = float(timeout)
+        self.timeout = _validate_timeout(timeout)
         self._read_lock = threading.RLock()
         self._write_lock = threading.RLock()
         self._reader_thread: threading.Thread | None = None
@@ -100,15 +106,17 @@ class Link(ABC):
             raise TransportClosed("transport is closed")
         if size == 0:
             return b""
+        wait = self.timeout if timeout is None else _validate_timeout(timeout)
         with self._read_lock:
-            return self._read(size, self.timeout if timeout is None else timeout)
+            return self._read(size, wait)
 
     def read_exact(self, size: int, timeout: float | None = None) -> bytes:
         if size < 0:
             raise ValueError("read_exact size must be non-negative")
+        wait = self.timeout if timeout is None else _validate_timeout(timeout)
         if size == 0:
             return b""
-        deadline = time.monotonic() + (self.timeout if timeout is None else timeout)
+        deadline = time.monotonic() + wait
         output = bytearray()
         while len(output) < size:
             remaining = max(0.0, deadline - time.monotonic())
@@ -290,10 +298,13 @@ class SerialTransport(Link):
         rts: bool = False,
     ) -> None:
         super().__init__(timeout=timeout)
+        delay = float(reconnect_delay)
+        if not (math.isfinite(delay) and delay >= 0):
+            raise ValueError("reconnect_delay must be a non-negative finite number")
         self.port_name = port
         self.baudrate = int(baudrate)
         self.reconnect = bool(reconnect)
-        self.reconnect_delay = max(0.0, float(reconnect_delay))
+        self.reconnect_delay = delay
         self.dtr = bool(dtr)
         self.rts = bool(rts)
         self._port: _SerialPortProtocol | None = None
@@ -459,9 +470,12 @@ class TcpTransport(_SocketTransport):
         timeout: float = 0.05,
         connect_timeout: float = 5.0,
     ) -> TcpTransport:
-        sock = socket.create_connection((host, int(port)), timeout=connect_timeout)
-        sock.settimeout(timeout)
-        return cls(sock, timeout=timeout)
+        wait = _validate_timeout(timeout)
+        if not (math.isfinite(connect_timeout) and connect_timeout > 0):
+            raise ValueError("connect_timeout must be a positive finite number")
+        sock = socket.create_connection((host, int(port)), timeout=float(connect_timeout))
+        sock.settimeout(wait)
+        return cls(sock, timeout=wait)
 
 
 class UdpTransport(_SocketTransport):
@@ -505,10 +519,11 @@ class UdpTransport(_SocketTransport):
         local_addr: tuple[str, int] | None = None,
         timeout: float = 0.05,
     ) -> UdpTransport:
+        wait = _validate_timeout(timeout)
         family = socket.AF_INET6 if ":" in peer_host else socket.AF_INET
         sock = socket.socket(family, socket.SOCK_DGRAM)
         if local_addr is not None:
             sock.bind(local_addr)
         sock.connect((peer_host, int(peer_port)))
-        sock.settimeout(timeout)
-        return cls(sock, timeout=timeout)
+        sock.settimeout(wait)
+        return cls(sock, timeout=wait)

@@ -49,6 +49,7 @@ and is recorded as such.
 # mypy: disable-error-code="no-untyped-def,var-annotated"
 
 import argparse
+import math
 import os
 import queue
 import struct
@@ -297,6 +298,13 @@ def parse_v2(frame):
     return function, payload
 
 
+def _validate_timeout(timeout: float) -> float:
+    value = float(timeout)
+    if not (math.isfinite(value) and value >= 0):
+        raise ValueError("timeout must be a non-negative finite number")
+    return value
+
+
 class Deadline:
     """A transport's bytes, with a deadline in front of them.
 
@@ -352,7 +360,7 @@ class Deadline:
         question, not one per byte.
         """
         out = b""
-        deadline = time.time() + timeout
+        deadline = time.time() + _validate_timeout(timeout)
         while len(out) < count:
             left = deadline - time.time()
             if left <= 0:
@@ -392,14 +400,15 @@ class _MspClient:
     def __init__(self, read, write, timeout=1.0):
         self.read = read
         self.write = write
-        self.timeout = timeout
+        self.timeout = _validate_timeout(timeout)
         self.frames = 0          # answers parsed
         self.unsolicited = 0     # frames for a command nobody asked about
         self.noise = 0           # bytes that were not part of a frame
 
     def request(self, command, payload=b"", timeout=None):
+        wait = self.timeout if timeout is None else _validate_timeout(timeout)
         self.write(build(command, payload))
-        return self._await(command, self.timeout if timeout is None else timeout)
+        return self._await(command, wait)
 
     def request_v2(self, function, payload=b"", timeout=None):
         """The same, in a v2 frame. Returns `(payload, flags)`.
@@ -408,9 +417,9 @@ class _MspClient:
         is the whole reason Betaflight's settings live up here: `0x3010` and
         `0x3011` do not fit under an 8-bit command byte.
         """
+        wait = self.timeout if timeout is None else _validate_timeout(timeout)
         self.write(build_v2(function, payload))
-        function_out, payload_out, flags = self._await_v2(
-            function, self.timeout if timeout is None else timeout)
+        function_out, payload_out, flags = self._await_v2(function, wait)
         if function_out != function:
             raise ProtocolError("reply to 0x%04x, wanted 0x%04x"
                                 % (function_out, function))
@@ -601,6 +610,8 @@ class _MspClient:
         `min=`/`max=`, `values=`, `default=`) are what this returns, and a
         client that wanted a *typed* field would be re-inventing them.
         """
+        if timeout is not None:
+            _validate_timeout(timeout)
         text = ""
         offset = 0
         for _ in range(16):             # bounded: sixteen frames of a description
@@ -675,8 +686,8 @@ class MspClient:
         write: Callable[[bytes], object],
         timeout: float = 1.0,
     ) -> None:
-        self.timeout = float(timeout)
-        self._client = _MspClient(read, write, timeout=timeout)
+        self.timeout = _validate_timeout(timeout)
+        self._client = _MspClient(read, write, timeout=self.timeout)
 
     @property
     def frames(self) -> int:

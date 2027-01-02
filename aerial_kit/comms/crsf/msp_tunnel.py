@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from typing import cast
@@ -180,8 +181,9 @@ class CrsfAkpTunnel(Link):
         max_payload: int = AKP_TUNNEL_MAX_PAYLOAD,
     ) -> None:
         super().__init__(timeout=0.05)
-        if send_interval_s < 0:
-            raise ValueError("send_interval_s must be non-negative")
+        interval = float(send_interval_s)
+        if not (math.isfinite(interval) and interval >= 0):
+            raise ValueError("send_interval_s must be non-negative and finite")
         if hasattr(source, "add_frame_callback") and hasattr(source, "link"):
             self.radio: CrsfRadio | None = cast(CrsfRadio, source)
             self.link: CrsfLink = source.link

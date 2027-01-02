@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence, cast
@@ -124,6 +125,13 @@ class MavlinkTelemetry:
     rc: tuple[int, ...]
 
 
+def _validate_timeout(timeout: float) -> float:
+    value = float(timeout)
+    if not (math.isfinite(value) and value >= 0):
+        raise ValueError("timeout must be a non-negative finite number")
+    return value
+
+
 class MavlinkVehicle:
     """MAVLink v1/v2 client with explicit mutation permission."""
 
@@ -136,6 +144,7 @@ class MavlinkVehicle:
         system: int = codec.GCS_SYSTEM,
         component: int = codec.GCS_COMPONENT,
     ) -> None:
+        wait = _validate_timeout(timeout)
         self.transport = transport
         self.allow_write = bool(allow_write)
         self.mav = codec.Mavlink(
@@ -143,7 +152,7 @@ class MavlinkVehicle:
             transport.write,
             system=system,
             component=component,
-            timeout=timeout,
+            timeout=wait,
         )
 
     def close(self) -> None:
@@ -164,7 +173,7 @@ class MavlinkVehicle:
         self.mav.request(message, hz)
 
     def parameters(self, timeout: float = 30.0) -> tuple[MavlinkParameter, ...]:
-        data = self.mav.parameters(timeout=timeout)
+        data = self.mav.parameters(timeout=_validate_timeout(timeout))
         return tuple(
             MavlinkParameter(
                 name=str(name),
@@ -180,13 +189,13 @@ class MavlinkVehicle:
         self, name: str, timeout: float = 30.0
     ) -> MavlinkParameter:
         """Read one named parameter from the vehicle's current table."""
-        for item in self.parameters(timeout=timeout):
+        for item in self.parameters(timeout=_validate_timeout(timeout)):
             if item.name == name:
                 return item
         raise KeyError(f"vehicle does not expose parameter {name!r}")
 
     def telemetry(self, timeout: float = 2.0) -> MavlinkTelemetry:
-        data = codec.state(self.mav, timeout=timeout)
+        data = codec.state(self.mav, timeout=_validate_timeout(timeout))
         return MavlinkTelemetry(
             flight_state=data["flight_state"],
             link_live=data["link_live"],
@@ -229,6 +238,7 @@ class MavlinkVehicle:
             allow_write = self.allow_write
         if not allow_write:
             raise MavlinkWriteRefused("MAVLink COMMAND_LONG requires allow_write=True")
+        wait = _validate_timeout(self.mav.timeout)
         self.send_command_long(
             command,
             param1=param1,
@@ -240,7 +250,7 @@ class MavlinkVehicle:
             param7=param7,
             allow_write=True,
         )
-        deadline = time.monotonic() + self.mav.timeout
+        deadline = time.monotonic() + wait
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -298,6 +308,7 @@ class MavlinkVehicle:
             allow_write = self.allow_write
         if not allow_write:
             raise MavlinkWriteRefused("MAVLink parameter writes require allow_write=True")
+        wait = _validate_timeout(self.mav.timeout)
         if self.mav.vehicle is None:
             self.identify()
         system, component = self.mav.vehicle
@@ -313,7 +324,7 @@ class MavlinkVehicle:
         })
         try:
             _name, fields, _header = self.mav.wait(
-                "PARAM_VALUE", self.mav.timeout,
+                "PARAM_VALUE", wait,
                 predicate=lambda item: item["param_id"] == name,
             )
         except codec.Timeout:
@@ -397,6 +408,7 @@ class MavlinkVehicle:
     def mission_download(
         self, *, timeout: float = 10.0
     ) -> tuple[MavlinkMissionItem, ...]:
+        wait = _validate_timeout(timeout)
         if self.mav.vehicle is None:
             self.identify()
         system, component = self.mav.vehicle
@@ -404,7 +416,7 @@ class MavlinkVehicle:
             "target_system": system, "target_component": component,
             "mission_type": 0,
         })
-        _name, count_fields, _ = self.mav.wait("MISSION_COUNT", timeout)
+        _name, count_fields, _ = self.mav.wait("MISSION_COUNT", wait)
         count = int(count_fields["count"])
         items: list[MavlinkMissionItem] = []
         for sequence in range(count):
@@ -412,7 +424,7 @@ class MavlinkVehicle:
                 "seq": sequence, "target_system": system,
                 "target_component": component, "mission_type": 0,
             })
-            _name, fields, _ = self.mav.wait("MISSION_ITEM_INT", timeout)
+            _name, fields, _ = self.mav.wait("MISSION_ITEM_INT", wait)
             items.append(MavlinkMissionItem.from_wire(fields))
         return tuple(items)
 
@@ -425,6 +437,7 @@ class MavlinkVehicle:
     ) -> Mapping[str, Any]:
         if not allow_write:
             raise MavlinkWriteRefused("mission operations require allow_write=True")
+        wait = _validate_timeout(timeout)
         if self.mav.vehicle is None:
             self.identify()
         system, component = self.mav.vehicle
@@ -434,14 +447,14 @@ class MavlinkVehicle:
             "target_component": component, "mission_type": 0,
         })
         for sequence in range(count):
-            _name, request, _ = self.mav.wait("MISSION_REQUEST_INT", timeout)
+            _name, request, _ = self.mav.wait("MISSION_REQUEST_INT", wait)
             item = dict(items[sequence])
             item.update({
                 "target_system": system, "target_component": component,
                 "seq": int(request["seq"]), "mission_type": 0,
             })
             self.mav.send("MISSION_ITEM_INT", item)
-        _name, ack, _ = self.mav.wait("MISSION_ACK", timeout)
+        _name, ack, _ = self.mav.wait("MISSION_ACK", wait)
         if int(ack["type"]) != 0:
             raise MavlinkMissionRejected(int(ack["type"]), ack)
         return cast(Mapping[str, Any], ack)

@@ -594,3 +594,23 @@ def test_fake_vehicle_over_udp() -> None:
         except subprocess.TimeoutExpired:
             process.kill()
             process.wait(timeout=2)
+
+
+@pytest.mark.parametrize("bad_timeout", [-1.0, float("nan"), float("-inf"), float("inf")])
+def test_mavlink_rejects_negative_or_non_finite_timeouts(bad_timeout: float) -> None:
+    transport = MemoryTransport(timeout=0.0)
+    with pytest.raises(ValueError, match="timeout"):
+        MavlinkVehicle(transport, timeout=bad_timeout)
+
+    vehicle = MavlinkVehicle(transport, allow_write=True, timeout=0.0)
+    vehicle.mav.vehicle = (1, 1)
+    for call in (
+        lambda: vehicle.parameters(timeout=bad_timeout),
+        lambda: vehicle.parameter("RATE_RLL_P", timeout=bad_timeout),
+        lambda: vehicle.telemetry(timeout=bad_timeout),
+        lambda: vehicle.mission_download(timeout=bad_timeout),
+        lambda: vehicle.mission_upload([mission_item(0)], allow_write=True, timeout=bad_timeout),
+    ):
+        with pytest.raises(ValueError, match="timeout"):
+            call()
+    assert transport.drain_tx() == b""

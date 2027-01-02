@@ -594,3 +594,24 @@ def test_parameter_write_requires_opt_in_and_encodes_big_endian_value() -> None:
     updated = client.write_parameter(8, 500, allow_write=True)
     assert updated is not None
     assert updated.value == 500
+
+
+@pytest.mark.parametrize("bad_timeout", [-1.0, float("nan"), float("-inf"), float("inf")])
+def test_crsf_clients_reject_negative_or_non_finite_timeouts(bad_timeout: float) -> None:
+    transport = MemoryTransport(timeout=0.0)
+    link = CrsfLink(transport)
+    with pytest.raises(ValueError, match="timeout"):
+        CrsfParameterClient(link, timeout=bad_timeout)
+    with pytest.raises(ValueError, match="send_rate_hz"):
+        CrsfRadio(link, send_rate_hz=bad_timeout)
+
+    client = CrsfParameterClient(link, timeout=0.0)
+    for call in (
+        lambda: client.ping(timeout=bad_timeout),
+        lambda: client.read_parameter(1, timeout=bad_timeout),
+        lambda: client.read_parameter_tree(timeout=bad_timeout),
+        lambda: client.read_uid(timeout=bad_timeout),
+    ):
+        with pytest.raises(ValueError, match="timeout"):
+            call()
+    assert transport.drain_tx() == b""

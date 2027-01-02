@@ -8,6 +8,7 @@ telemetry, receiver RC frames and link statistics can establish an RF link.
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -114,6 +115,9 @@ def radio_status(
     """Ping an endpoint and return the device information it actually sent."""
     if role not in {"auto", "tx", "rx"}:
         raise ValueError("role must be auto, tx or rx")
+    wait = float(timeout)
+    if not (math.isfinite(wait) and wait >= 0):
+        raise ValueError("timeout must be a non-negative finite number")
     link = CrsfLink(transport)
     attempts = (
         [
@@ -140,7 +144,7 @@ def radio_status(
                 link,
                 destination=destination,
                 origin=origin,
-                timeout=timeout,
+                timeout=wait,
             )
             info = client.ping()
             usb_serial = getattr(transport, "usb_serial_number", None)
@@ -328,6 +332,10 @@ def capture_link(
     cancel_event: threading.Event | None = None,
 ) -> CaptureReport:
     seconds = _validate_duration(duration)
+    if inject_interval_sec is not None and not (
+        math.isfinite(inject_interval_sec) and inject_interval_sec >= 0
+    ):
+        raise ValueError("inject_interval_sec must be a non-negative finite number")
     link = CrsfLink(transport)
     parser = link.parser
     collector = _FrameCollector()
@@ -470,6 +478,8 @@ def drive_link(
         raise ValueError(f"hz must be greater than zero and at most {MAX_DRIVE_HZ:g}")
     seconds = _validate_duration(duration)
     hold = float(arm_hold_sec)
+    if not (math.isfinite(hold) and hold >= 0):
+        raise ValueError("arm_hold_sec must be a non-negative finite number")
     armed_pattern = pattern in {"arm-test", "channel-test"} or sticks is not None
     if armed_pattern and hold <= 0.5:
         raise ValueError("arm_hold_sec must be longer than the firmware's 500 ms arm hold")
@@ -660,6 +670,8 @@ def inject_frames(
     unsupported = [frame.frame_type for frame in parsed if frame.frame_type not in TELEMETRY_FRAME_TYPES]
     if unsupported:
         raise ValueError("radio inject accepts validated telemetry frames only")
+    if not (math.isfinite(interval_sec) and interval_sec >= 0):
+        raise ValueError("interval_sec must be a non-negative finite number")
     start = time.monotonic()
     for raw in frames:
         transport.write(raw)
