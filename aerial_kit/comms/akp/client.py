@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import struct
 from dataclasses import dataclass, field
 from typing import Any, cast
@@ -269,7 +270,7 @@ class AkClient:
     """
 
     def __init__(self, transport: Transport, *, timeout: float = 2.0) -> None:
-        if timeout <= 0:
+        if not (math.isfinite(timeout) and timeout > 0):
             raise ValueError("timeout must be positive")
         self.transport = transport
         self.timeout = float(timeout)
@@ -336,7 +337,8 @@ class AkClient:
         )
         status, message = codec.set_reply(payload)
         if status != 0:
-            raise AkWriteRefused(f"parameter write refused: {message}")
+            reason = message or codec.SET_STATUS.get(status, f"status {status}")
+            raise AkWriteRefused(f"parameter write refused: {reason}")
         return AkWriteResult(status=status, message=message)
 
     def save_parameters(self, *, allow_write: bool = False) -> AkWriteResult:
@@ -346,7 +348,8 @@ class AkClient:
         status = payload[0]
         message = codec.c_string(payload, 1) if len(payload) > 1 else ""
         if status != 0:
-            raise AkWriteRefused(f"parameter save refused: {message}")
+            reason = message or codec.SET_STATUS.get(status, f"status {status}")
+            raise AkWriteRefused(f"parameter save refused: {reason}")
         return AkWriteResult(status=status, message=message)
 
     def default_parameters(
@@ -362,7 +365,8 @@ class AkClient:
         status = reply[0]
         message = codec.c_string(reply, 1) if len(reply) > 1 else ""
         if status != 0:
-            raise AkWriteRefused(f"parameter defaults refused: {message}")
+            reason = message or codec.SET_STATUS.get(status, f"status {status}")
+            raise AkWriteRefused(f"parameter defaults refused: {reason}")
         return AkWriteResult(status=status, message=message)
 
     def log_info(self) -> AkLogInfo:

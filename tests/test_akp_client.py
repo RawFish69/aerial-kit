@@ -439,3 +439,28 @@ def test_window_fill_status_surfaces_arm_reasons() -> None:
     legacy = codec.parse_status(status_payload())
     Window.fill_status(fake_window, legacy)
     assert "arming     ?" in label.text
+
+
+def test_write_refusal_uses_set_status_when_board_sends_no_message() -> None:
+    assert codec.SET_STATUS[5] == "refused: the aircraft is armed"
+    client = AkClient(
+        RoutingTransport(
+            {
+                codec.PARAM_SAVE: bytes((5,)),
+                codec.PARAM_DEFAULT: bytes((5,)),
+                codec.PARAM_SET: bytes((5,)),
+            }
+        )
+    )
+    with pytest.raises(AkWriteRefused, match="refused: the aircraft is armed"):
+        client.save_parameters(allow_write=True)
+    with pytest.raises(AkWriteRefused, match="refused: the aircraft is armed"):
+        client.default_parameters(allow_write=True)
+    with pytest.raises(AkWriteRefused, match="refused: the aircraft is armed"):
+        client.set_parameter(0, "1.0", allow_write=True)
+
+
+@pytest.mark.parametrize("bad_timeout", [0.0, -1.0, float("nan"), float("inf")])
+def test_client_rejects_non_positive_or_non_finite_timeout(bad_timeout: float) -> None:
+    with pytest.raises(ValueError, match="timeout"):
+        AkClient(MemoryTransport(), timeout=bad_timeout)

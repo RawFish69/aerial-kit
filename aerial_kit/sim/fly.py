@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import sys
 import time
 from collections.abc import Sequence
@@ -98,8 +99,9 @@ def _quietly(reopen):
 def _report(session, frame_delays=(), frames: int = 0, wall: float = 0.0) -> None:
     from sim_py.fly.session import percentile
 
+    rate = f"{session.sim_time_s / wall:.2f}x real time" if wall > 0 else "0.00x real time"
     print(f"simulated {session.sim_time_s:.1f} s in {wall:.1f} s "
-          f"({session.sim_time_s / wall:.2f}x real time), dropped {session.dropped_s:.2f} s"
+          f"({rate}), dropped {session.dropped_s:.2f} s"
           + (f", {frames / wall:.0f} frames/s" if frames and wall > 0 else ""))
     for label, samples in (("input to simulation", session.input_delays),
                            ("input to screen", frame_delays)):
@@ -124,6 +126,10 @@ def main(argv: Sequence[str] | None = None, *, prog: str = "ak fly") -> int:
         return 1
     if args.headless and args.seconds is None:
         parser.error("--headless needs --seconds")
+    if args.seconds is not None and not (math.isfinite(args.seconds) and args.seconds > 0):
+        parser.error("--seconds must be a positive number of seconds")
+    if not (math.isfinite(args.loop_hz) and args.loop_hz > 0):
+        parser.error("--loop-hz must be a positive number")
 
     keyboard = KeyboardState()
     try:

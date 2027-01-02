@@ -151,3 +151,9 @@ def test_doctor_probe_failure_returns_nonzero(
     output = capsys.readouterr().out
     assert "probe=unknown" in output
     assert "attempt=crsf ok=false" in output
+
+
+@pytest.mark.parametrize("bad_timeout", [0.0, -1.0, float("nan"), float("inf")])
+def test_probe_path_rejects_non_positive_or_non_finite_timeout(bad_timeout: float) -> None:
+    with pytest.raises(ValueError, match="timeout"):
+        doctor.probe_path("/dev/fake", timeout=bad_timeout)

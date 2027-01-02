@@ -67,7 +67,7 @@ def test_ak_propagates_a_teleop_failure(monkeypatch) -> None:
 def test_ak_help_lists_all_command_families(capsys) -> None:
     assert cli.main(["--help"]) == 0
     output = capsys.readouterr().out
-    for command in ("radio", "fc", "mavlink", "doctor", "sim", "teleop"):
+    for command in ("radio", "fc", "mavlink", "doctor", "sim", "teleop", "fly", "joystick"):
         assert command in output
     assert "arm-capable" in output
 
@@ -78,6 +78,26 @@ def test_ak_help_alias_and_no_argument_exit(capsys) -> None:
 
     assert cli.main([]) == 2
     assert "usage: ak" in capsys.readouterr().err
+
+
+def test_ak_fly_and_joystick_strip_family_word_and_propagate_exit(monkeypatch) -> None:
+    fly_captured: list[tuple[list[str], str]] = []
+    joystick_captured: list[tuple[list[str], str]] = []
+
+    def fake_fly(argv, *, prog):
+        fly_captured.append((list(argv), prog))
+        return 8
+
+    def fake_joystick(argv, *, prog):
+        joystick_captured.append((list(argv), prog))
+        return 9
+
+    monkeypatch.setattr("aerial_kit.sim.fly.main", fake_fly)
+    monkeypatch.setattr("aerial_kit.joystick.cli.main", fake_joystick)
+    assert cli.main(["fly", "--headless", "--seconds", "1"]) == 8
+    assert cli.main(["joystick", "list"]) == 9
+    assert fly_captured == [(["--headless", "--seconds", "1"], "ak fly")]
+    assert joystick_captured == [(["list"], "ak joystick")]
 
 
 def test_ak_doctor_dispatches_and_propagates_its_result(monkeypatch) -> None:
@@ -108,14 +128,29 @@ def _exit_code(argv: list[str]) -> int:
 def test_unknown_command_lists_every_family(capsys) -> None:
     assert _exit_code(["bogus"]) == 2
     error = capsys.readouterr().err
-    for command in ("radio", "fc", "mavlink", "doctor", "sim", "teleop"):
+    for command in ("radio", "fc", "mavlink", "doctor", "sim", "teleop", "fly", "joystick"):
         assert command in error
 
 
-@pytest.mark.parametrize("command", ["sim", "teleop", "doctor"])
+@pytest.mark.parametrize("command", ["sim", "teleop", "doctor", "fly", "joystick"])
 def test_subcommand_usage_names_the_subcommand(command, capsys) -> None:
     assert _exit_code([command, "--help"]) == 0
     assert f"usage: ak {command}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["fly", "--headless", "--seconds", "0"],
+        ["fly", "--headless", "--seconds", "nan"],
+        ["fly", "--loop-hz", "0"],
+        ["fly", "--loop-hz", "inf"],
+    ],
+)
+def test_fly_rejects_bad_durations_and_loop_rates(argv, capsys) -> None:
+    pytest.importorskip("mujoco")
+    assert _exit_code(argv) == 2
+    assert "must be" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(

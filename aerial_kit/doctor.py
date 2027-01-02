@@ -229,7 +229,7 @@ def probe_path(
     consumed bytes. The caller must explicitly request a probe; listing devices
     never opens a port.
     """
-    if timeout <= 0:
+    if not (math.isfinite(timeout) and timeout > 0):
         raise ValueError("probe timeout must be positive")
     make_transport = factory or _factory
     attempts: list[ProbeAttempt] = []

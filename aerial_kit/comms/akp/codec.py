@@ -69,6 +69,7 @@ SET_STATUS = {
     2: "value refused",
     3: "nowhere to save",
     4: "the board refused the write",
+    5: "refused: the aircraft is armed",
 }
 
 
