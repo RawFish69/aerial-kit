@@ -1467,7 +1467,7 @@ function whyNoRange(row: ParameterRow, low: number | null, high: number | null):
  * note here reads as authoritative.
  *
  * `airframe` is on the list because it is the one parameter that is not a number
- * fed to a loop but a selector. `ak_flight_apply_airframe` (`ak_flight.c:243`)
+ * fed to a loop but a selector. `ak_flight_apply_airframe` (`ak_flight.c`)
  * re-allocates the mixer when it changes, so the motor and servo outputs a person
  * was watching are not the same outputs afterwards — and the row is otherwise
  * indistinguishable from a gain sitting two rows away. The name is the same
@@ -1477,7 +1477,7 @@ function whyNoRange(row: ParameterRow, low: number | null, high: number | null):
 function rowNote(row: ParameterRow): string | null {
   if (row.name === 'airframe') {
     return (
-      'Selects the mix. Changing it rebuilds the mixer (ak_flight.c:243) and reassigns the outputs.'
+      'Selects the mix. Changing it rebuilds the mixer (ak_flight.c:ak_flight_apply_airframe) and reassigns the outputs.'
     );
   }
   return null;

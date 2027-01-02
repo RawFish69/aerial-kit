@@ -656,6 +656,8 @@ function motorLayout(airframe: number | null, count: number): ReadonlyArray<{ x:
       return [{ x: -d, y: -d }, { x: d, y: -d }, { x: d, y: d }, { x: -d, y: d }];
     case 3:
       return [{ x: 0, y: 95 }, { x: 95, y: 0 }, { x: -95, y: 0 }, { x: 0, y: -95 }];
+    case 4:
+      return [{ x: 0, y: 56 }, { x: d, y: -60 }, { x: 0, y: 96 }, { x: -d, y: -60 }];
     case 6:
       return [{ x: 0, y: 95 }, { x: d, y: -60 }, { x: -d, y: -60 }];
     default:

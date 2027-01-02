@@ -19,7 +19,7 @@ import { ForeignWorkspace } from '../src/ui/foreign';
 import { MavWorkspace } from '../src/ui/mavlink';
 import { MavBoard } from '../src/session/mavlink';
 import { demoParameters } from '../src/transport/demo';
-import { RENEW_MS, OutputTestPanel } from '../src/ui/views/Controls';
+import { OutputsView, RENEW_MS, OutputTestPanel } from '../src/ui/views/Controls';
 import { MASK, exportText, fileNameFor, parseText, stageRestore } from '../src/ui/views/Backup';
 import { BLURBS } from '../src/ui/views/Group';
 import { TABS } from '../src/ui/tabs';
@@ -1421,7 +1421,7 @@ describe('the airframe row note', () => {
     const note = container.querySelector('.rownote');
     expect(note).not.toBeNull();
     expect(note?.textContent).toMatch(/rebuilds the mixer/);
-    expect(note?.textContent).toMatch(/ak_flight\.c:243/);
+    expect(note?.textContent).toMatch(/ak_flight\.c:ak_flight_apply_airframe/);
   });
 
   it('says nothing extra about a row it knows nothing about', () => {
@@ -1660,6 +1660,7 @@ describe('the firmware tab', () => {
     // ungrey it. There is no such setting, so there is no such button.
     const { container } = draw('firmware', snapshotWith({}));
     expect(screen.getByText(/does not flash the flight controller/)).toBeInTheDocument();
+    expect(screen.getByText(/disarm and run/)).toBeInTheDocument();
     const names = [...container.querySelectorAll('button')].map((b) => b.textContent ?? '');
     expect(names.join(' ')).not.toMatch(/flash/i);
   });
@@ -2173,5 +2174,32 @@ describe('the calibration panel wording', () => {
     expect(screen.queryByText('bias x (ug)')).toBeNull();
     expect(screen.getByText(/Accelerometer calibration in progress \(2 of 6 faces measured\)/)).toBeInTheDocument();
     expect(screen.getByText(/Stop is available only while a face is sampling/)).toBeInTheDocument();
+  });
+});
+
+describe('the outputs airframe layout', () => {
+  it('places Y4 motors with rear coaxial M1/M3 on the centerline and front M2/M4 forward', () => {
+    const status: Status = {
+      flightState: 0,
+      linkLive: 1,
+      gpsFixType: 0,
+      gpsSatellites: 0,
+      rollDeg: 0,
+      pitchDeg: 0,
+      yawDeg: 0,
+      lat: 0,
+      lon: 0,
+      motors: [10, 20, 30, 40],
+      arming: null,
+    };
+    const { container } = render(<OutputsView live={live({ status })} airframe={4} onWatch={() => {}} />);
+    const transforms = [...container.querySelectorAll('.outputs-map svg g')].map((g) => g.getAttribute('transform'));
+    expect(transforms).toEqual([
+      'translate(0 56)',
+      'translate(78 -60)',
+      'translate(0 96)',
+      'translate(-78 -60)',
+    ]);
+    expect(screen.getByText('Y4')).toBeInTheDocument();
   });
 });

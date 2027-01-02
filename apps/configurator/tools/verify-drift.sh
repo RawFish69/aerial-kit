@@ -49,6 +49,9 @@ run "source citations the app makes about the firmware" \
 run "the demo board's fixture table against ak_flight.c" \
   python3 "$here/check-table-drift.py"
 
+run "the documented tab list against tabs.tsx" \
+  python3 "$here/check-tabs.py"
+
 # `--check`, not a bare run. Without the flag this script *rewrites*
 # `tests/fixtures/dialect.json` from the installed pymavlink and returns 0
 # whatever was there before — a step that regenerates its own expectation and

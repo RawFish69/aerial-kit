@@ -127,11 +127,12 @@ npm run verify:browser # real Chrome, the whole connect/disconnect/reconnect wor
 `verify:drift` is four checks that all exist because the two halves drifted and
 nothing noticed: `check-citations.py` resolves every `path:symbol` the app cites
 about the firmware, `check-table-drift.py` compares the stored parameter table
-against `ak_flight.c` and the board, and `check-dialect.py` compares this app's hand-written MAVLink
-definitions against the published dialect.
+against `ak_flight.c` and the board, `check-tabs.py` checks the documented tab
+rail against `src/ui/tabs.tsx`, and `check-dialect.py` compares this app's
+hand-written MAVLink definitions against the published dialect.
 
-CI runs `check-citations.py` and `check-table-drift.py`. `check-dialect.py` needs
-`pymavlink` 2.4.49:
+CI runs `check-citations.py`, `check-table-drift.py`, `check-tabs.py` and
+`check-dialect.py --check`. `check-dialect.py` needs `pymavlink` 2.4.49:
 
 ```sh
 python3 -m venv /tmp/pmv && /tmp/pmv/bin/pip install pymavlink==2.4.49
