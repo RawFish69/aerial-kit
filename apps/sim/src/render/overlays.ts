@@ -8,7 +8,7 @@ import type { Obstacle, Waypoint } from '../planner/types';
  * Manages all dynamic 3D overlays:
  * - Dashed blue planned Minimum-Snap trajectory line
  * - Fading orange flight trail behind the vehicle
- * - Interactive waypoint spheres & obstacle pylons
+ * - Subtle waypoint nodes (expanded cleanly in Plan/Edit mode) & tapered air-race pylons
  * - Live NMPC receding-horizon ribbon & MPPI candidate trajectory fan
  * - X-Ray physics force vectors (rotor thrusts / wing lift, drag, thrust, relative wind)
  * - Ghost replay vehicle silhouette
@@ -20,7 +20,7 @@ export class SceneOverlays {
   private trailLine: THREE.Line;
   private trailPositions: Float32Array;
   private trailCount = 0;
-  private readonly maxTrail = 420;
+  private readonly maxTrail = 450;
 
   private nmpcLine: THREE.Line;
   private mppiGroup = new THREE.Group();
@@ -35,18 +35,16 @@ export class SceneOverlays {
   private ghostVisual: THREE.Object3D | null = null;
 
   constructor() {
-    // Orange flight trail
     this.trailPositions = new Float32Array(this.maxTrail * 3);
     const trailGeo = new THREE.BufferGeometry();
     trailGeo.setAttribute('position', new THREE.BufferAttribute(this.trailPositions, 3));
     trailGeo.setDrawRange(0, 0);
     this.trailLine = new THREE.Line(
       trailGeo,
-      new THREE.LineBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.9 }),
+      new THREE.LineBasicMaterial({ color: 0xf97316, transparent: true, opacity: 0.92 }),
     );
     this.trailLine.frustumCulled = false;
 
-    // NMPC / MPPI nominal receding horizon curve (mint-cyan)
     const nmpcGeo = new THREE.BufferGeometry();
     nmpcGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(64 * 3), 3));
     nmpcGeo.setDrawRange(0, 0);
@@ -66,7 +64,6 @@ export class SceneOverlays {
     );
     this.debugArrow.visible = false;
 
-    // Pre-allocate up to 8 X-Ray physics arrows
     for (let i = 0; i < 8; i++) {
       const arrow = new THREE.ArrowHelper(
         new THREE.Vector3(0, 1, 0),
@@ -81,7 +78,6 @@ export class SceneOverlays {
       this.xrayGroup.add(arrow);
     }
 
-    // Build translucent cyan ghost silhouette
     this.rebuildGhost('multirotor');
 
     this.root.add(
@@ -106,13 +102,12 @@ export class SceneOverlays {
       color: 0x22d3ee,
       transparent: true,
       opacity: 0.34,
-      wireframe: false,
       depthWrite: false,
     });
     const wire = new THREE.MeshBasicMaterial({
       color: 0x67e8f9,
       transparent: true,
-      opacity: 0.75,
+      opacity: 0.78,
       wireframe: true,
     });
     if (kind === 'multirotor') {
@@ -137,7 +132,6 @@ export class SceneOverlays {
     this.ghostGroup.visible = false;
   }
 
-  /** Update the dashed blue planned minimum-snap line. */
   setPlannedPolyline(pointsEnu: readonly Vec3[]): void {
     if (this.plannedLine) {
       this.root.remove(this.plannedLine);
@@ -153,8 +147,8 @@ export class SceneOverlays {
     });
     const geo = new THREE.BufferGeometry().setFromPoints(pts);
     const mat = new THREE.LineDashedMaterial({
-      color: 0x38bdf8,
-      dashSize: 0.9,
+      color: 0x0ea5e9,
+      dashSize: 1.0,
       gapSize: 0.45,
       transparent: true,
       opacity: 0.92,
@@ -165,12 +159,17 @@ export class SceneOverlays {
     this.root.add(line);
   }
 
-  /** Rebuild interactive waypoint markers & obstacle pylons. */
+  /**
+   * Rebuild waypoint markers & tapered air-race slalom pylons.
+   * Waypoint markers stay sleek and small during flight (never occluding the drone),
+   * and enlarge cleanly when `emphasizeWaypoints` is true (Plan view / edit tool active).
+   */
   setMissionMarkers(
     waypoints: readonly Waypoint[],
     obstacles: readonly Obstacle[],
     selectedWaypointId: string | null,
     terrainHeight: (x: number, y: number) => number,
+    emphasizeWaypoints: boolean,
   ): void {
     this.clearGroup(this.waypointGroup);
     this.clearGroup(this.obstacleGroup);
@@ -180,12 +179,15 @@ export class SceneOverlays {
       const [tx, ty, tz] = enuToThree(wp.position);
       const isSelected = wp.id === selectedWaypointId;
 
+      const radius = emphasizeWaypoints ? (isSelected ? 0.65 : 0.48) : isSelected ? 0.24 : 0.14;
       const sphere = new THREE.Mesh(
-        new THREE.SphereGeometry(isSelected ? 0.55 : 0.42, 16, 12),
+        new THREE.SphereGeometry(radius, 14, 10),
         new THREE.MeshStandardMaterial({
           color: isSelected ? 0xfacc15 : i === 0 ? 0x22c55e : 0x38bdf8,
           emissive: isSelected ? 0xca8a04 : i === 0 ? 0x15803d : 0x0284c7,
-          emissiveIntensity: 0.55,
+          emissiveIntensity: emphasizeWaypoints ? 0.7 : 0.45,
+          transparent: !emphasizeWaypoints,
+          opacity: emphasizeWaypoints ? 0.95 : 0.55,
           roughness: 0.3,
         }),
       );
@@ -193,21 +195,23 @@ export class SceneOverlays {
       sphere.userData = { waypointId: wp.id };
       this.waypointGroup.add(sphere);
 
-      // Vertical stem to ground so 3D altitude is easy to read
-      const gH = terrainHeight(wp.position[0], wp.position[1]);
-      if (ty > gH + 0.3) {
-        const stemGeo = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(tx, gH, tz),
-          new THREE.Vector3(tx, ty - 0.3, tz),
-        ]);
-        const stem = new THREE.Line(
-          stemGeo,
-          new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.3 }),
-        );
-        this.waypointGroup.add(stem);
+      if (emphasizeWaypoints) {
+        const gH = terrainHeight(wp.position[0], wp.position[1]);
+        if (ty > gH + 0.3) {
+          const stemGeo = new THREE.BufferGeometry().setFromPoints([
+            new THREE.Vector3(tx, gH, tz),
+            new THREE.Vector3(tx, ty - radius, tz),
+          ]);
+          const stem = new THREE.Line(
+            stemGeo,
+            new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.4 }),
+          );
+          this.waypointGroup.add(stem);
+        }
       }
     }
 
+    // Tapered air-race inflatable cones (Red Bull / MultiGP style)
     for (const obs of obstacles) {
       const h = obs.zMax - obs.zMin;
       const gH = terrainHeight(obs.centerXy[0], obs.centerXy[1]);
@@ -215,12 +219,11 @@ export class SceneOverlays {
       const [tx, , tz] = enuToThree([obs.centerXy[0], obs.centerXy[1], 0]);
 
       const pylon = new THREE.Mesh(
-        new THREE.CylinderGeometry(obs.radius * 0.85, obs.radius, h, 20),
+        new THREE.CylinderGeometry(obs.radius * 0.28, obs.radius * 0.88, h, 20),
         new THREE.MeshStandardMaterial({
-          color: 0xef4444,
-          emissive: 0x7f1d1d,
-          emissiveIntensity: 0.28,
+          color: 0xdc2626,
           roughness: 0.45,
+          metalness: 0.08,
         }),
       );
       pylon.position.set(tx, baseH + h * 0.5, tz);
@@ -228,13 +231,19 @@ export class SceneOverlays {
       pylon.receiveShadow = true;
       pylon.userData = { obstacleId: obs.id };
 
-      // White visibility band near top
       const band = new THREE.Mesh(
-        new THREE.CylinderGeometry(obs.radius * 0.89, obs.radius * 0.91, 0.7, 20),
-        new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.4 }),
+        new THREE.CylinderGeometry(obs.radius * 0.42, obs.radius * 0.49, 0.85, 20),
+        new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.38 }),
       );
-      band.position.set(tx, baseH + h * 0.75, tz);
-      this.obstacleGroup.add(pylon, band);
+      band.position.set(tx, baseH + h * 0.72, tz);
+
+      const baseCollar = new THREE.Mesh(
+        new THREE.CylinderGeometry(obs.radius * 0.96, obs.radius * 1.05, 0.32, 20),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 }),
+      );
+      baseCollar.position.set(tx, baseH + 0.16, tz);
+
+      this.obstacleGroup.add(pylon, band, baseCollar);
     }
   }
 
@@ -274,7 +283,6 @@ export class SceneOverlays {
       return;
     }
 
-    // Receding-horizon ribbon (NMPC / MPPI nominal)
     if (debug.plannedPathEnu && debug.plannedPathEnu.length >= 2) {
       const attr = this.nmpcLine.geometry.attributes.position as THREE.BufferAttribute;
       const arr = attr.array as Float32Array;
@@ -291,13 +299,12 @@ export class SceneOverlays {
       this.nmpcLine.geometry.setDrawRange(0, 0);
     }
 
-    // MPPI candidate trajectory ghost fan
     this.clearGroup(this.mppiGroup);
     if (debug.candidatePathsEnu && debug.candidatePathsEnu.length > 0) {
       const fanMat = new THREE.LineBasicMaterial({
         color: 0xc084fc,
         transparent: true,
-        opacity: 0.32,
+        opacity: 0.38,
       });
       for (const path of debug.candidatePathsEnu) {
         if (path.length < 2) continue;
@@ -310,7 +317,6 @@ export class SceneOverlays {
       }
     }
 
-    // L1 lookahead / desired thrust vector
     if (debug.vectorOriginEnu && debug.vectorTargetEnu) {
       const o = new THREE.Vector3(...enuToThree(debug.vectorOriginEnu));
       const t = new THREE.Vector3(...enuToThree(debug.vectorTargetEnu));
@@ -329,7 +335,6 @@ export class SceneOverlays {
     }
   }
 
-  /** X-Ray mode: render per-rotor thrust arrows or wing aero (Lift / Drag / Thrust / Wind) vectors. */
   updateXRayVectors(posEnu: Vec3, vectors: PhysicsVectors, enabled: boolean, visualScale: number): void {
     for (const a of this.xrayArrows) a.visible = false;
     if (!enabled) return;
@@ -352,7 +357,6 @@ export class SceneOverlays {
 
     if (vectors.rotorThrusts) {
       for (const rt of vectors.rotorThrusts) {
-        // Scale offset from CG by visualScale so arrows sit right on the rendered props
         const relOrigin: Vec3 = [
           posEnu[0] + (rt.originEnu[0] - posEnu[0]) * visualScale,
           posEnu[1] + (rt.originEnu[1] - posEnu[1]) * visualScale,
@@ -364,7 +368,6 @@ export class SceneOverlays {
       return;
     }
 
-    // Fixed-wing aero vectors (Lift = cyan, Drag = red, Thrust = orange, Rel Wind = white)
     if (vectors.liftEnu) setArrow(posEnu, vectors.liftEnu, 0.45, 0x38bdf8);
     if (vectors.dragEnu) setArrow(posEnu, vectors.dragEnu, 0.85, 0xef4444);
     if (vectors.thrustEnu) setArrow(posEnu, vectors.thrustEnu, 0.75, 0xf97316);

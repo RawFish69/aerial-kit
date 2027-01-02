@@ -245,7 +245,9 @@ export function App() {
 
       if (targetSpec.kind === 'multirotor') {
         const plant = new MultirotorPlant(targetSpec as MultirotorSpec);
-        plant.reset(startPos, yaw, [0, 0, 0]);
+        // Start closed-loop flights moving smoothly at initial trajectory velocity
+        const initVel: Vec3 = targetMission.closedLoop ? startRef.velocity : [0, 0, 0];
+        plant.reset(startPos, yaw, initVel);
         plantRef.current = plant;
       } else {
         const wingSpec = targetSpec as FixedWingSpec;
@@ -259,6 +261,7 @@ export function App() {
       keyboardRef.current.resetThrottle(targetSpec.kind === 'fixed_wing');
       ghostRef.current.startNewRun();
       viewportRef.current?.clearTrail();
+      viewportRef.current?.snapCamera();
       stateRefs.current.nextGateIdx = 0;
       stateRefs.current.lapStartT = 0;
       stateRefs.current.lastDebug = undefined;
@@ -349,9 +352,10 @@ export function App() {
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return;
+    const emphasize = cameraMode === 'plan' || editTool !== 'none';
     vp.setPlannedPolyline(trajectory.samplePolyline(180));
-    vp.setMissionMarkers(mission.waypoints, mission.obstacles, selectedWaypointId);
-  }, [trajectory, mission.waypoints, mission.obstacles, selectedWaypointId]);
+    vp.setMissionMarkers(mission.waypoints, mission.obstacles, selectedWaypointId, emphasize);
+  }, [trajectory, mission.waypoints, mission.obstacles, selectedWaypointId, cameraMode, editTool]);
 
   // Sync camera mode & edit tool into viewport
   useEffect(() => {

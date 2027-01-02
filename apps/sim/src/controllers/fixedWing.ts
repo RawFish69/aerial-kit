@@ -156,10 +156,14 @@ export class FixedWingL1TecsController implements FlightController {
       kpPitch,
       spec.envelope.trimThrottleN * (0.8 + 0.35 * loadFactor),
       totalMaxT,
-      26 * DEG2RAD,
+      16 * DEG2RAD,
     );
 
-    const pitchDes = clamp(alphaTrim + pitchRad, -22 * DEG2RAD, 28 * DEG2RAD);
+    // AoA envelope protection: keep commanded pitch within safe pre-stall margin above current flight-path angle
+    const horizSpd = Math.hypot(state.velocity[0], state.velocity[1]);
+    const gamma = Math.atan2(state.velocity[2], Math.max(2.0, horizSpd));
+    const maxSafePitch = gamma + spec.aero.alphaStallRad * 0.72;
+    const pitchDes = clamp(alphaTrim + pitchRad, -18 * DEG2RAD, Math.min(22 * DEG2RAD, maxSafePitch));
     // Elevon pitch trim feed-forward cancels static stability Cm_alpha * alphaTrim
     const elevTrim = clamp(
       -(spec.aero.cm0 + spec.aero.cmAlpha * alphaTrim) / Math.max(0.05, spec.aero.cmDeltaE),

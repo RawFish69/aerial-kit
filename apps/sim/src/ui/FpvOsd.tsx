@@ -118,6 +118,13 @@ export function FpvOsd({
         </div>
       )}
 
+      {/* Subtle camera & control hint */}
+      {cameraMode !== 'fpv' && (
+        <div className="camera-hint">
+          Drag: Orbit · Scroll: Zoom · Dbl-Click: Recenter
+        </div>
+      )}
+
       {/* Compact Bottom Telemetry Bar */}
       <div className="telemetry-bar">
         <div className="telem-item">
