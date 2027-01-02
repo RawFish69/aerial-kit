@@ -17,7 +17,7 @@ OUT=ci-report
 ONLY=""
 CROSS="${CROSS:-arm-none-eabi-}"
 
-STAGE_NAMES="host test estimator-oracle attitude-kinematics config-policy config-recycle timing boards contract proto-test sanitize image"
+STAGE_NAMES="host test estimator-oracle attitude-kinematics config-policy config-recycle timing boards contract proto-test sanitize image image-weact image-artery"
 GROUP_suite="host test estimator-oracle attitude-kinematics config-policy config-recycle timing boards contract"
 GROUP_protocol="proto-test"
 
@@ -89,6 +89,8 @@ stage contract "units and record layouts shared with other code" "python3" make 
 stage proto-test "the protocol clients against the simulated firmware" "python3" make proto-test
 stage sanitize "the same under asan and ubsan" "cc" make sanitize
 stage image "the Feather F405 image, its check and its size" "${CROSS}gcc" make CROSS="$CROSS" all check image-report
+stage image-weact "the AERIALKIT_F405 image and its check" "${CROSS}gcc" make CROSS="$CROSS" BOARD=AERIALKIT_F405 all check
+stage image-artery "the AERIALKIT_GHF435 image and its check" "${CROSS}gcc" make CROSS="$CROSS" BOARD=AERIALKIT_GHF435 all check
 
 {
     echo "ran:     ${passed# }"

@@ -148,7 +148,7 @@ jobs:
           make -C firmware sil fuzz checks proto-test attitude-kinematics
 
   image:
-    name: Feather F405 build and image check
+    name: ARM builds and image checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -165,3 +165,11 @@ jobs:
       # The longest resolved call chain, with room left on the stack.
       - name: Stack use
         run: firmware/scripts/check-stack.sh --limit 12288
+      - name: AERIALKIT_F405 build, image check and stack use
+        run: |
+          make -C firmware -j4 BOARD=AERIALKIT_F405 all check
+          BOARD=AERIALKIT_F405 firmware/scripts/check-stack.sh --limit 12288
+      - name: AERIALKIT_GHF435 build, image check and stack use
+        run: |
+          make -C firmware -j4 BOARD=AERIALKIT_GHF435 all check
+          BOARD=AERIALKIT_GHF435 firmware/scripts/check-stack.sh --limit 12288

@@ -113,6 +113,8 @@ describes the public tree; the rest of this page is historical.
 | `proto-test` | `make proto-test` | `cc`, `python3` | the protocol clients against the simulated firmware |
 | `sanitize` | `make sanitize` | `cc`, `python3` | the suite and the client stage under asan and ubsan |
 | `image` | `make all check image-report` | the ARM toolchain | the Feather F405 image, reported as not run without its toolchain |
+| `image-weact` | `make BOARD=AERIALKIT_F405 all check` | the ARM toolchain | the same part, the other board file |
+| `image-artery` | `make BOARD=AERIALKIT_GHF435 all check` | the ARM toolchain | the AT32F435 port and its linker script |
 
 Some simulator sessions are marked as known failures in `scripts/sil.sh` and
 are reported as `KNOWN`, not as passes.

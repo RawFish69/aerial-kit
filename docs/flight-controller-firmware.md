@@ -26,6 +26,18 @@ make check
 
 The default is `FEATHER_F405`, part `stm32f405rg`. Images are written to `build/feather/`. An absolute `CROSS` prefix can select the compiler; add its directory to PATH for symbol checks. Use separate output directories for compile-time variants.
 
+## AERIALKIT_F405 and AERIALKIT_GHF435
+
+The same toolchain and commands, naming the board:
+
+```sh
+cd firmware
+make BOARD=AERIALKIT_F405 all check
+make BOARD=AERIALKIT_GHF435 all check
+```
+
+Images are written to `build/f405/` and `build/ghf435/`. Neither board offers bidirectional DShot.
+
 ## ESP32
 
 Install ESP-IDF and activate it by sourcing its `export.sh`:
@@ -45,7 +57,7 @@ idf.py -B build-wifi -DSDKCONFIG=build-wifi/sdkconfig \
 
 Configure credentials through the parameter interface. Never commit credentials into a board definition or sdkconfig.
 
-The C3, S2 and S3 build the same way, each in its own build directory:
+The C3 and S3 build the same way, each in its own build directory:
 
 ```sh
 idf.py -B build-s3 -DAK_BOARD=ESP32S3DEV -DSDKCONFIG=build-s3/sdkconfig \

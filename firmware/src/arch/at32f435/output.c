@@ -117,8 +117,10 @@ void ak_output_init(void)
 
     AK_TMR_DIV(TMR2_BASE) = (AK_TIMER_HZ / AK_SERVO_TICK_HZ) - 1u;
     AK_TMR_PR(TMR2_BASE) = AK_SERVO_PERIOD_US - 1u;
-    AK_TMR_C1DT(TMR2_BASE) = AK_SERVO_CENTER_US;
-    AK_TMR_C2DT(TMR2_BASE) = AK_SERVO_CENTER_US;
+    /* No pulse until the first ak_output_write(), which carries the trim: 1500
+     * here would throw a servo trimmed far from it on every power-up. */
+    AK_TMR_C1DT(TMR2_BASE) = 0u;
+    AK_TMR_C2DT(TMR2_BASE) = 0u;
     pwm_channel(TMR2_BASE, 1u);
     pwm_channel(TMR2_BASE, 2u);
     AK_TMR_CCE(TMR2_BASE) |= AK_TMR_CCE_C1EN | AK_TMR_CCE_C2EN;
