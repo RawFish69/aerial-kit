@@ -14,9 +14,9 @@ role: fpv
 style: cad_meshes
 
 cad:
-  urdf: ros2_ws/src/sim_gazebo/models/lr_drone_urdf/lr_drone_urdf.urdf
-  alignment: ros2_ws/src/sim_gazebo/models/lr_drone_urdf/lr_drone_alignment.yaml
-  mesh_dir: ros2_ws/src/sim_gazebo/models/lr_drone_urdf/meshes
+  urdf: assets/meshes/lr_drone_urdf/lr_drone_urdf.urdf
+  alignment: assets/meshes/lr_drone_urdf/lr_drone_alignment.yaml
+  mesh_dir: assets/meshes/lr_drone_urdf/meshes
   mesh_scale: 0.001
   frame_link: frame
   frame_mesh: frame.stl

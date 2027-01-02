@@ -89,7 +89,7 @@ attitude, barometric altitude, and GPS position.*
 
 - **Controller** - standalone Python and ROS 2 control: PID, LQR, MPC, constrained MPC and MPPI, plus L1/TECS for fixed wing. The [`uav_control`](ros2_ws/src/uav_control/README.md) ROS 2 package flies missions with the constrained MPC or MPPI.
 - **Planner** - straight, A*, RRT, RRT* and Dubins paths with shared terrain models.
-- **Simulator** - Python simulation without ROS, plus ROS 2 fast, Gazebo and MuJoCo backends: FPV, micro long-range, research hex/octo multirotors and twin/single-motor flying wings, flyable autonomously or by keyboard.
+- **Simulator** - Python simulation without ROS, plus interactive browser 6-DOF sim (`/sim/`) and ROS 2 fast and MuJoCo backends: FPV, micro long-range, research hex/octo multirotors and twin/single-motor flying wings, flyable autonomously or by keyboard.
 - **AK Firmware** - custom C flight controller with a portable control core, host SIL suite and image checks for STM32F405 (`FEATHER_F405`, `AERIALKIT_F405`), AT32F435 (`AERIALKIT_GHF435`) and ESP32 (`ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`); build/check-verified with partial bench checks (`AERIALKIT_F405` clock/USB, `AERIALKIT_GHF435` receiver/GPS/IMU), not yet flight-tested on real hardware.
 - **AerialKit 2.4GHz LoRa Transceiver** - custom ESP32-S3 + SX1280 + RFX2401C USB transceiver running ExpressLRS today and built to support AerialKit protocols.
 - **Airframe assets** - ready-to-use URDFs and compact simulation meshes (`.obj`/`.mtl` + textures) for **AK Q5 Mk1**, **AK W2 Mk1**, and **AK W1 Mk1** in [`assets/`](assets/), free to use under the MIT license (credit to Aerial Kit appreciated).

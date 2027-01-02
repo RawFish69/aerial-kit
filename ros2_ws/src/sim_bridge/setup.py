@@ -20,20 +20,16 @@ setup(
     zip_safe=True,
     maintainer='Maintainer',
     maintainer_email='maintainer@example.com',
-    description='Simulation backend adapters for Gazebo and fast sim',
+    description='Simulation backend adapters for MuJoCo and fast sim',
     license='MIT',
     tests_require=['pytest'],
     entry_points={
         'console_scripts': [
-            'gazebo_backend_adapter_node = sim_bridge.gazebo_backend_adapter_node:main',
             'fastsim_backend_adapter_node = sim_bridge.fastsim_backend_adapter_node:main',
             'fixedwing_backend_adapter_node = sim_bridge.fixedwing_backend_adapter_node:main',
             'multirotor_backend_adapter_node = sim_bridge.multirotor_backend_adapter_node:main',
             'swarm_backend_adapter_node = sim_bridge.swarm_backend_adapter_node:main',
             'swarm_formation_node = sim_bridge.swarm_formation_node:main',
-            'gazebo_fixedwing_pose_node = sim_bridge.gazebo_fixedwing_pose_node:main',
-            'gazebo_multirotor_pose_node = sim_bridge.gazebo_multirotor_pose_node:main',
-            'gz_smoke_cmd_node = sim_bridge.gz_smoke_cmd_node:main',
         ],
     },
 )

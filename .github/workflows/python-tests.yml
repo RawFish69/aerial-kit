@@ -48,35 +48,15 @@ jobs:
           python -m pip install -e ".[sim]" pytest
       - name: sim_py tests
         run: python -m pytest sim_py/tests -q
+      - name: Core SDK, comms, CLI, and estimation tests
+        run: python -m pytest tests -q
+      - name: Protocol vectors
+        run: python protocols/check_vectors.py
       - name: Firmware example tests
         working-directory: examples/firmware
         run: python -m pytest test_examples.py -q
-      - name: ELRS USB TX Rev A3 dual-role firmware host tests
+      - name: AerialKit 2.4GHz LoRa Transceiver host tests
         run: python -m pytest firmware/elrs-usb-tx-rev-a3/tests -q -rs
-      - name: Controller benchmark harness
-        run: python -m pytest tests/test_benchmarks.py -q
-      - name: CRSF barometer codec
-        run: python -m pytest tests/test_crsf_barometer.py -q
-      - name: Protocol vectors
-        run: python protocols/check_vectors.py
-      - name: Shared communications transports
-        run: python -m pytest tests/test_comms_transports.py -q
-      - name: Communications CLI and radio bench
-        run: python -m pytest tests/test_ak_cli.py tests/test_comms_cli.py tests/test_crsf_bench.py -q
-      - name: MAVLink framing, transforms and opt-in client
-        run: python -m pytest tests/test_mavlink_client.py -q
-      - name: CRSF radio and parameters
-        run: python -m pytest tests/test_crsf_radio.py -q
-      - name: AKP segmentation over CRSF and the firmware receiver route
-        run: python -m pytest tests/test_crsf_akp_tunnel.py -q
-      - name: MSP read-only client and fake board
-        run: python -m pytest tests/test_msp.py -q
-      - name: AKP typed client and host firmware
-        run: python -m pytest tests/test_akp_client.py tests/test_akp_host.py -q
-      - name: Protocol vector compatibility
-        run: python -m pytest tests/test_protocol_vectors.py -q
-      - name: Doctor, keyboard teleop and UID binding tool
-        run: python -m pytest tests/test_doctor.py tests/test_comms_teleop.py tests/test_verify_uid_binding.py -q
 
   ros-packages:
     name: ROS 2 package logic (no ROS)
@@ -93,26 +73,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           python -m pip install -e ".[sim]" pytest
-      # Each package is run from its own directory, which is how its tests
-      # import the package without a colcon build.
-      - name: air_unit
-        working-directory: ros2_ws/src/air_unit
-        run: python -m pytest test -q
-      - name: hw_bridge
-        working-directory: ros2_ws/src/hw_bridge
-        run: python -m pytest test -q
-      - name: mavlink_bridge
-        working-directory: ros2_ws/src/mavlink_bridge
-        run: python -m pytest test -q
-      - name: uav_control
-        working-directory: ros2_ws/src/uav_control
-        run: python -m pytest test -q
-      - name: uav_algorithms
-        working-directory: ros2_ws/src/uav_algorithms
-        run: python -m pytest test -q
-      - name: sim_gazebo
-        working-directory: ros2_ws/src/sim_gazebo
-        run: python -m pytest test -q
+      # Each active package is run from its own directory without colcon.
+      - name: Active ROS 2 pure-Python package tests
+        run: |
+          for pkg in air_unit ground_station hw_bridge mavlink_bridge planner terrain_generator uav_algorithms uav_control; do
+            echo "=== $pkg ==="
+            (cd "ros2_ws/src/$pkg" && python -m pytest test -q)
+          done
 
   distribution:
     name: clean install and wheel contents
