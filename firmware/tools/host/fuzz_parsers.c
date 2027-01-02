@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include "ak_crsf.h"
+#include "ak_crsf_tunnel.h"
 #include "ak_gps.h"
 #include "ak_params.h"
 #include "ak_proto.h"
@@ -247,6 +248,375 @@ static unsigned io_log_record(void *ctx, uint8_t source, uint16_t index,
     (void)out;
     (void)capacity;
     return 0u;
+}
+
+static unsigned tunnel_replies;
+static uint8_t tunnel_last_frame[AK_CRSF_MAX_FRAME];
+static unsigned tunnel_last_len;
+
+static void tunnel_send(void *ctx, const uint8_t *frame, unsigned length)
+{
+    (void)ctx;
+    tunnel_replies++;
+    if (length <= sizeof tunnel_last_frame) {
+        memcpy(tunnel_last_frame, frame, length);
+        tunnel_last_len = length;
+    }
+}
+
+static unsigned proto_valid_raw(uint8_t *frame, uint8_t version, uint8_t command,
+                                const uint8_t *payload, unsigned length)
+{
+    uint16_t crc;
+
+    frame[0] = AK_PROTO_SYNC1;
+    frame[1] = AK_PROTO_SYNC2;
+    frame[2] = version;
+    frame[3] = command;
+    frame[4] = (uint8_t)length;
+    for (unsigned i = 0; i < length; i++) {
+        frame[5u + i] = payload[i];
+    }
+    crc = ak_proto_crc16(&frame[2], 3u + length);
+    frame[5u + length] = (uint8_t)(crc & 0xFFu);
+    frame[6u + length] = (uint8_t)(crc >> 8);
+    return 7u + length;
+}
+
+static unsigned crsf_link_stats_frame(uint8_t *frame)
+{
+    frame[0] = 0xC8;
+    frame[1] = 2u + AK_CRSF_LINK_STATS_BYTES;
+    frame[2] = AK_CRSF_TYPE_LINK_STATISTICS;
+    for (unsigned i = 0; i < AK_CRSF_LINK_STATS_BYTES; i++) {
+        frame[3u + i] = (uint8_t)(i + 1u);
+    }
+    frame[3u + AK_CRSF_LINK_STATS_BYTES] =
+        ak_crsf_crc8(&frame[2], 1u + AK_CRSF_LINK_STATS_BYTES);
+    return 4u + AK_CRSF_LINK_STATS_BYTES;
+}
+
+static unsigned crsf_msp_request(uint8_t *frame, const uint8_t *segment,
+                                 unsigned seg_len)
+{
+    unsigned total = 13u + seg_len;
+    frame[0] = 0xC8u;
+    frame[1] = (uint8_t)(total - 2u);
+    frame[2] = AK_CRSF_TYPE_MSP_REQUEST;
+    frame[3] = 0xC8u;
+    frame[4] = 0xEAu;
+    frame[5] = 0x50u;
+    frame[6] = 0u;
+    frame[7] = AK_CRSF_TUNNEL_MSP_FUNCTION;
+    frame[8] = 0u;
+    frame[9] = (uint8_t)seg_len;
+    frame[10] = 0u;
+    if (seg_len > 0u) {
+        memcpy(&frame[11], segment, seg_len);
+    }
+    frame[11u + seg_len] = ak_crsf_crc8(&frame[6], (uint8_t)(seg_len + 5u));
+    frame[12u + seg_len] = ak_crsf_crc8(&frame[2], (uint8_t)(total - 3u));
+    return total;
+}
+
+static unsigned crsf_msp_write(uint8_t *frame, const uint8_t *segment,
+                               unsigned seg_len)
+{
+    unsigned msp_len = 1u + seg_len;
+    unsigned total = msp_len + 9u;
+    frame[0] = 0xC8u;
+    frame[1] = (uint8_t)(total - 2u);
+    frame[2] = AK_CRSF_TYPE_MSP_WRITE;
+    frame[3] = 0xC8u;
+    frame[4] = 0xEAu;
+    frame[5] = 0x30u;
+    frame[6] = (uint8_t)msp_len;
+    frame[7] = AK_CRSF_TUNNEL_MSP_FUNCTION;
+    if (seg_len > 0u) {
+        memcpy(&frame[8], segment, seg_len);
+    }
+    frame[8u + seg_len] = ak_crsf_crc8(&frame[6], (uint8_t)(msp_len + 1u));
+    frame[9u + seg_len] = ak_crsf_crc8(&frame[2], (uint8_t)(total - 3u));
+    return total;
+}
+
+static void run_adversarial_vectors(const ak_proto_io_t *io)
+{
+    static uint8_t frame[300];
+    static uint8_t good[128];
+    static uint8_t response[AK_PROTO_FRAME_MAX];
+
+    /* 1. CRSF: bogus lengths, every truncation point, gap recovery, link stats
+     * isolation, ping handling, and back-to-back valid frames. */
+    {
+        static const uint8_t bad_lens[] = {0u, 1u, 2u, 3u, 62u, 63u, 64u, 255u};
+        unsigned good_len = crsf_frame(good, 992u);
+        ak_crsf_t crsf;
+        ak_rc_input_t in;
+
+        for (unsigned i = 0; i < sizeof bad_lens; i++) {
+            int got = 0;
+            ak_crsf_init(&crsf);
+            memset(&in, 0, sizeof in);
+            (void)ak_crsf_feed(&crsf, 0xC8u, &in, 10u);
+            (void)ak_crsf_feed(&crsf, bad_lens[i], &in, 10u);
+            for (unsigned j = 0; j < good_len; j++) {
+                got |= ak_crsf_feed(&crsf, good[j], &in, 20u + j);
+            }
+            check(got == 1 && in.channel[0] == 992u,
+                  "crsf-adv: recovers after bogus length byte", i);
+        }
+
+        for (unsigned cut = 1u; cut < good_len; cut++) {
+            int got = 0;
+            ak_crsf_init(&crsf);
+            memset(&in, 0, sizeof in);
+            for (unsigned j = 0; j < cut; j++) {
+                (void)ak_crsf_feed(&crsf, good[j], &in, 10u);
+            }
+            /* Past AK_CRSF_GAP_MS, parser must drop the truncated frame. */
+            for (unsigned j = 0; j < good_len; j++) {
+                got |= ak_crsf_feed(&crsf, good[j], &in, 10u + AK_CRSF_GAP_MS + 2u);
+            }
+            check(got == 1 && in.channel[0] == 992u,
+                  "crsf-adv: recovers from truncation after gap timeout", cut);
+        }
+
+        ak_crsf_init(&crsf);
+        memset(&in, 0, sizeof in);
+        unsigned ls_len = crsf_link_stats_frame(frame);
+        int ls_rc = 0;
+        for (unsigned j = 0; j < ls_len; j++) {
+            ls_rc |= ak_crsf_feed(&crsf, frame[j], &in, 500u);
+        }
+        check(ls_rc == 0 && !in.valid && in.last_update_ms == 0u &&
+                  crsf.stats_frames == 1u,
+              "crsf-adv: link stats never masquerade as RC frame", 0u);
+
+        int b2b = 0;
+        for (unsigned k = 0; k < 2u; k++) {
+            unsigned len = crsf_frame(frame, (uint16_t)(800u + k * 200u));
+            for (unsigned j = 0; j < len; j++) {
+                b2b += ak_crsf_feed(&crsf, frame[j], &in, 501u);
+            }
+        }
+        check(b2b == 2 && in.channel[0] == 1000u,
+              "crsf-adv: back-to-back valid frames both decode", 0u);
+    }
+
+    /* 2. CRSF tunnel: oversized (> AK_CRSF_MAX_FRAME) frames, bad total/seq/
+     * flags/conflict duplicates, then valid tunneled STATUS round-trip. */
+    {
+        ak_proto_t proto;
+        ak_crsf_tunnel_t tunnel;
+        ak_proto_init(&proto);
+        ak_crsf_tunnel_init(&tunnel, &proto, io, tunnel_send, 0);
+        tunnel_replies = 0u;
+
+        /* Crafted MSP_REQUEST claiming msp_length=256 (total=269 > 64) must
+         * be rejected without uint8 CRC-length wrap or OOB read. */
+        memset(frame, 0, sizeof frame);
+        frame[0] = 0xC8u;
+        frame[1] = 0xFFu;
+        frame[2] = AK_CRSF_TYPE_MSP_REQUEST;
+        frame[5] = 0x50u;
+        frame[7] = AK_CRSF_TUNNEL_MSP_FUNCTION;
+        frame[9] = 0x00u;
+        frame[10] = 0x01u; /* msp_length = 256 */
+        check(ak_crsf_tunnel_feed_frame(&tunnel, frame, 269u, 100u) == 0,
+              "tunnel-adv: rejects oversized frame past AK_CRSF_MAX_FRAME", 0u);
+
+        /* total == 0, total > buffer, sequence == 63, bad magic, conflict. */
+        uint8_t seg[8];
+        seg[0] = AK_CRSF_TUNNEL_MAGIC;
+        seg[1] = 1u;
+        seg[2] = 0xC0u; /* first + last, seq 0 */
+        seg[3] = 0u;
+        seg[4] = 0u;    /* total = 0 */
+        unsigned flen = crsf_msp_request(frame, seg, 5u);
+        (void)ak_crsf_tunnel_feed_frame(&tunnel, frame, flen, 100u);
+        seg[3] = 0xFFu;
+        seg[4] = 0xFFu; /* total = 65535 > buffer */
+        flen = crsf_msp_request(frame, seg, 5u);
+        (void)ak_crsf_tunnel_feed_frame(&tunnel, frame, flen, 101u);
+        seg[2] = 0x3Fu; /* seq = 63 */
+        seg[3] = 0u;
+        seg[4] = 7u;
+        seg[5] = 0xAAu;
+        flen = crsf_msp_write(frame, seg, 6u);
+        (void)ak_crsf_tunnel_feed_frame(&tunnel, frame, flen, 102u);
+        seg[0] = 0x00u; /* bad magic */
+        seg[2] = 0x40u;
+        flen = crsf_msp_request(frame, seg, 8u);
+        (void)ak_crsf_tunnel_feed_frame(&tunnel, frame, flen, 103u);
+
+        /* Start valid session then inject conflicting duplicate seq 0 (without
+         * the START flag 0x40, since START intentionally begins a retry). */
+        seg[0] = AK_CRSF_TUNNEL_MAGIC;
+        seg[1] = 9u;
+        seg[2] = 0x40u;
+        seg[3] = 0u;
+        seg[4] = 7u;
+        seg[5] = 0xAAu; seg[6] = 0x55u; seg[7] = 0x01u;
+        flen = crsf_msp_request(frame, seg, 8u);
+        (void)ak_crsf_tunnel_feed_frame(&tunnel, frame, flen, 104u);
+        seg[2] = 0x00u;
+        seg[5] = 0x00u;
+        flen = crsf_msp_request(frame, seg, 8u);
+        (void)ak_crsf_tunnel_feed_frame(&tunnel, frame, flen, 105u);
+        check(tunnel.errors >= 5u && tunnel_replies == 0u,
+              "tunnel-adv: rejects invalid/conflicting segments", tunnel.errors);
+
+        /* Valid multi-segment STATUS request: start with seq 0, then deliver
+         * seq 2 and seq 1 out of order (mixing MSP_REQUEST and MSP_WRITE). */
+        static const int seq_order[3] = {0, 2, 1};
+        unsigned req_len = proto_frame(good, AK_PROTO_CMD_STATUS);
+        for (unsigned idx = 0u; idx < 3u; idx++) {
+            int s = seq_order[idx];
+            unsigned off = (unsigned)s * AK_CRSF_TUNNEL_UPLINK_CHUNK;
+            unsigned chunk = req_len - off;
+            if (chunk > AK_CRSF_TUNNEL_UPLINK_CHUNK) {
+                chunk = AK_CRSF_TUNNEL_UPLINK_CHUNK;
+            }
+            seg[0] = AK_CRSF_TUNNEL_MAGIC;
+            seg[1] = 2u;
+            seg[2] = (uint8_t)(s | (s == 0 ? 0x40 : 0) | (s == 2 ? 0x80 : 0));
+            seg[3] = (uint8_t)(req_len >> 8);
+            seg[4] = (uint8_t)req_len;
+            memcpy(&seg[5], &good[off], chunk);
+            flen = (s & 1) ? crsf_msp_write(frame, seg, 5u + chunk)
+                           : crsf_msp_request(frame, seg, 5u + chunk);
+            (void)ak_crsf_tunnel_feed_frame(&tunnel, frame, flen, 110u);
+        }
+        check(tunnel_replies >= 1u && tunnel_last_len <= AK_CRSF_MAX_FRAME,
+              "tunnel-adv: recovers and answers out-of-order valid request",
+              tunnel_replies);
+    }
+
+    /* 3. AKP: overlapping sync, bad lengths & STATE_DRAIN idle check, wrong
+     * version, truncation at every byte offset, all commands 0x00..0xFF, and
+     * adversarial PARAM_SET payloads (nan/inf/embedded NUL/overlong). */
+    {
+        ak_proto_t proto;
+        unsigned good_len = proto_frame(good, AK_PROTO_CMD_STATUS);
+
+        /* Overlapping sync AA AA 55 and AA 55 AA 55. */
+        ak_proto_init(&proto);
+        unsigned got = 0u;
+        (void)ak_proto_feed(&proto, io, 0xAAu, 10u, response, sizeof response);
+        for (unsigned j = 0; j < good_len; j++) {
+            got |= ak_proto_feed(&proto, io, good[j], 10u, response,
+                                 sizeof response);
+        }
+        check(got > 0u && response[3] == (AK_PROTO_CMD_STATUS | AK_PROTO_RESPONSE_BIT),
+              "proto-adv: decodes after AA AA 55 prefix", 0u);
+
+        ak_proto_init(&proto);
+        got = 0u;
+        (void)ak_proto_feed(&proto, io, 0xAAu, 10u, response, sizeof response);
+        (void)ak_proto_feed(&proto, io, 0x55u, 10u, response, sizeof response);
+        for (unsigned j = 0; j < good_len; j++) {
+            got |= ak_proto_feed(&proto, io, good[j], 10u, response,
+                                 sizeof response);
+        }
+        /* Wait: after AA 55, the next AA 55 01 05 00 is read as body bytes
+         * unless the length byte exceeds max; after gap, next frame works. */
+        got = 0u;
+        for (unsigned j = 0; j < good_len; j++) {
+            got |= ak_proto_feed(&proto, io, good[j], 10u + AK_PROTO_GAP_MS + 5u,
+                                 response, sizeof response);
+        }
+        check(got > 0u, "proto-adv: recovers after false AA 55 prefix on gap", 0u);
+
+        /* Over-length enters STATE_DRAIN (not idle until gap) and resyncs. */
+        static const uint8_t over_lens[] = {AK_PROTO_MAX_PAYLOAD + 1u, 0xFEu, 0xFFu};
+        for (unsigned i = 0; i < sizeof over_lens; i++) {
+            ak_proto_init(&proto);
+            (void)ak_proto_feed(&proto, io, AK_PROTO_SYNC1, 10u, response, sizeof response);
+            (void)ak_proto_feed(&proto, io, AK_PROTO_SYNC2, 10u, response, sizeof response);
+            (void)ak_proto_feed(&proto, io, AK_PROTO_VERSION, 10u, response, sizeof response);
+            (void)ak_proto_feed(&proto, io, AK_PROTO_CMD_STATUS, 10u, response, sizeof response);
+            (void)ak_proto_feed(&proto, io, over_lens[i], 10u, response, sizeof response);
+            check(!ak_proto_idle_at(&proto, 10u) &&
+                      ak_proto_idle_at(&proto, 10u + AK_PROTO_GAP_MS + 1u),
+                  "proto-adv: over-length enters drain until gap", i);
+            got = 0u;
+            for (unsigned j = 0; j < good_len; j++) {
+                got |= ak_proto_feed(&proto, io, good[j], 11u, response,
+                                     sizeof response);
+            }
+            check(got > 0u, "proto-adv: resyncs immediately inside drain", i);
+        }
+
+        /* Every truncation point recovers after gap timeout. */
+        for (unsigned cut = 1u; cut < good_len; cut++) {
+            ak_proto_init(&proto);
+            for (unsigned j = 0; j < cut; j++) {
+                (void)ak_proto_feed(&proto, io, good[j], 10u, response,
+                                    sizeof response);
+            }
+            got = 0u;
+            for (unsigned j = 0; j < good_len; j++) {
+                got |= ak_proto_feed(&proto, io, good[j],
+                                     10u + AK_PROTO_GAP_MS + 2u, response,
+                                     sizeof response);
+            }
+            check(got > 0u, "proto-adv: recovers from truncation after gap", cut);
+        }
+
+        /* Every command 0x00..0xFF and wrong versions. */
+        for (unsigned cmd = 0; cmd < 256u; cmd++) {
+            ak_proto_init(&proto);
+            unsigned len = proto_valid_raw(frame, AK_PROTO_VERSION,
+                                           (uint8_t)cmd, 0, 0u);
+            got = 0u;
+            for (unsigned j = 0; j < len; j++) {
+                got |= ak_proto_feed(&proto, io, frame[j], 20u, response,
+                                     sizeof response);
+            }
+            check(got >= 7u && got <= AK_PROTO_FRAME_MAX &&
+                      got == 7u + response[4] &&
+                      (response[3] & AK_PROTO_RESPONSE_BIT) != 0u,
+                  "proto-adv: reply invariant holds for all opcodes", cmd);
+            uint16_t crc = ak_proto_crc16(&response[2], 3u + response[4]);
+            check(got >= 7u && response[got - 2u] == (uint8_t)(crc & 0xFFu) &&
+                      response[got - 1u] == (uint8_t)(crc >> 8),
+                  "proto-adv: reply crc valid for all opcodes", cmd);
+        }
+
+        /* Adversarial PARAM_SET payloads against float, int, and text. */
+        static const char *const bad_vals[] = {
+            "nan", "-nan", "inf", "-inf", "1e300", "-1e300", "999999999999",
+            "", "a\0b", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        };
+        static const unsigned bad_val_lens[] = {
+            3u, 4u, 3u, 4u, 5u, 6u, 12u, 0u, 3u, 64u
+        };
+        for (unsigned param = 0; param < 3u; param++) {
+            for (unsigned v = 0; v < sizeof bad_val_lens / sizeof bad_val_lens[0]; v++) {
+                uint8_t payload[AK_PROTO_MAX_PAYLOAD];
+                unsigned plen = bad_val_lens[v];
+                if (plen > AK_PROTO_MAX_PAYLOAD - 1u) {
+                    plen = AK_PROTO_MAX_PAYLOAD - 1u;
+                }
+                payload[0] = (uint8_t)param;
+                if (plen > 0u) {
+                    memcpy(&payload[1], bad_vals[v], plen);
+                }
+                ak_proto_init(&proto);
+                unsigned len = proto_valid_frame(frame, AK_PROTO_CMD_PARAM_SET,
+                                                 payload, 1u + plen);
+                got = 0u;
+                for (unsigned j = 0; j < len; j++) {
+                    got |= ak_proto_feed(&proto, io, frame[j], 30u, response,
+                                         sizeof response);
+                }
+                check(got >= 7u && got <= AK_PROTO_FRAME_MAX &&
+                          got == 7u + response[4],
+                      "proto-adv: PARAM_SET survives hostile payload", param * 100u + v);
+            }
+        }
+    }
 }
 
 int main(int argc, char **argv)
@@ -532,9 +902,37 @@ int main(int argc, char **argv)
                       "crsf: a whole-payload unpack stays inside 11 bits", it);
             }
         }
+
+        /* Also throw raw and damaged frames at ak_crsf_tunnel_feed_frame. */
+        {
+            ak_proto_t tproto;
+            ak_crsf_tunnel_t tunnel;
+            unsigned tlen = rng() % 96u; /* intentionally crosses 64-byte max */
+
+            ak_proto_init(&tproto);
+            ak_crsf_tunnel_init(&tunnel, &tproto, &io, tunnel_send, 0);
+            (void)ak_crsf_tunnel_feed_frame(&tunnel, garbage, tlen, 6000u);
+            if (n >= 16u) {
+                uint8_t seg[8];
+                seg[0] = AK_CRSF_TUNNEL_MAGIC;
+                seg[1] = (uint8_t)rng();
+                seg[2] = (uint8_t)rng();
+                seg[3] = (uint8_t)rng();
+                seg[4] = (uint8_t)rng();
+                seg[5] = garbage[0];
+                seg[6] = garbage[1];
+                seg[7] = garbage[2];
+                unsigned flen = (rng() & 1u)
+                                    ? crsf_msp_write(frame, seg, 5u + (rng() % 4u))
+                                    : crsf_msp_request(frame, seg, 5u + (rng() % 4u));
+                (void)ak_crsf_tunnel_feed_frame(&tunnel, frame, flen, 6001u);
+            }
+        }
     }
 
-    printf("fuzz: %u iterations, %llu bytes into five parsers, "
+    run_adversarial_vectors(&io);
+
+    printf("fuzz: %u iterations, %llu bytes into six parsers, "
            "%u valid frames decoded\n", iterations, bytes_fed, decoded);
     printf("fuzz: %s (%u checks failed, seed 0x%08x)\n",
            failures == 0 ? "PASS" : "FAIL", failures, seed);

@@ -52,7 +52,7 @@ $(HOST_OUT)/aerialkit-fw-sim: $(call sim_obj,$(sim_flight) $(sim_core) \
     tools/host/fw_sim.c tools/host/attitude_step.c tools/host/host_stubs.c \
     tests/host_cycles_model.c)
 $(HOST_OUT)/aerialkit-fuzz: $(call sim_obj,$(sim_flight) $(sim_support) \
-    src/core/ak_proto.c tools/host/fuzz_parsers.c)
+    src/core/ak_proto.c src/core/ak_crsf_tunnel.c tools/host/fuzz_parsers.c)
 $(HOST_OUT)/aerialkit-replay: $(call sim_obj,$(sim_flight) $(sim_support) tools/host/replay.c)
 $(HOST_OUT)/aerialkit-gen-trace: $(call sim_obj,tools/host/gen-trace.c)
 $(HOST_BINS):

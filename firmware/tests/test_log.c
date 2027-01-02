@@ -928,6 +928,386 @@ static void test_block_reads(void)
                      block_calls * 4u < word_calls);
 }
 
+/*
+ * Multi-sector wraparound, power-loss partial record recovery, erase/write
+ * failure retries, and full-field binary round-trip checks across both
+ * memory-mapped word reads and block reads.
+ */
+#define MULTI_SECTORS 4u
+static uint8_t multi_flash[MULTI_SECTORS][FAKE_SECTOR_BYTES];
+static uint8_t *const multi_bytes = &multi_flash[0][0];
+static ak_flashlog_region_t multi_regions[MULTI_SECTORS];
+static int multi_fail_erase_once;
+static int multi_fail_write_once;
+static int multi_fail_block_read;
+
+static uint32_t multi_read(uint32_t address)
+{
+    uint32_t offset = address - (uint32_t)(uintptr_t)multi_bytes;
+    uint32_t word = 0u;
+
+    if ((offset + 4u) > sizeof multi_flash) {
+        return 0xFFFFFFFFu;
+    }
+    for (unsigned i = 0u; i < 4u; i++) {
+        word |= (uint32_t)multi_bytes[offset + i] << (8u * i);
+    }
+    return word;
+}
+
+static int multi_read_block(uint32_t address, uint8_t *out, unsigned len)
+{
+    uint32_t offset = address - (uint32_t)(uintptr_t)multi_bytes;
+
+    if (multi_fail_block_read || offset + len > sizeof multi_flash) {
+        return -1;
+    }
+    memcpy(out, &multi_bytes[offset], len);
+    return 0;
+}
+
+static int multi_erase(unsigned index)
+{
+    if (index >= MULTI_SECTORS) {
+        return -1;
+    }
+    if (multi_fail_erase_once) {
+        multi_fail_erase_once = 0;
+        return -1;
+    }
+    memset(multi_flash[index], 0xFF, FAKE_SECTOR_BYTES);
+    return 0;
+}
+
+static int multi_write(uint32_t address, const void *bytes, unsigned len)
+{
+    const uint8_t *source = bytes;
+    uint32_t offset = address - (uint32_t)(uintptr_t)multi_bytes;
+
+    if (multi_fail_write_once) {
+        multi_fail_write_once = 0;
+        return -1;
+    }
+    if ((offset + ((len + 3u) & ~3u)) > sizeof multi_flash) {
+        return -1;
+    }
+    for (unsigned i = 0u; i < len; i += 4u) {
+        for (unsigned byte = 0u; byte < 4u; byte++) {
+            uint8_t *cell = &multi_bytes[offset + i + byte];
+            uint8_t wanted = source[i + byte];
+
+            if (*cell != 0xFFu && *cell != wanted) {
+                return -1;
+            }
+            *cell = (uint8_t)(*cell & wanted);
+        }
+    }
+    return 0;
+}
+
+static void multi_start(ak_flashlog_store_t *out, int with_block_read)
+{
+    for (unsigned i = 0u; i < MULTI_SECTORS; i++) {
+        multi_regions[i].base = (uint32_t)(uintptr_t)&multi_flash[i][0];
+        multi_regions[i].bytes = FAKE_SECTOR_BYTES;
+        memset(multi_flash[i], 0xFF, FAKE_SECTOR_BYTES);
+    }
+    multi_fail_erase_once = 0;
+    multi_fail_write_once = 0;
+    multi_fail_block_read = 0;
+    out->regions = multi_regions;
+    out->count = MULTI_SECTORS;
+    out->read = multi_read;
+    out->read_block = with_block_read ? multi_read_block : 0;
+    out->erase = multi_erase;
+    out->write = multi_write;
+}
+
+static void test_flash_multi_wrap_and_recovery(void)
+{
+    ak_flashlog_store_t mstore;
+    ak_flashlog_t log;
+    ak_flashlog_t resumed;
+    ak_log_record_t got;
+    const unsigned slots_per_sector = 4u;
+    const unsigned capacity = MULTI_SECTORS * slots_per_sector;
+
+    /* 1. Multi-sector, multi-wraparound: push 3.5 full rings (56 records),
+     * erasing on demand only when stopped, verifying resume, record_at, and
+     * dump ordering after every sector wrap. */
+    multi_start(&mstore, 0);
+    expect("4-sector flashlog resumes empty",
+           ak_flashlog_resume(&log, &mstore) == AK_FLASHLOG_OK &&
+               ak_flashlog_count(&log) == 0u);
+
+    uint32_t first_kept = 0u;
+    int order_ok = 1;
+    int resume_ok = 1;
+    for (uint32_t i = 0u; i < 56u; i++) {
+        ak_log_record_t rec = flash_record(10000u + i, (uint8_t)(i % 4u));
+        rec.yaw = (int16_t)((int)i * 7 - 200);
+        rec.alt_mm = (int32_t)i * 100 - 500;
+        rec.supervisor = AK_LOG_SUP_PACK((unsigned)(i % 3u), (unsigned)(i % 9u));
+        rec.shadow_torque[0] = (int8_t)((int)i - 28);
+
+        int rc = ak_flashlog_push(&log, &rec);
+        if (rc == AK_FLASHLOG_NEEDS_ERASE) {
+            expect("refuses erase while airborne during multi-wrap",
+                   ak_flashlog_service(&log, 0) == AK_FLASHLOG_NEEDS_ERASE);
+            expect("erases oldest sector when grounded",
+                   ak_flashlog_service(&log, 1) == AK_FLASHLOG_OK);
+            first_kept += slots_per_sector;
+            rc = ak_flashlog_push(&log, &rec);
+        }
+        if (rc != AK_FLASHLOG_OK) {
+            order_ok = 0;
+        }
+        if ((i + 1u) % slots_per_sector == 0u) {
+            uint32_t expected_count = (i + 1u) - first_kept;
+            if (ak_flashlog_resume(&resumed, &mstore) != AK_FLASHLOG_OK ||
+                ak_flashlog_count(&resumed) != expected_count ||
+                resumed.sector != log.sector ||
+                resumed.slot != log.slot ||
+                resumed.sequence != log.sequence) {
+                resume_ok = 0;
+            }
+            for (uint32_t k = 0u; k < expected_count; k++) {
+                if (ak_flashlog_record_at(&resumed, k, &got) != 1 ||
+                    got.time_ms != 10000u + first_kept + k ||
+                    got.alt_mm != (int32_t)(first_kept + k) * 100 - 500 ||
+                    got.supervisor !=
+                        AK_LOG_SUP_PACK((unsigned)((first_kept + k) % 3u),
+                                        (unsigned)((first_kept + k) % 9u))) {
+                    order_ok = 0;
+                }
+            }
+        }
+    }
+    expect("multi-wrap writes and record_at stay oldest-first", order_ok);
+    expect("resume agrees with live writer after every sector wrap", resume_ok);
+    expect("wrapped ring holds full capacity minus erased tail",
+           ak_flashlog_count(&log) == capacity && first_kept == 40u);
+    captured[0] = '\0';
+    captured_len = 0;
+    expect("multi-wrap dump emits every surviving record",
+           ak_flashlog_dump(&log, capture_printf) == capacity &&
+               capture_has("10040,") && capture_has("10055,") &&
+               !capture_has("10039,"));
+
+    /* 2. Power-loss partial header write (first word only, rest 0xFF) and
+     * partial header with wrong checksum: older sectors survive and resume
+     * ignores the torn header. */
+    multi_start(&mstore, 0);
+    expect("fresh store for header power-loss test",
+           ak_flashlog_resume(&log, &mstore) == AK_FLASHLOG_OK);
+    for (uint32_t i = 0u; i < 4u; i++) {
+        ak_log_record_t rec = flash_record(500u + i, 1u);
+        (void)ak_flashlog_push(&log, &rec);
+    }
+    /* Simulate power cut after writing word 0 (magic) of sector 1 header. */
+    uint32_t magic = AK_FLASHLOG_MAGIC;
+    memcpy(&multi_flash[1][0], &magic, 4u);
+    expect("partial sector header is ignored while prior sector survives",
+           ak_flashlog_resume(&resumed, &mstore) == AK_FLASHLOG_OK &&
+               ak_flashlog_count(&resumed) == 4u &&
+               resumed.sector == 0u && resumed.slot == 4u);
+    ak_log_record_t after_hdr = flash_record(600u, 2u);
+    expect("next push stops at half-written header until erased",
+           ak_flashlog_push(&resumed, &after_hdr) == AK_FLASHLOG_NEEDS_ERASE);
+    expect("erasing torn header sector preserves valid count",
+           ak_flashlog_service(&resumed, 1) == AK_FLASHLOG_OK &&
+               ak_flashlog_count(&resumed) == 4u);
+    expect("push after erasing torn header succeeds",
+           ak_flashlog_push(&resumed, &after_hdr) == AK_FLASHLOG_OK &&
+               ak_flashlog_count(&resumed) == 5u &&
+               resumed.sector == 1u && resumed.slot == 1u);
+
+    /* 3. Power-loss partial slot writes in every failure mode:
+     * slot 0: magic only (checksum/payload 0xFF)
+     * slot 1: magic + checksum, payload truncated half-way
+     * slot 2: magic + partial payload, checksum 0xFF
+     * slot 3: valid record
+     * sector 1 slot 0: non-erased non-magic garbage word
+     * sector 1 slot 1: valid record with payload bit-flip
+     * sector 1 slot 2: valid record */
+    multi_start(&mstore, 0);
+    (void)ak_flashlog_resume(&log, &mstore);
+    for (uint32_t i = 0u; i < 7u; i++) {
+        ak_log_record_t rec = flash_record(700u + i, 1u);
+        (void)ak_flashlog_push(&log, &rec);
+    }
+    /* Slot 0 (sector 0, offset 32): magic only. */
+    memset(&multi_flash[0][32u + 4u], 0xFF, AK_FLASHLOG_SLOT_BYTES - 4u);
+    /* Slot 1 (sector 0, offset 136): magic + checksum, second half erased. */
+    memset(&multi_flash[0][32u + AK_FLASHLOG_SLOT_BYTES + 48u], 0xFF,
+           AK_FLASHLOG_SLOT_BYTES - 48u);
+    /* Slot 2 (sector 0, offset 240): checksum erased. */
+    memset(&multi_flash[0][32u + 2u * AK_FLASHLOG_SLOT_BYTES + 4u], 0xFF, 4u);
+    /* Sector 1 slot 0 (offset 32): non-magic garbage word. */
+    memset(&multi_flash[1][32u], 0x55, 4u);
+    /* Sector 1 slot 1: single bit flip in payload. */
+    multi_flash[1][32u + AK_FLASHLOG_SLOT_BYTES + 12u] ^= 0x01u;
+
+    expect("resume counts all 5 torn slots and advances past them",
+           ak_flashlog_resume(&resumed, &mstore) == AK_FLASHLOG_OK &&
+               ak_flashlog_count(&resumed) == 7u &&
+               resumed.torn == 5u &&
+               resumed.sector == 1u && resumed.slot == 3u);
+    expect("torn slots refuse by index while valid neighbors remain aligned",
+           ak_flashlog_record_at(&resumed, 0u, &got) == -1 &&
+               ak_flashlog_record_at(&resumed, 1u, &got) == -1 &&
+               ak_flashlog_record_at(&resumed, 2u, &got) == -1 &&
+               ak_flashlog_record_at(&resumed, 3u, &got) == 1 &&
+               got.time_ms == 703u &&
+               ak_flashlog_record_at(&resumed, 4u, &got) == -1 &&
+               ak_flashlog_record_at(&resumed, 5u, &got) == -1 &&
+               ak_flashlog_record_at(&resumed, 6u, &got) == 1 &&
+               got.time_ms == 706u);
+    ak_log_record_t next_clean = flash_record(707u, 3u);
+    expect("subsequent push writes after torn slots without overwriting them",
+           ak_flashlog_push(&resumed, &next_clean) == AK_FLASHLOG_OK &&
+               ak_flashlog_count(&resumed) == 8u &&
+               ak_flashlog_record_at(&resumed, 7u, &got) == 1 &&
+               got.time_ms == 707u);
+    captured[0] = '\0';
+    captured_len = 0;
+    expect("dump skips exactly the 5 torn slots and prints the 3 valid ones",
+           ak_flashlog_dump(&resumed, capture_printf) == 3u &&
+               capture_has("5 slots skipped - torn or damaged") &&
+               capture_has("703,") && capture_has("706,") &&
+               capture_has("707,") && !capture_has("700,"));
+
+    /* 4. Fill remaining sectors, test erase failure keeps counts and torn
+     * count drops by exact sector torn total on successful retry. */
+    for (uint32_t i = 8u; i < 16u; i++) {
+        ak_log_record_t rec = flash_record(700u + i, 1u);
+        expect("filling sectors 2 and 3 succeeds",
+               ak_flashlog_push(&resumed, &rec) == AK_FLASHLOG_OK);
+    }
+    ak_log_record_t wrap_rec = flash_record(900u, 1u);
+    expect("wrap triggers needs-erase",
+           ak_flashlog_push(&resumed, &wrap_rec) == AK_FLASHLOG_NEEDS_ERASE);
+    multi_fail_erase_once = 1;
+    expect("failed erase returns write-failed and preserves state",
+           ak_flashlog_service(&resumed, 1) == AK_FLASHLOG_WRITE_FAILED &&
+               resumed.stopped == 1 &&
+               ak_flashlog_count(&resumed) == 16u &&
+               resumed.torn == 5u);
+    expect("retry erase succeeds and drops sector 0's 3 torn slots",
+           ak_flashlog_service(&resumed, 1) == AK_FLASHLOG_OK &&
+               resumed.stopped == 0 &&
+               ak_flashlog_count(&resumed) == 12u &&
+               resumed.torn == 2u);
+    multi_fail_write_once = 1;
+    expect("failed sector header write leaves log inactive and keeps count",
+           ak_flashlog_push(&resumed, &wrap_rec) == AK_FLASHLOG_WRITE_FAILED &&
+               ak_flashlog_count(&resumed) == 12u &&
+               resumed.active == 0 && resumed.sector == 0u);
+    expect("retry push writes sector header and first slot",
+           ak_flashlog_push(&resumed, &wrap_rec) == AK_FLASHLOG_OK &&
+               ak_flashlog_count(&resumed) == 13u &&
+               resumed.active == 1 && resumed.sector == 0u &&
+               resumed.slot == 1u);
+    ak_log_record_t wrap_rec2 = flash_record(901u, 1u);
+    multi_fail_write_once = 1;
+    expect("failed slot write does not advance slot or count",
+           ak_flashlog_push(&resumed, &wrap_rec2) == AK_FLASHLOG_WRITE_FAILED &&
+               ak_flashlog_count(&resumed) == 13u &&
+               resumed.sector == 0u && resumed.slot == 1u);
+    expect("retry push after slot write failure succeeds",
+           ak_flashlog_push(&resumed, &wrap_rec2) == AK_FLASHLOG_OK &&
+               ak_flashlog_count(&resumed) == 14u &&
+               resumed.sector == 0u && resumed.slot == 2u);
+
+    /* 5. Full-field extreme-limit binary round-trip through both word-read
+     * and read_block transports, plus read_block error handling and decode
+     * boundary refusals. */
+    ak_log_record_t extreme;
+    memset(&extreme, 0, sizeof extreme);
+    extreme.time_ms = 0xFFFFFFFFu;
+    extreme.gyro[0] = INT16_MIN;
+    extreme.gyro[1] = INT16_MAX;
+    extreme.gyro[2] = -1;
+    extreme.accel[0] = INT16_MAX;
+    extreme.accel[1] = INT16_MIN;
+    extreme.accel[2] = 0;
+    extreme.attitude[0] = INT16_MIN;
+    extreme.attitude[1] = INT16_MAX;
+    extreme.yaw = -1800;
+    extreme.alt_mm = INT32_MIN;
+    extreme.stick[0] = -1000;
+    extreme.stick[1] = 1000;
+    extreme.stick[2] = INT16_MIN;
+    extreme.stick[3] = INT16_MAX;
+    extreme.torque[0] = INT8_MIN;
+    extreme.torque[1] = INT8_MAX;
+    extreme.torque[2] = 0;
+    extreme.motor[0] = 0u;
+    extreme.motor[1] = 127u;
+    extreme.motor[2] = 254u;
+    extreme.motor[3] = 255u;
+    extreme.state = 255u;
+    extreme.flags = 0xFFu;
+    extreme.lat_e7 = INT32_MIN;
+    extreme.lon_e7 = INT32_MAX;
+    extreme.gyro_filtered[0] = INT16_MAX;
+    extreme.gyro_filtered[1] = INT16_MIN;
+    extreme.gyro_filtered[2] = 42;
+    extreme.notch_hz[0] = 0u;
+    extreme.notch_hz[1] = 32768u;
+    extreme.notch_hz[2] = 65535u;
+    extreme.notch_engaged[0] = 0u;
+    extreme.notch_engaged[1] = 5u;
+    extreme.notch_engaged[2] = 255u;
+    extreme.time_us = 0xFFFFFFFEu;
+    extreme.rate_setpoint[0] = INT16_MIN;
+    extreme.rate_setpoint[1] = 0;
+    extreme.rate_setpoint[2] = INT16_MAX;
+    extreme.pid_p[0] = INT8_MIN;
+    extreme.pid_p[1] = 0;
+    extreme.pid_p[2] = INT8_MAX;
+    extreme.pid_i[0] = INT8_MAX;
+    extreme.pid_i[1] = INT8_MIN;
+    extreme.pid_i[2] = -42;
+    extreme.pid_d[0] = -1;
+    extreme.pid_d[1] = INT8_MIN;
+    extreme.pid_d[2] = INT8_MAX;
+    extreme.vbat_mv = 65535u;
+    extreme.supervisor = AK_LOG_SUP_PACK(3u, 15u);
+    extreme.shadow_torque[0] = INT8_MIN;
+    extreme.shadow_torque[1] = INT8_MAX;
+    extreme.shadow_torque[2] = -1;
+
+    uint8_t wire[AK_LOG_WIRE_BYTES];
+    expect("decode refuses NULL pointers and short lengths",
+           ak_log_decode_record(0, AK_LOG_WIRE_BYTES, &got) == 0 &&
+               ak_log_decode_record(wire, AK_LOG_WIRE_BYTES, 0) == 0 &&
+               ak_log_decode_record(wire, 0u, &got) == 0 &&
+               ak_log_decode_record(wire, AK_LOG_WIRE_BYTES - 1u, &got) == 0 &&
+               ak_log_encode_record(&extreme, wire, AK_LOG_WIRE_BYTES - 1u) == 0);
+
+    multi_start(&mstore, 1);
+    (void)ak_flashlog_resume(&log, &mstore);
+    expect("extreme record pushes into flash",
+           ak_flashlog_push(&log, &extreme) == AK_FLASHLOG_OK);
+    memset(&got, 0, sizeof got);
+    expect("extreme record round-trips bit-exactly via read_block",
+           ak_flashlog_record_at(&log, 0u, &got) == 1 &&
+               memcmp(&got, &extreme, sizeof extreme) == 0);
+    mstore.read_block = 0;
+    memset(&got, 0, sizeof got);
+    expect("extreme record round-trips bit-exactly via word read",
+           ak_flashlog_record_at(&log, 0u, &got) == 1 &&
+               memcmp(&got, &extreme, sizeof extreme) == 0);
+
+    mstore.read_block = multi_read_block;
+    multi_fail_block_read = 1;
+    expect("failing read_block reads as erased without crashing",
+           ak_flashlog_resume(&resumed, &mstore) == AK_FLASHLOG_OK &&
+               ak_flashlog_count(&resumed) == 0u);
+    multi_fail_block_read = 0;
+}
+
 void test_blackbox(void)
 {
     test_ring();
@@ -941,4 +1321,5 @@ void test_blackbox(void)
     test_flash_foreign_sector();
     test_flash_damage();
     test_flash_clear_and_absence();
+    test_flash_multi_wrap_and_recovery();
 }
