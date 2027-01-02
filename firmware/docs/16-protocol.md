@@ -1188,8 +1188,8 @@ absence of a request, not a reason the aircraft cannot arm. `arm_requested`
 carries that fact instead, and the two are not interchangeable — with the switch
 off, `THROTTLE`, `NOT_CONVERGED` and `NOT_LEVEL` were not evaluated at all, so a
 zero in `arm_throttle_pct` means "nothing measured it", not "the stick is down".
-The hardware gates (outputs, IMU, link, failsafe) are reported with or without
-a request.
+The hardware and build gates (outputs, IMU, controller, link, failsafe) are
+reported with or without a request.
 
 `NOT_CONVERGED` and `NOT_LEVEL` are mutually exclusive: a tilt is measured
 against an estimate that has not converged, so the gate stops at the first and

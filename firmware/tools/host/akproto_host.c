@@ -31,6 +31,10 @@ static void status_cb(void *ctx, ak_proto_status_t *out)
     out->motor[1] = 30;
     out->motor[2] = 40;
     out->motor[3] = 50;
+    out->arm_flags = 0u;
+    out->arm_requested = 1u;
+    out->arm_throttle_pct = 0u;
+    out->arm_tilt_deg = 0;
 }
 
 static int save_cb(void *ctx)
@@ -224,7 +228,7 @@ int main(int argc, char **argv)
     ak_proto_io_t io;
     memset(&io, 0, sizeof io);
     io.params = &params;
-    io.features = (1u << 14) - 1u;
+    io.features = ((1u << 14) - 1u) | AK_PROTO_FEATURE_ARM_FLAGS;
     io.status = status_cb;
     io.save = save_cb;
     io.writable = writable_cb;

@@ -28,9 +28,11 @@ DIAG i2c j3 SDA=34 SCL=48: no devices
 DIAG ws2812 gpio21=red at 26/255
 ```
 
-This historical diagnostic predates the final role correction. The printed
-switch labels are now authoritative: high GPIO4 is TX and low GPIO4 is RX.
-Use a power-off continuity check only to verify the switch wiring.
+This historical diagnostic predates the final role correction. The silkscreen
+at `SW2` only prints `TX/RX` (the separate `TX` and `RX` labels mark test pads
+`TP5`/`TP6`, not the switch); the released dual-role firmware maps high GPIO4
+(left, toward `TX/RX`) to TX and low GPIO4 (right, toward `BOOT`) to RX. Use a
+power-off continuity check only to verify the switch wiring.
 
 Not tested: RF path, FEM gain or output, antenna VSWR, receive sensitivity,
 binding, link acquisition and range. These require an antenna or terminated

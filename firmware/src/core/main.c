@@ -2199,20 +2199,33 @@ static int preflight_build(void)
     }
     pf_end();
 
-    pf_begin(AK_PROTO_PREFLIGHT_VERDICT_FACT, "return");
-    if (!rth_enable) {
-        pf_write("return: off - a lost link stops the aircraft");
-    } else if (!nav.have_home) {
-        pf_write("return: enabled, but no home yet - a lost link would stop it");
-    } else if (!ak_gps_fix_valid(&gps, ak_time_ms(), 2000u)) {
-        pf_write("return: enabled, but the fix is not usable - a lost link "
-                 "would stop it");
-    } else {
-        pf_write("return: ready, home set, ");
-        pf_uint(gps.fix.satellites);
-        pf_write(" satellites");
+    {
+        int fixed_wing = flight.mixer != 0 && flight.mixer->fixed_wing;
+
+        pf_begin(AK_PROTO_PREFLIGHT_VERDICT_FACT, "return");
+        if (!rth_enable) {
+            pf_write(fixed_wing
+                         ? "return: off - a lost link descends at low throttle"
+                         : "return: off - a lost link stops the aircraft");
+        } else if (!nav.have_home) {
+            pf_write(fixed_wing
+                         ? "return: enabled, but no home yet - a lost link "
+                           "would descend at low throttle"
+                         : "return: enabled, but no home yet - a lost link "
+                           "would stop it");
+        } else if (!ak_gps_fix_valid(&gps, ak_time_ms(), 2000u)) {
+            pf_write(fixed_wing
+                         ? "return: enabled, but the fix is not usable - a "
+                           "lost link would descend at low throttle"
+                         : "return: enabled, but the fix is not usable - a "
+                           "lost link would stop it");
+        } else {
+            pf_write("return: ready, home set, ");
+            pf_uint(gps.fix.satellites);
+            pf_write(" satellites");
+        }
+        pf_end();
     }
-    pf_end();
 
     /* --- what it would do --- */
 

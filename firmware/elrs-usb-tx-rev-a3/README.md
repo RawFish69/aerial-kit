@@ -201,9 +201,11 @@ The 2026-11-17 diagnostic run passed ESP32-S3 boot, native USB, UART0, SX1280
 SPI, WS2812, FEM control and shutdown tests. The SX1280 returned firmware
 version `0xA9B7`. No remote I2C device was present.
 
-The printed switch labels are authoritative. The final dual-role selector
-therefore maps high GPIO4 to TX and low GPIO4 to RX. Both applications enforce
-the same mapping before RF setup and hold both FEM enables low on disagreement.
+The silkscreen at `SW2` only prints `TX/RX`; the separate `TX` and `RX` labels
+belong to test pads `TP5`/`TP6`, not the switch. The released dual-role selector
+maps high GPIO4 (left, toward `TX/RX`) to TX and low GPIO4 (right, toward
+`BOOT`) to RX. Both applications enforce the same mapping before RF setup and
+hold both FEM enables low on disagreement.
 
 On 2026-11-19, a hardware comparison showed that the earlier `7210…` factory image
 paired a DIO bootloader with QIO-built applications. The corrected QIO image
