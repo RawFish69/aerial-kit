@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -183,6 +184,31 @@ class RevA3(unittest.TestCase):
     def test_changed_module_pad_is_found(self):
         self.mutate("data/esp32-pin-map.csv", "EN,45,", "EN,44,")
         self.assertTrue(any("ESP_EN module_pad" in e for e in self.eagle()))
+
+
+class CommandLineTests(unittest.TestCase):
+    def test_help_exits_zero(self):
+        script = Path(__file__).resolve().parent / "check_overlays.py"
+        result = subprocess.run(
+            [sys.executable, str(script), "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("usage:", result.stdout)
+
+    def test_missing_directory_reports_finding(self):
+        script = Path(__file__).resolve().parent / "check_overlays.py"
+        with tempfile.TemporaryDirectory() as temp:
+            missing = Path(temp) / "does-not-exist"
+            result = subprocess.run(
+                [sys.executable, str(script), str(missing)],
+                capture_output=True,
+                text=True,
+            )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not a directory", result.stdout)
+        self.assertNotIn("Traceback", result.stderr)
 
 
 if __name__ == "__main__":
