@@ -82,15 +82,22 @@ export class MultirotorPlant {
     return inv;
   }
 
+  private hoverCommands(): [number, number, number, number] {
+    return this.allocateWrench({
+      forceBody: [0, 0, this.spec.massKg * G],
+      momentBody: [0, 0, 0],
+    });
+  }
+
   private makeInitialState(pos: Vec3, headingRad: number): SimState {
-    const hoverFrac = (this.spec.massKg * G) / (4 * this.spec.maxThrustPerMotorN);
+    const hoverFrac = this.hoverCommands();
     return {
       t: 0,
       position: v3Copy(pos),
       velocity: [0, 0, 0],
       quat: levelFluQuat(headingRad),
       omega: [0, 0, 0],
-      motorOutputs: [hoverFrac, hoverFrac, hoverFrac, hoverFrac],
+      motorOutputs: [...hoverFrac],
       elevonsRad: [0, 0],
       batterySoc: 1.0,
       batteryVoltage: this.spec.batteryCells * this.spec.cellFullV,
@@ -107,10 +114,15 @@ export class MultirotorPlant {
     this.wind.reset(seed);
     this.state = this.makeInitialState(pos, headingRad);
     this.state.velocity = v3Copy(vel);
-    const hoverT = (this.spec.massKg * G) / 4;
-    this.motorThrustN = [hoverT, hoverT, hoverT, hoverT];
-    const hoverFrac = hoverT / this.spec.maxThrustPerMotorN;
-    this.lastCmdNorm = [hoverFrac, hoverFrac, hoverFrac, hoverFrac];
+    const hoverFrac = this.hoverCommands();
+    const maxT = this.spec.maxThrustPerMotorN;
+    this.motorThrustN = [
+      hoverFrac[0] * maxT,
+      hoverFrac[1] * maxT,
+      hoverFrac[2] * maxT,
+      hoverFrac[3] * maxT,
+    ];
+    this.lastCmdNorm = hoverFrac;
     this.history = [{ t: 0, state: this.cloneState(this.state) }];
     this.vectors = {};
   }

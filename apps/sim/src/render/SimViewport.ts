@@ -12,9 +12,8 @@ import {
 } from '../math/vec3';
 import type { PhysicsVectors, SimState } from '../physics/types';
 import type { GateSpec, Obstacle, Waypoint } from '../planner/types';
-import { loadCadWingVisual, toThreeCoords, type VehicleVisual } from './cadWings';
+import { loadCadQuadVisual, loadCadWingVisual, toThreeCoords, type VehicleVisual } from './cadWings';
 import { SceneOverlays } from './overlays';
-import { buildProceduralQuadVisual } from './proceduralQuad';
 import {
   buildSceneEnvironment,
   terrainHeightAt,
@@ -191,7 +190,7 @@ export class SimViewport {
 
     let visual: VehicleVisual;
     if (spec.kind === 'multirotor') {
-      visual = buildProceduralQuadVisual(spec as MultirotorSpec);
+      visual = await loadCadQuadVisual(spec as MultirotorSpec, baseUrl, abort.signal);
     } else {
       visual = await loadCadWingVisual(spec as FixedWingSpec, baseUrl, abort.signal);
     }

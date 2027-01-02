@@ -2,7 +2,7 @@ import type { Vec3 } from '../math/vec3';
 
 /**
  * Airframe specifications derived directly from the repository YAML specs:
- * - `ak_q5_mk1`: `aerial_kit/airframes/multirotor_specs/fpv_quad_5in.yaml` (procedural 5" visual)
+ * - `ak_q5_mk1`: `aerial_kit/airframes/multirotor_specs/fpv_quad_5in.yaml` (CAD `.msh` bundle `dc5`)
  * - `ak_w2_mk1`: `aerial_kit/airframes/twin_wing/twin_1104.yaml` (CAD `.msh` bundle `twin_1104`)
  * - `ak_w1_mk1`: `aerial_kit/airframes/single_wing/single_2205.yaml` (CAD `.msh` bundle `single_2205`)
  */
@@ -22,6 +22,7 @@ export interface MultirotorSpec {
   readonly label: string;
   readonly subtitle: string;
   readonly frame: 'flu';
+  readonly cadBundle: 'dc5';
   readonly massKg: number;
   readonly inertiaKgM2: Vec3;
   readonly rotors: readonly RotorSpec[];
@@ -119,31 +120,32 @@ export const AK_Q5_MK1: MultirotorSpec = {
   id: 'ak_q5_mk1',
   kind: 'multirotor',
   label: 'AK Q5 Mk1',
-  subtitle: '5" 6S FPV Quadrotor (procedural frame)',
+  subtitle: '5" 6S FPV Quadrotor (CAD)',
   frame: 'flu',
-  massKg: 0.65,
-  inertiaKgM2: [0.0024, 0.0028, 0.0046],
+  cadBundle: 'dc5',
+  massKg: 0.6432,
+  inertiaKgM2: [0.002161, 0.002083, 0.003795],
   // Betaflight / firmware quad-X order, FLU (+X fwd, +Y left, +Z up)
   rotors: [
-    { name: 'rear_right', positionM: [-0.088, -0.080, 0.012], spin: -1 },
-    { name: 'front_right', positionM: [0.088, -0.080, 0.012], spin: 1 },
-    { name: 'rear_left', positionM: [-0.088, 0.080, 0.012], spin: 1 },
-    { name: 'front_left', positionM: [0.088, 0.080, 0.012], spin: -1 },
+    { name: 'rear_right', positionM: [-0.07313, -0.086, 0.00269], spin: -1 },
+    { name: 'front_right', positionM: [0.06887, -0.112, 0.00269], spin: 1 },
+    { name: 'rear_left', positionM: [-0.07313, 0.086, 0.00269], spin: 1 },
+    { name: 'front_left', positionM: [0.06887, 0.112, 0.00269], spin: -1 },
   ],
   maxThrustPerMotorN: 14.0,
   motorTauS: 0.02,
   yawTorqueCoeffM: 0.012,
-  propDiameterM: 0.130,
+  propDiameterM: 0.12954,
   linearDrag: [0.08, 0.08, 0.12],
   groundEffect: true,
   batteryCells: 6,
-  batteryCapacityMah: 1100,
+  batteryCapacityMah: 1300,
   batteryInternalResOhm: 0.025,
   cellFullV: 4.2,
   cellEmptyV: 3.5,
-  cameraPosM: [0.062, 0.0, 0.020],
+  cameraPosM: [0.09687, 0.0, -0.00581],
   cameraUptiltDeg: 25,
-  cameraFovDeg: 100,
+  cameraFovDeg: 90,
   defaults: {
     kAtt: 8.0,
     kRate: 22.0,

@@ -15,10 +15,9 @@ const MESHES_ROOT = path.resolve(HERE, '../../assets/meshes');
 const BRAND_ROOT = path.resolve(HERE, '../configurator/public/brand');
 
 /**
- * Fixed-wing CAD bundles served directly from the repo's shared `assets/meshes/`.
- * Quadrotor visuals currently use the procedural 5-inch airframe model.
+ * Airframe CAD bundles served directly from the repo's shared `assets/meshes/`.
  */
-const CAD_BUNDLES = ['twin_1104', 'single_2205'] as const;
+const CAD_BUNDLES = ['dc5', 'twin_1104', 'single_2205'] as const;
 const ALLOWED_MESH_EXTS = new Set(['.msh', '.png', '.json']);
 const MIME_BY_EXT: Record<string, string> = {
   '.json': 'application/json; charset=utf-8',
