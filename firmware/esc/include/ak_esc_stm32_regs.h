@@ -88,6 +88,7 @@ volatile uint32_t *ak_esc_sim_reg(uint32_t addr);
 #define AK_ESC_TIM_CR1_ARPE (1u << 7)
 
 /* TIM_CR2 */
+#define AK_ESC_TIM_CR2_CCPC (1u << 0)
 #define AK_ESC_TIM_CR2_MMS2_Pos 20u
 #define AK_ESC_TIM_CR2_MMS2_Msk (0xFu << AK_ESC_TIM_CR2_MMS2_Pos)
 #define AK_ESC_TIM_CR2_MMS2_OC4REF (0x7u << AK_ESC_TIM_CR2_MMS2_Pos)
@@ -95,12 +96,17 @@ volatile uint32_t *ak_esc_sim_reg(uint32_t addr);
 /* TIM_DIER */
 #define AK_ESC_TIM_DIER_UIE (1u << 0)
 #define AK_ESC_TIM_DIER_CC1IE (1u << 1)
+#define AK_ESC_TIM_DIER_CC2IE (1u << 2)
+#define AK_ESC_TIM_DIER_COMIE (1u << 5)
+#define AK_ESC_TIM_DIER_BIE (1u << 7)
 #define AK_ESC_TIM_DIER_UDE (1u << 8)
 #define AK_ESC_TIM_DIER_CC1DE (1u << 9)
 
 /* TIM_SR (rc_w0) */
 #define AK_ESC_TIM_SR_UIF (1u << 0)
 #define AK_ESC_TIM_SR_CC1IF (1u << 1)
+#define AK_ESC_TIM_SR_CC2IF (1u << 2)
+#define AK_ESC_TIM_SR_COMIF (1u << 5)
 #define AK_ESC_TIM_SR_BIF (1u << 7)
 #define AK_ESC_TIM_SR_B2IF (1u << 8)
 
@@ -227,6 +233,8 @@ volatile uint32_t *ak_esc_sim_reg(uint32_t addr);
 #define AK_ESC_DMA_FLAG_SHIFT(ch) (4u * (ch))
 #define AK_ESC_DMA_FLAG_ALL(ch) (0xFu << AK_ESC_DMA_FLAG_SHIFT(ch))
 #define AK_ESC_DMA_FLAG_TC(ch) (0x2u << AK_ESC_DMA_FLAG_SHIFT(ch))
+#define AK_ESC_DMA_FLAG_HT(ch) (0x4u << AK_ESC_DMA_FLAG_SHIFT(ch))
+#define AK_ESC_DMA_FLAG_TE(ch) (0x8u << AK_ESC_DMA_FLAG_SHIFT(ch))
 
 #define AK_ESC_DMAMUX_CCR_ADDR(ch) (AK_ESC_DMAMUX1_BASE + 0x04u * (ch))
 #define AK_ESC_DMAMUX_REQ_ID_Msk 0x7Fu

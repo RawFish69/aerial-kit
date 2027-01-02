@@ -97,10 +97,15 @@ static void settle(void)
     }
     last_addr = 0u;
 
-    /* Model TIMx_EGR.UG latching preload registers. */
-    if (addr == AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_EGR_OFF) &&
-        (TIM1_R(AK_ESC_TIM_EGR_OFF) & AK_ESC_TIM_EGR_UG) != 0u) {
-        tim_latch_shadow(AK_ESC_TIM1_BASE, &tim1_shadow);
+    if (addr == AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_EGR_OFF)) {
+        const uint32_t egr = TIM1_R(AK_ESC_TIM_EGR_OFF);
+
+        if ((egr & AK_ESC_TIM_EGR_UG) != 0u) {
+            tim_latch_shadow(AK_ESC_TIM1_BASE, &tim1_shadow);
+        }
+        if ((egr & AK_ESC_TIM_EGR_COMG) != 0u) {
+            TIM1_R(AK_ESC_TIM_SR_OFF) |= AK_ESC_TIM_SR_COMIF;
+        }
         TIM1_R(AK_ESC_TIM_EGR_OFF) = 0u;
     } else if (addr == AK_ESC_TIM_REG(AK_ESC_TIM3_BASE, AK_ESC_TIM_EGR_OFF) &&
                (TIM3_R(AK_ESC_TIM_EGR_OFF) & AK_ESC_TIM_EGR_UG) != 0u) {
@@ -328,6 +333,22 @@ static void test_init_and_validation(void)
         bad = hw;
         bad.dmamux_req_adc = 0u;
         CHECK(ak_esc_stm32_init(&drv, &mbox, &bad, &hal) == -1, "zero adc req");
+
+        bad = hw;
+        bad.adc_vbus_mv_q10 = 0u;
+        CHECK(ak_esc_stm32_init(&drv, &mbox, &bad, &hal) == -1, "zero vbus q10");
+
+        bad = hw;
+        bad.adc_curr_ma_q8 = 0;
+        CHECK(ak_esc_stm32_init(&drv, &mbox, &bad, &hal) == -1, "zero curr q8");
+
+        bad = hw;
+        bad.adc_curr_zero_raw = 4096u;
+        CHECK(ak_esc_stm32_init(&drv, &mbox, &bad, &hal) == -1, "bad curr zero");
+
+        bad = hw;
+        bad.adc_temp_c_q8 = 5000;
+        CHECK(ak_esc_stm32_init(&drv, &mbox, &bad, &hal) == -1, "bad temp q8");
     }
 
     CHECK(ak_esc_stm32_init(&drv, &mbox, &hw, &hal) == 0, "valid init");
@@ -337,6 +358,11 @@ static void test_init_and_validation(void)
     CHECK((TIM1_R(AK_ESC_TIM_BDTR_OFF) & AK_ESC_TIM_BDTR_MOE) == 0u,
           "MOE must boot cleared");
     CHECK(TIM1_R(AK_ESC_TIM_CCER_OFF) == 0u, "CCER must boot 0");
+    CHECK(TIM1_R(AK_ESC_TIM_RCR_OFF) == 1u, "TIM1 RCR should be 1");
+    CHECK(TIM1_R(AK_ESC_TIM_DIER_OFF) ==
+              (AK_ESC_TIM_DIER_UIE | AK_ESC_TIM_DIER_COMIE |
+               AK_ESC_TIM_DIER_BIE),
+          "TIM1 DIER mismatch");
     CHECK(tim1_shadow.arr == EXPECTED_ARR, "TIM1 ARR mismatch: %u",
           (unsigned)tim1_shadow.arr);
     CHECK(tim1_shadow.ccr[3] == hw.adc_trigger_ticks, "CCR4 shadow mismatch");
@@ -347,9 +373,10 @@ static void test_init_and_validation(void)
               (AK_ESC_TIM_CR1_CMS_CENTER1 | AK_ESC_TIM_CR1_ARPE |
                AK_ESC_TIM_CR1_CEN),
           "TIM1 CR1 mismatch");
-    CHECK((TIM1_R(AK_ESC_TIM_CR2_OFF) & AK_ESC_TIM_CR2_MMS2_Msk) ==
-              AK_ESC_TIM_CR2_MMS2_OC4REF,
-          "TIM1 TRGO2 must follow OC4REF");
+    CHECK((TIM1_R(AK_ESC_TIM_CR2_OFF) &
+           (AK_ESC_TIM_CR2_CCPC | AK_ESC_TIM_CR2_MMS2_Msk)) ==
+              (AK_ESC_TIM_CR2_CCPC | AK_ESC_TIM_CR2_MMS2_OC4REF),
+          "TIM1 CR2 CCPC/TRGO2 mismatch");
     CHECK((TIM1_R(AK_ESC_TIM_CCMR3_OFF) & 0xFFu) ==
               (AK_ESC_TIM_CCMR_OCM_PWM1 | AK_ESC_TIM_CCMR_OCPE),
           "TIM1 OC5 blanking mode mismatch");
@@ -384,6 +411,11 @@ static void test_init_and_validation(void)
     CHECK(DMA1_CH(hw.dma_ch_adc, AK_ESC_DMA_CH_CPAR_OFF) ==
               AK_ESC_ADC1_BASE + AK_ESC_ADC_DR_OFF,
           "ADC DMA CPAR mismatch");
+    CHECK(DMA1_CH(hw.dma_ch_adc, AK_ESC_DMA_CH_CMAR_OFF) ==
+              (uint32_t)(uintptr_t)drv.adc_buf &&
+              DMA1_CH(hw.dma_ch_adc, AK_ESC_DMA_CH_CNDTR_OFF) ==
+                  AK_ESC_ADC_CHANNELS,
+          "ADC DMA CMAR/CNDTR mismatch");
 
     CHECK(DMAMUX_CH(hw.dma_ch_dshot) == TEST_REQ_RX, "DShot DMAMUX mismatch");
     CHECK(DMA1_CH(hw.dma_ch_dshot, AK_ESC_DMA_CH_CNDTR_OFF) ==
@@ -525,6 +557,7 @@ static void test_break_shutdown_and_rearm_guard(void)
               "cleared latch while esc faulted");
 
         /* Core cleared, but break flag still asserted -> still refused. */
+        settle();
         esc.state = AK_ESC_IDLE;
         esc.fault = AK_ESC_FAULT_NONE;
         TIM1_R(AK_ESC_TIM_SR_OFF) |= AK_ESC_TIM_SR_BIF;
@@ -630,6 +663,92 @@ static void test_comp_timer_and_adc(void)
     CHECK((ADC1_R(AK_ESC_ADC_ISR_OFF) &
            (AK_ESC_ADC_ISR_EOC | AK_ESC_ADC_ISR_EOS)) == 0u,
           "ADC EOC/EOS not acknowledged");
+
+    /* Closed-loop ISR entrypoints: bind_esc, ADC DMA scaling/errors, COMP
+     * polarity de-inversion, TIM1 UP/COM spurious & fault guards. */
+    {
+        ak_esc_config_t cfg;
+        ak_esc_t esc;
+
+        ak_esc_default_config(&cfg);
+        CHECK(ak_esc_init(&esc, &cfg, &hal) == 0, "esc init");
+        CHECK(ak_esc_stm32_bind_esc(NULL, &esc) == -1 &&
+                  ak_esc_stm32_bind_esc(&drv, NULL) == -1 &&
+                  ak_esc_stm32_bind_esc(&drv, &esc) == 0,
+              "bind_esc contract");
+
+        /* Spurious ADC DMA without TCIF and TEIF error handling. */
+        drv.adc_buf[0] = 1672u; /* ~14.8 V */
+        drv.adc_buf[1] = 1848u; /* -10.0 A (negative regen) */
+        drv.adc_buf[2] = 2208u; /* 25 + 160/16 = 35 C */
+        DMA1_R(AK_ESC_DMA_ISR_OFF) = AK_ESC_DMA_FLAG_HT(hw.dma_ch_adc);
+        CHECK(ak_esc_stm32_on_adc_dma_isr(&drv) == 0u,
+              "ADC DMA accepted HT without TC");
+        DMA1_R(AK_ESC_DMA_ISR_OFF) = AK_ESC_DMA_FLAG_TE(hw.dma_ch_adc);
+        CHECK(ak_esc_stm32_on_adc_dma_isr(&drv) == 0u &&
+                  drv.adc_dma_err_count == 1u,
+              "ADC DMA did not flag TE");
+        settle();
+        CHECK((DMA1_R(AK_ESC_DMA_ISR_OFF) &
+               AK_ESC_DMA_FLAG_ALL(hw.dma_ch_adc)) == 0u,
+              "ADC DMA TE did not clear flags");
+
+        DMA1_R(AK_ESC_DMA_ISR_OFF) = AK_ESC_DMA_FLAG_TC(hw.dma_ch_adc);
+        TIM2_R(AK_ESC_TIM_CNT_OFF) = 5000u;
+        CHECK(ak_esc_stm32_on_adc_dma_isr(&drv) == 1u, "ADC DMA TC failed");
+        settle();
+        CHECK(esc.sense.bus_mv > 14800u && esc.sense.bus_mv < 14850u,
+              "bus_mv scaling bad: %u", (unsigned)esc.sense.bus_mv);
+        CHECK(esc.sense.phase_ma == -10000, "signed phase_ma bad: %d",
+              (int)esc.sense.phase_ma);
+        CHECK(esc.sense.temp_c == 35, "temp_c scaling bad: %d",
+              (int)esc.sense.temp_c);
+
+        /* Negative NTC temperature slope. */
+        hw.adc_temp_c_q8 = -32; /* -1/8 C per count */
+        CHECK(ak_esc_stm32_init(&drv, &mbox, &hw, &hal) == 0 &&
+                  ak_esc_stm32_bind_esc(&drv, &esc) == 0,
+              "reinit neg slope");
+        drv.adc_buf[2] = 2208u; /* 25 + 160 * (-32) / 256 = 5 C */
+        DMA1_R(AK_ESC_DMA_ISR_OFF) = AK_ESC_DMA_FLAG_TC(hw.dma_ch_adc);
+        CHECK(ak_esc_stm32_on_adc_dma_isr(&drv) == 1u &&
+                  esc.sense.temp_c == 5,
+              "NTC negative temp slope bad: %d", (int)esc.sense.temp_c);
+
+        /* COMP ISR polarity de-inversion and blanking gate. */
+        esc.state = AK_ESC_RUN;
+        esc.sector = 0u; /* even => falling, POLARITY=1 */
+        esc.wait_crossing = 1u;
+        esc.blank_until_us = 1000u;
+        esc.seen_pre = 0u;
+        hal.bemf_select(hal.ctx, 2u, 0);
+        settle();
+        /* POLARITY=1 => raw VALUE=0 means INP > INM (above=1, near side). */
+        COMP_CSR(drv.active_comp) &= ~AK_ESC_COMP_CSR_VALUE;
+        TIM2_R(AK_ESC_TIM_CNT_OFF) = 1500u;
+        drv.bemf_blanked = 1u;
+        ak_esc_stm32_on_comp_isr(&drv);
+        CHECK(esc.seen_pre == 0u && drv.comp_isr_count == 0u,
+              "blanked COMP ISR should be ignored");
+        drv.bemf_blanked = 0u;
+        ak_esc_stm32_on_comp_isr(&drv);
+        CHECK(esc.seen_pre == 1u && drv.comp_isr_count == 1u,
+              "COMP POLARITY=1 de-inversion failed");
+
+        /* TIM1 UP spurious call ignored; TIM1 COM clears COMIF safely. */
+        TIM1_R(AK_ESC_TIM_SR_OFF) = 0u;
+        ak_esc_stm32_on_tim1_up_isr(&drv);
+        CHECK(drv.tim1_up_count == 0u, "spurious TIM1 UP counted");
+        RAW(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_SR_OFF)) |=
+            AK_ESC_TIM_SR_COMIF | AK_ESC_TIM_SR_BIF;
+        last_addr = 0u;
+        ak_esc_stm32_on_tim1_com_isr(&drv);
+        settle();
+        CHECK(drv.hw_fault_latched == 1u &&
+                  (TIM1_R(AK_ESC_TIM_BDTR_OFF) & AK_ESC_TIM_BDTR_MOE) == 0u &&
+                  (TIM1_R(AK_ESC_TIM_SR_OFF) & AK_ESC_TIM_SR_COMIF) == 0u,
+              "TIM1 COM did not enforce safe-off on active BIF");
+    }
 }
 
 static void test_dshot_dma_unwrap_reply_and_loop(void)
@@ -731,9 +850,22 @@ static void test_dshot_dma_unwrap_reply_and_loop(void)
     CHECK(esc.state == AK_ESC_IDLE, "expected IDLE after DMA arming, got %d",
           esc.state);
 
+    /* Spurious IRQ without TCIF and DMA transfer error (TEIF) recover RX. */
+    t += 500u;
+    DMA1_R(AK_ESC_DMA_ISR_OFF) = AK_ESC_DMA_FLAG_HT(hw.dma_ch_dshot);
+    CHECK(ak_esc_stm32_on_dshot_dma_isr(&drv, t) == 0u &&
+              esc.bad_frames == 0u,
+          "DShot DMA accepted HT without TC");
+    DMA1_R(AK_ESC_DMA_ISR_OFF) = AK_ESC_DMA_FLAG_TE(hw.dma_ch_dshot);
+    CHECK(ak_esc_stm32_on_dshot_dma_isr(&drv, t) == 0u &&
+              drv.dshot_dma_err_count == 1u && esc.bad_frames == 0u,
+          "DShot DMA TE should re-arm without pushing reject");
+    settle();
+
     /* Corrupt DShot frame must push reject and stay armed in RX mode. */
-    t += 1000u;
+    t += 500u;
     fill_dshot_cap16(&drv, 0xFF80u, 800u, 0, 1, 0, 600u);
+    DMA1_R(AK_ESC_DMA_ISR_OFF) |= AK_ESC_DMA_FLAG_TC(hw.dma_ch_dshot);
     CHECK(ak_esc_stm32_on_dshot_dma_isr(&drv, t) == 0u,
           "corrupt frame accepted");
     settle();
@@ -751,9 +883,11 @@ static void test_dshot_dma_unwrap_reply_and_loop(void)
         ak_esc_on_sense(&esc, t, &calm);
         fill_dshot_cap16(&drv, (uint16_t)(0xFF20u + i * 20u), 700u, 0, 1, 1,
                          600u);
+        DMA1_R(AK_ESC_DMA_ISR_OFF) |= AK_ESC_DMA_FLAG_TC(hw.dma_ch_dshot);
         CHECK(ak_esc_stm32_on_dshot_dma_isr(&drv, t) == 600u,
               "throttle RX failed");
         settle();
+        DMA1_R(AK_ESC_DMA_ISR_OFF) |= AK_ESC_DMA_FLAG_TC(hw.dma_ch_dshot);
         (void)ak_esc_stm32_on_dshot_dma_isr(&drv, t + 60u);
         settle();
         (void)ak_esc_poll_mailbox(&esc, &mbox, t + 70u);

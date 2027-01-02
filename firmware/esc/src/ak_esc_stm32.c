@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ak_esc_stm32.h"
 
+#include <limits.h>
 #include <stddef.h>
 
 #ifdef AK_ESC_PORT_TARGET_G431
@@ -31,6 +32,23 @@ static uint32_t tim1_bdtr_safe_base(const ak_esc_stm32_t *drv)
     return bdtr;
 }
 
+static uint8_t fault_latched_load(const ak_esc_stm32_t *drv)
+{
+    return __atomic_load_n(&drv->hw_fault_latched, __ATOMIC_ACQUIRE);
+}
+
+static void fault_latched_store(ak_esc_stm32_t *drv, uint8_t val)
+{
+    __atomic_store_n(&drv->hw_fault_latched, val, __ATOMIC_RELEASE);
+}
+
+static int32_t scale_q8(int32_t raw, uint16_t zero_raw, int32_t q8)
+{
+    const int32_t prod = (raw - (int32_t)zero_raw) * q8;
+
+    return prod / 256;
+}
+
 static void tim1_force_all_off(const ak_esc_stm32_t *drv)
 {
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_BDTR_OFF)) =
@@ -50,6 +68,12 @@ static void tim1_force_all_off(const ak_esc_stm32_t *drv)
             (ccmr2 & ~AK_ESC_TIM_CCMR_CH_LOW_MSK) |
             AK_ESC_TIM_CCMR_OCM_FORCE_INACT;
     }
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_EGR_OFF)) =
+        AK_ESC_TIM_EGR_COMG;
+    /* Clear the COMIF raised by our own COMG so fault shutdown cannot re-fire
+     * the TIM1_COM interrupt in a loop. */
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_SR_OFF)) =
+        ~AK_ESC_TIM_SR_COMIF;
 }
 
 static void comp_disable_all(void)
@@ -57,6 +81,40 @@ static void comp_disable_all(void)
     for (unsigned i = 0u; i < AK_ESC_COMP_COUNT; i++) {
         AK_ESC_REG32(AK_ESC_COMP_CSR_ADDR(i)) &= ~AK_ESC_COMP_CSR_EN;
     }
+}
+
+static void tim2_disarm_blanking(ak_esc_stm32_t *drv)
+{
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_DIER_OFF)) &=
+        ~AK_ESC_TIM_DIER_CC2IE;
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_SR_OFF)) =
+        ~AK_ESC_TIM_SR_CC2IF;
+    drv->bemf_blanked = 0u;
+}
+
+static void tim2_arm_blanking(ak_esc_stm32_t *drv, uint32_t now_us)
+{
+    const ak_esc_t *esc = drv->esc;
+
+    if (esc == NULL || fault_latched_load(drv) != 0u ||
+        (esc->state != AK_ESC_START && esc->state != AK_ESC_RUN) ||
+        esc->wait_crossing == 0u) {
+        return;
+    }
+    if ((int32_t)(esc->blank_until_us - now_us) <= 0) {
+        drv->bemf_blanked = 0u;
+        return;
+    }
+    if (drv->active_comp < AK_ESC_COMP_COUNT) {
+        AK_ESC_REG32(AK_ESC_COMP_CSR_ADDR(drv->active_comp)) &=
+            ~AK_ESC_COMP_CSR_EN;
+    }
+    drv->bemf_blanked = 1u;
+    AK_ESC_REG32(AK_ESC_TIM_CCR(AK_ESC_TIM2_BASE, 1u)) = esc->blank_until_us;
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_SR_OFF)) =
+        ~AK_ESC_TIM_SR_CC2IF;
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_DIER_OFF)) |=
+        AK_ESC_TIM_DIER_CC2IE;
 }
 
 static void dshot_arm_rx(ak_esc_stm32_t *drv)
@@ -67,7 +125,6 @@ static void dshot_arm_rx(ak_esc_stm32_t *drv)
         AK_ESC_TIM_CCMR1_CC1S_TI1 |
         (((uint32_t)drv->hw.ic_filter << AK_ESC_TIM_CCMR1_IC1F_Pos) &
          AK_ESC_TIM_CCMR1_IC1F_Msk);
-    const uint32_t psc = drv->profile->sysclk_hz / drv->hw.dshot_timer_hz - 1u;
 
     /* Stop timer and DMA channel before reprogramming direction/mux. */
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM3_BASE, AK_ESC_TIM_CR1_OFF)) = 0u;
@@ -89,7 +146,8 @@ static void dshot_arm_rx(ak_esc_stm32_t *drv)
         AK_ESC_DMA_CCR_MSIZE_16 | AK_ESC_DMA_CCR_PL_VHIGH |
         AK_ESC_DMA_CCR_TCIE | AK_ESC_DMA_CCR_EN;
 
-    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM3_BASE, AK_ESC_TIM_PSC_OFF)) = psc;
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM3_BASE, AK_ESC_TIM_PSC_OFF)) =
+        drv->dshot_psc;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM3_BASE, AK_ESC_TIM_ARR_OFF)) =
         0xFFFFu;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM3_BASE, AK_ESC_TIM_CCMR1_OFF)) =
@@ -157,6 +215,17 @@ static int hw_cfg_valid(const ak_esc_port_profile_t *p,
             return 0;
         }
     }
+    if (hw->adc_vbus_mv_q10 == 0u || hw->adc_vbus_mv_q10 > 65536u) {
+        return 0;
+    }
+    if (hw->adc_curr_zero_raw > 4095u || hw->adc_curr_ma_q8 == 0 ||
+        hw->adc_curr_ma_q8 < -65536 || hw->adc_curr_ma_q8 > 65536) {
+        return 0;
+    }
+    if (hw->adc_temp_zero_raw > 4095u || hw->adc_temp_c_q8 < -4096 ||
+        hw->adc_temp_c_q8 > 4096) {
+        return 0;
+    }
     return 1;
 }
 
@@ -192,6 +261,13 @@ void ak_esc_stm32_default_hw_cfg(ak_esc_stm32_hw_cfg_t *hw)
         .comp_inp_sel = {0u, 0u, 0u},
         .comp_blank_sel = AK_ESC_COMP_BLANK_TIM1_OC5,
         .ic_filter = 2u,
+        /* Illustrative 12-bit scaling (11:1 divider, 50 mA/LSB, 1/16 C/LSB). */
+        .adc_vbus_mv_q10 = 9077u,
+        .adc_curr_ma_q8 = 12800,
+        .adc_curr_zero_raw = 2048u,
+        .adc_temp_zero_raw = 2048u,
+        .adc_temp_offset_c = 25,
+        .adc_temp_c_q8 = 16,
     };
 }
 
@@ -200,35 +276,48 @@ int ak_esc_stm32_init(ak_esc_stm32_t *drv, ak_esc_mailbox_t *mbox,
 {
     const ak_esc_port_profile_t *p = ak_esc_port_profile(AK_ESC_THIS_TARGET);
     uint32_t tim2_psc;
+    uint32_t ticks_per_ms;
 
     if (drv == NULL || mbox == NULL || hal_out == NULL ||
         !hw_cfg_valid(p, hw)) {
         return -1;
     }
 
+    ticks_per_ms = p->pwm.pwm_freq_hz / p->periph.tick_hz;
+    if (ticks_per_ms == 0u || ticks_per_ms > 0xFFFFu) {
+        ticks_per_ms = 1u;
+    }
+
     *drv = (ak_esc_stm32_t){
         .hw = *hw,
         .profile = p,
         .mbox = mbox,
+        .esc = NULL,
         .arr = p->pwm.arr,
+        .dshot_psc = (uint16_t)(p->sysclk_hz / hw->dshot_timer_hz - 1u),
+        .ticks_per_ms = (uint16_t)ticks_per_ms,
+        .tick_div = 0u,
         .active_comp = 0xFFu,
         .active_phase = 0xFFu,
         .active_rising = 0u,
+        .bemf_blanked = 0u,
         .dshot_tx_active = 0u,
         .hw_fault_latched = 0u,
         .initialized = 1u,
     };
 
-    /* 1. TIM1: safe off-state, center-aligned 48 kHz PWM, deadtime, BKIN/2,
+    /* 1. TIM1: safe off-state, center-aligned 48 kHz PWM (RCR=1 => 1 UEV per
+     *    PWM cycle), CCPC/COMG synchronized commutation, deadtime, BKIN/2,
      *    OC4->TRGO2 ADC on-time trigger, and OC5 COMP blanking pulse. */
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_CR1_OFF)) = 0u;
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_DIER_OFF)) = 0u;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_BDTR_OFF)) =
         tim1_bdtr_safe_base(drv);
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_CCER_OFF)) = 0u;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_PSC_OFF)) = 0u;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_ARR_OFF)) =
         drv->arr;
-    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_RCR_OFF)) = 0u;
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_RCR_OFF)) = 1u;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_CCMR1_OFF)) =
         AK_ESC_TIM_CCMR_OCM_FORCE_INACT |
         (AK_ESC_TIM_CCMR_OCM_FORCE_INACT << 8);
@@ -245,14 +334,16 @@ int ak_esc_stm32_init(ak_esc_stm32_t *drv, ak_esc_mailbox_t *mbox,
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_CCR5_OFF)) =
         drv->hw.pwm_blank_ticks;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_CR2_OFF)) =
-        AK_ESC_TIM_CR2_MMS2_OC4REF;
+        AK_ESC_TIM_CR2_CCPC | AK_ESC_TIM_CR2_MMS2_OC4REF;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_EGR_OFF)) =
-        AK_ESC_TIM_EGR_UG;
+        AK_ESC_TIM_EGR_UG | AK_ESC_TIM_EGR_COMG;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_SR_OFF)) = 0u;
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_DIER_OFF)) =
+        AK_ESC_TIM_DIER_UIE | AK_ESC_TIM_DIER_COMIE | AK_ESC_TIM_DIER_BIE;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_CR1_OFF)) =
         AK_ESC_TIM_CR1_CMS_CENTER1 | AK_ESC_TIM_CR1_ARPE | AK_ESC_TIM_CR1_CEN;
 
-    /* 2. TIM2: 32-bit 1 MHz free-running timebase + CCR1 one-shot compare. */
+    /* 2. TIM2: 32-bit 1 MHz free-running timebase + CCR1/CCR2 one-shots. */
     tim2_psc = p->sysclk_hz / p->periph.timebase_hz - 1u;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_CR1_OFF)) = 0u;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_DIER_OFF)) = 0u;
@@ -289,6 +380,9 @@ int ak_esc_stm32_init(ak_esc_stm32_t *drv, ak_esc_mailbox_t *mbox,
             (uint32_t)drv->hw.dmamux_req_adc & AK_ESC_DMAMUX_REQ_ID_Msk;
         AK_ESC_REG32(adc_dma + AK_ESC_DMA_CH_CPAR_OFF) =
             AK_ESC_ADC1_BASE + AK_ESC_ADC_DR_OFF;
+        AK_ESC_REG32(adc_dma + AK_ESC_DMA_CH_CMAR_OFF) =
+            (uint32_t)(uintptr_t)drv->adc_buf;
+        AK_ESC_REG32(adc_dma + AK_ESC_DMA_CH_CNDTR_OFF) = AK_ESC_ADC_CHANNELS;
         AK_ESC_REG32(adc_dma + AK_ESC_DMA_CH_CCR_OFF) =
             AK_ESC_DMA_CCR_CIRC | AK_ESC_DMA_CCR_MINC |
             AK_ESC_DMA_CCR_PSIZE_16 | AK_ESC_DMA_CCR_MSIZE_16 |
@@ -320,6 +414,20 @@ int ak_esc_stm32_init(ak_esc_stm32_t *drv, ak_esc_mailbox_t *mbox,
     return 0;
 }
 
+int ak_esc_stm32_bind_esc(ak_esc_stm32_t *drv, ak_esc_t *esc)
+{
+    if (drv == NULL || !drv->initialized || esc == NULL) {
+        return -1;
+    }
+    drv->esc = esc;
+    return 0;
+}
+
+uint32_t ak_esc_stm32_now_us(void)
+{
+    return AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_CNT_OFF));
+}
+
 void ak_esc_stm32_set_bridge(void *ctx, const ak_esc_bridge_t *bridge)
 {
     ak_esc_stm32_t *drv = ctx;
@@ -337,10 +445,10 @@ void ak_esc_stm32_set_bridge(void *ctx, const ak_esc_bridge_t *bridge)
         return;
     }
     sr = AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_SR_OFF));
-    if (bridge == NULL || drv->hw_fault_latched != 0u ||
+    if (bridge == NULL || fault_latched_load(drv) != 0u ||
         (sr & (AK_ESC_TIM_SR_BIF | AK_ESC_TIM_SR_B2IF)) != 0u) {
         if ((sr & (AK_ESC_TIM_SR_BIF | AK_ESC_TIM_SR_B2IF)) != 0u) {
-            drv->hw_fault_latched = 1u;
+            fault_latched_store(drv, 1u);
         }
         tim1_force_all_off(drv);
         return;
@@ -398,8 +506,19 @@ void ak_esc_stm32_set_bridge(void *ctx, const ak_esc_bridge_t *bridge)
 
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_CCER_OFF)) =
         new_ccer;
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_EGR_OFF)) =
+        AK_ESC_TIM_EGR_COMG;
+    if (fault_latched_load(drv) != 0u) {
+        tim1_force_all_off(drv);
+        return;
+    }
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_BDTR_OFF)) =
         tim1_bdtr_safe_base(drv) | AK_ESC_TIM_BDTR_MOE;
+    /* Close the window where priority-0 TIM1_BRK preempted between the check
+     * and the BDTR store (a board port can also guard this write with PRIMASK). */
+    if (fault_latched_load(drv) != 0u) {
+        tim1_force_all_off(drv);
+    }
 }
 
 void ak_esc_stm32_bemf_select(void *ctx, unsigned phase, int rising)
@@ -446,7 +565,6 @@ void ak_esc_stm32_timer_start(void *ctx, uint32_t delay_us)
 {
     ak_esc_stm32_t *drv = ctx;
     uint32_t now;
-    uint32_t sr;
 
     if (drv == NULL || !drv->initialized) {
         return;
@@ -454,11 +572,10 @@ void ak_esc_stm32_timer_start(void *ctx, uint32_t delay_us)
     if (delay_us == 0u) {
         delay_us = 1u;
     }
-    now = AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_CNT_OFF));
+    now = ak_esc_stm32_now_us();
     AK_ESC_REG32(AK_ESC_TIM_CCR(AK_ESC_TIM2_BASE, 0u)) = now + delay_us;
-    sr = AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_SR_OFF));
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_SR_OFF)) =
-        sr & ~AK_ESC_TIM_SR_CC1IF;
+        ~AK_ESC_TIM_SR_CC1IF;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_DIER_OFF)) |=
         AK_ESC_TIM_DIER_CC1IE;
 }
@@ -530,17 +647,191 @@ void ak_esc_stm32_dshot_reply(void *ctx, uint32_t levels, uint32_t bit_hz)
 
 void ak_esc_stm32_on_tim1_brk_isr(ak_esc_stm32_t *drv)
 {
+    if (drv == NULL || !drv->initialized) {
+        return;
+    }
+    fault_latched_store(drv, 1u);
+    drv->tim1_brk_count++;
+    tim1_force_all_off(drv);
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_SR_OFF)) =
+        ~(AK_ESC_TIM_SR_BIF | AK_ESC_TIM_SR_B2IF);
+    ak_esc_mailbox_request_hw_fault(drv->mbox);
+}
+
+void ak_esc_stm32_on_tim1_up_isr(ak_esc_stm32_t *drv)
+{
+    uint32_t sr;
+
+    if (drv == NULL || !drv->initialized || drv->esc == NULL) {
+        return;
+    }
+    sr = AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_SR_OFF));
+    if ((sr & AK_ESC_TIM_SR_UIF) == 0u) {
+        return;
+    }
+    AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_SR_OFF)) =
+        ~AK_ESC_TIM_SR_UIF;
+    if ((sr & (AK_ESC_TIM_SR_BIF | AK_ESC_TIM_SR_B2IF)) != 0u) {
+        fault_latched_store(drv, 1u);
+        tim1_force_all_off(drv);
+        ak_esc_mailbox_request_hw_fault(drv->mbox);
+    }
+    drv->tim1_up_count++;
+    if (++drv->tick_div < drv->ticks_per_ms) {
+        return;
+    }
+    drv->tick_div = 0u;
+    {
+        const uint32_t now_us = ak_esc_stm32_now_us();
+
+        (void)ak_esc_poll_mailbox(drv->esc, drv->mbox, now_us);
+        ak_esc_tick(drv->esc, now_us);
+        if (drv->bemf_blanked == 0u) {
+            tim2_arm_blanking(drv, now_us);
+        }
+    }
+}
+
+void ak_esc_stm32_on_tim1_com_isr(ak_esc_stm32_t *drv)
+{
     uint32_t sr;
 
     if (drv == NULL || !drv->initialized) {
         return;
     }
-    drv->hw_fault_latched = 1u;
-    tim1_force_all_off(drv);
     sr = AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_SR_OFF));
+    if ((sr & AK_ESC_TIM_SR_COMIF) == 0u) {
+        return;
+    }
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM1_BASE, AK_ESC_TIM_SR_OFF)) =
-        sr & ~(AK_ESC_TIM_SR_BIF | AK_ESC_TIM_SR_B2IF);
-    ak_esc_mailbox_request_hw_fault(drv->mbox);
+        ~AK_ESC_TIM_SR_COMIF;
+    if (fault_latched_load(drv) != 0u ||
+        (sr & (AK_ESC_TIM_SR_BIF | AK_ESC_TIM_SR_B2IF)) != 0u) {
+        if ((sr & (AK_ESC_TIM_SR_BIF | AK_ESC_TIM_SR_B2IF)) != 0u) {
+            fault_latched_store(drv, 1u);
+            ak_esc_mailbox_request_hw_fault(drv->mbox);
+        }
+        tim1_force_all_off(drv);
+        comp_disable_all();
+        return;
+    }
+    drv->tim1_com_count++;
+    if (drv->bemf_blanked == 0u) {
+        tim2_arm_blanking(drv, ak_esc_stm32_now_us());
+    }
+}
+
+void ak_esc_stm32_on_comp_isr(ak_esc_stm32_t *drv)
+{
+    uint32_t csr;
+    int raw;
+    int above;
+
+    if (drv == NULL || !drv->initialized || drv->esc == NULL ||
+        fault_latched_load(drv) != 0u || drv->bemf_blanked != 0u ||
+        drv->active_comp >= AK_ESC_COMP_COUNT) {
+        return;
+    }
+    csr = AK_ESC_REG32(AK_ESC_COMP_CSR_ADDR(drv->active_comp));
+    if ((csr & AK_ESC_COMP_CSR_EN) == 0u) {
+        return;
+    }
+    raw = (csr & AK_ESC_COMP_CSR_VALUE) != 0u;
+    /* COMPx_CSR.POLARITY=1 inverts VALUE on falling-edge sectors. */
+    above = drv->active_rising != 0u ? raw : !raw;
+    drv->comp_isr_count++;
+    ak_esc_on_bemf(drv->esc, ak_esc_stm32_now_us(), above);
+}
+
+void ak_esc_stm32_on_tim2_isr(ak_esc_stm32_t *drv)
+{
+    uint32_t sr;
+    uint32_t now_us;
+
+    if (drv == NULL || !drv->initialized || drv->esc == NULL) {
+        return;
+    }
+    sr = AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_SR_OFF));
+    if ((sr & AK_ESC_TIM_SR_CC1IF) != 0u) {
+        /* Clear CC1IE before calling on_timer() so a re-armed shot sticks. */
+        AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_DIER_OFF)) &=
+            ~AK_ESC_TIM_DIER_CC1IE;
+        AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM2_BASE, AK_ESC_TIM_SR_OFF)) =
+            ~AK_ESC_TIM_SR_CC1IF;
+        now_us = ak_esc_stm32_now_us();
+        drv->tim2_comm_count++;
+        ak_esc_on_timer(drv->esc, now_us);
+        if ((drv->esc->state == AK_ESC_START ||
+             drv->esc->state == AK_ESC_RUN) &&
+            drv->esc->wait_crossing != 0u) {
+            tim2_arm_blanking(drv, now_us);
+        } else {
+            tim2_disarm_blanking(drv);
+            comp_disable_all();
+        }
+        return;
+    }
+    if ((sr & AK_ESC_TIM_SR_CC2IF) != 0u) {
+        tim2_disarm_blanking(drv);
+        drv->tim2_blank_count++;
+        if (fault_latched_load(drv) == 0u &&
+            (drv->esc->state == AK_ESC_START ||
+             drv->esc->state == AK_ESC_RUN) &&
+            drv->esc->wait_crossing != 0u &&
+            drv->active_comp < AK_ESC_COMP_COUNT) {
+            AK_ESC_REG32(AK_ESC_COMP_CSR_ADDR(drv->active_comp)) |=
+                AK_ESC_COMP_CSR_EN;
+        }
+    }
+}
+
+unsigned ak_esc_stm32_on_adc_dma_isr(ak_esc_stm32_t *drv)
+{
+    uint8_t ch;
+    uint32_t isr;
+    uint32_t vbus_raw;
+    int32_t curr_raw;
+    int32_t temp_raw;
+    int32_t tc;
+    ak_esc_sense_t s;
+
+    if (drv == NULL || !drv->initialized || drv->esc == NULL) {
+        return 0u;
+    }
+    ch = drv->hw.dma_ch_adc;
+    isr = AK_ESC_REG32(AK_ESC_DMA1_BASE + AK_ESC_DMA_ISR_OFF);
+    if ((isr & AK_ESC_DMA_FLAG_TE(ch)) != 0u) {
+        AK_ESC_REG32(AK_ESC_DMA1_BASE + AK_ESC_DMA_IFCR_OFF) =
+            AK_ESC_DMA_FLAG_ALL(ch);
+        drv->adc_dma_err_count++;
+        return 0u;
+    }
+    if ((isr & AK_ESC_DMA_FLAG_TC(ch)) == 0u) {
+        return 0u;
+    }
+    AK_ESC_REG32(AK_ESC_DMA1_BASE + AK_ESC_DMA_IFCR_OFF) =
+        AK_ESC_DMA_FLAG_ALL(ch);
+
+    vbus_raw = (uint32_t)(drv->adc_buf[0] & 0x0FFFu);
+    curr_raw = (int32_t)(drv->adc_buf[1] & 0x0FFFu);
+    temp_raw = (int32_t)(drv->adc_buf[2] & 0x0FFFu);
+
+    s.bus_mv = (vbus_raw * drv->hw.adc_vbus_mv_q10) >> 10;
+    s.phase_ma =
+        scale_q8(curr_raw, drv->hw.adc_curr_zero_raw, drv->hw.adc_curr_ma_q8);
+    tc = (int32_t)drv->hw.adc_temp_offset_c +
+         scale_q8(temp_raw, drv->hw.adc_temp_zero_raw,
+                  (int32_t)drv->hw.adc_temp_c_q8);
+    if (tc < INT16_MIN) {
+        tc = INT16_MIN;
+    } else if (tc > INT16_MAX) {
+        tc = INT16_MAX;
+    }
+    s.temp_c = (int16_t)tc;
+
+    drv->adc_isr_count++;
+    ak_esc_on_sense(drv->esc, ak_esc_stm32_now_us(), &s);
+    return 1u;
 }
 
 int ak_esc_stm32_clear_hw_fault(ak_esc_stm32_t *drv, const ak_esc_t *esc)
@@ -557,13 +848,15 @@ int ak_esc_stm32_clear_hw_fault(ak_esc_stm32_t *drv, const ak_esc_t *esc)
     if ((sr & (AK_ESC_TIM_SR_BIF | AK_ESC_TIM_SR_B2IF)) != 0u) {
         return -1;
     }
-    drv->hw_fault_latched = 0u;
+    tim2_disarm_blanking(drv);
+    fault_latched_store(drv, 0u);
     return 0;
 }
 
 unsigned ak_esc_stm32_on_dshot_dma_isr(ak_esc_stm32_t *drv, uint32_t now_us)
 {
     uint32_t edges[AK_ESC_DSHOT_EDGES];
+    uint32_t isr;
     uint32_t acc;
     unsigned rate;
     uint8_t ch;
@@ -572,6 +865,17 @@ unsigned ak_esc_stm32_on_dshot_dma_isr(ak_esc_stm32_t *drv, uint32_t now_us)
         return 0u;
     }
     ch = drv->hw.dma_ch_dshot;
+    isr = AK_ESC_REG32(AK_ESC_DMA1_BASE + AK_ESC_DMA_ISR_OFF);
+    if ((isr & AK_ESC_DMA_FLAG_TE(ch)) != 0u) {
+        AK_ESC_REG32(AK_ESC_DMA1_BASE + AK_ESC_DMA_IFCR_OFF) =
+            AK_ESC_DMA_FLAG_ALL(ch);
+        drv->dshot_dma_err_count++;
+        dshot_arm_rx(drv);
+        return 0u;
+    }
+    if ((isr & AK_ESC_DMA_FLAG_TC(ch)) == 0u) {
+        return 0u;
+    }
     AK_ESC_REG32(AK_ESC_DMA1_BASE + AK_ESC_DMA_IFCR_OFF) =
         AK_ESC_DMA_FLAG_ALL(ch);
 
