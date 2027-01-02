@@ -41,6 +41,79 @@ MESHES = REPO / "assets" / "meshes"
 DT = 0.01
 
 
+def slerp_quat(q0: np.ndarray, q1: np.ndarray, alpha: float) -> np.ndarray:
+    """Shortest-arc spherical linear interpolation between two w-first quaternions."""
+    a = np.asarray(q0, dtype=float).reshape(4)
+    b = np.asarray(q1, dtype=float).reshape(4)
+    t = float(alpha)
+    if not math.isfinite(t):
+        raise ValueError(f"interpolation factor alpha must be finite, got {alpha}")
+    na = float(np.linalg.norm(a))
+    nb = float(np.linalg.norm(b))
+    if not (math.isfinite(na) and math.isfinite(nb)) or na <= 1e-12 or nb <= 1e-12:
+        raise ValueError("cannot SLERP a zero-norm or non-finite quaternion")
+    a = a / na
+    b = b / nb
+    dot = float(np.dot(a, b))
+    if dot < 0.0:
+        b = -b
+        dot = -dot
+    if t == 0.0:
+        return a
+    if t == 1.0:
+        return b
+    if dot > 1.0 - 1e-8:
+        out = (1.0 - t) * a + t * b
+        return out / float(np.linalg.norm(out))
+    theta = math.acos(float(np.clip(dot, -1.0, 1.0)))
+    sin_theta = math.sin(theta)
+    out = (math.sin((1.0 - t) * theta) / sin_theta) * a + (math.sin(t * theta) / sin_theta) * b
+    return out / float(np.linalg.norm(out))
+
+
+def _resolve_frame_indices(index: float, length: int,
+                           loop: tuple[int, int] | None = None) -> tuple[int, int, float]:
+    """Map a possibly fractional sample index onto ``(idx0, idx1, alpha)``."""
+    f = float(index)
+    if not math.isfinite(f):
+        raise ValueError(f"sample index must be finite, got {index}")
+    if length < 1:
+        raise ValueError("cannot sample an empty flight")
+    if loop is not None:
+        i0, i1 = int(loop[0]), int(loop[1])
+        if not (0 <= i0 < i1 <= length):
+            raise ValueError(f"invalid loop bounds {loop} for length {length}")
+        span = i1 - i0
+        rel = (f - i0) % span
+        base = int(math.floor(rel))
+        alpha = rel - base
+        if base >= span or alpha >= 1.0:
+            base = (base + 1) % span
+            alpha = 0.0
+        idx0 = i0 + base
+        if alpha == 0.0:
+            return idx0, idx0, 0.0
+        return idx0, i0 + ((base + 1) % span), alpha
+    clamped = float(np.clip(f, 0.0, float(length - 1)))
+    idx0 = int(math.floor(clamped))
+    alpha = clamped - idx0
+    if alpha == 0.0 or idx0 >= length - 1:
+        return idx0, idx0, 0.0
+    return idx0, idx0 + 1, alpha
+
+
+@dataclass(frozen=True)
+class FlightSample:
+    """Single interpolated pose from a :class:`Flight`."""
+
+    position: np.ndarray            # (3,) world ENU
+    quat: np.ndarray                # (4,) body FRD to world
+    elevons: np.ndarray             # (2,) left, right hinge angle, rad
+    props: np.ndarray               # (k,) shaft angle, rad
+    airspeed: float
+    target: np.ndarray              # (3,) chased waypoint
+
+
 @dataclass
 class Flight:
     """Simulated states at a fixed rate, ready to draw."""
@@ -52,6 +125,44 @@ class Flight:
     props: np.ndarray               # (n, k) shaft angle, rad
     airspeed: np.ndarray
     target: np.ndarray              # (n, 3) the waypoint being chased
+
+    def sample(self, index: float, loop: tuple[int, int] | None = None) -> FlightSample:
+        """Interpolate linearly (SLERP for attitude) at a fractional sample index.
+
+        When ``loop=(i0, i1)`` is given, ``index`` wraps modulo ``i1 - i0`` so
+        ``sample(i1, loop) == sample(i0, loop)`` and the propeller phase wraps
+        smoothly modulo ``2*pi`` matching the local angular step rate.
+        """
+        idx0, idx1, alpha = _resolve_frame_indices(index, len(self.position), loop)
+        if alpha == 0.0:
+            return FlightSample(
+                position=self.position[idx0].copy(),
+                quat=self.quat[idx0].copy(),
+                elevons=self.elevons[idx0].copy(),
+                props=self.props[idx0].copy(),
+                airspeed=float(self.airspeed[idx0]),
+                target=self.target[idx0].copy(),
+            )
+        p0, p1 = self.props[idx0], self.props[idx1]
+        if loop is not None and idx1 == int(loop[0]) and idx0 == int(loop[1]) - 1:
+            i0, i1 = int(loop[0]), int(loop[1])
+            two_pi = 2.0 * math.pi
+            if i1 - i0 >= 2:
+                d_ref = 0.5 * ((p0 - self.props[idx0 - 1]) + (self.props[i0 + 1] - p1))
+            else:
+                d_ref = np.zeros_like(p0)
+            n_turns = np.round((p1 - p0 - d_ref) / two_pi)
+            props = p0 + alpha * ((p1 - p0) - n_turns * two_pi)
+        else:
+            props = (1.0 - alpha) * p0 + alpha * p1
+        return FlightSample(
+            position=(1.0 - alpha) * self.position[idx0] + alpha * self.position[idx1],
+            quat=slerp_quat(self.quat[idx0], self.quat[idx1], alpha),
+            elevons=(1.0 - alpha) * self.elevons[idx0] + alpha * self.elevons[idx1],
+            props=props,
+            airspeed=float((1.0 - alpha) * self.airspeed[idx0] + alpha * self.airspeed[idx1]),
+            target=(1.0 - alpha) * self.target[idx0] + alpha * self.target[idx1],
+        )
 
     def bank_deg(self, i: int) -> float:
         right = quat_to_rotmat(self.quat[i]) @ np.array([0.0, 1.0, 0.0])
@@ -277,18 +388,20 @@ def vehicle_xml(kind: str) -> tuple[list[str], str]:
     return assets, body
 
 
-def pose(studio, flight: Flight, i: int, kind: str) -> None:
-    """Copy simulated sample ``i`` into the render model."""
+def pose(studio, flight: Flight, i: int | float, kind: str,
+         *, loop: tuple[int, int] | None = None) -> None:
+    """Copy simulated sample (or interpolated fractional sample) ``i`` into the render model."""
     import mujoco
 
     def adr(name):
         return int(studio.model.jnt_qposadr[mujoco.mj_name2id(studio.model, mujoco.mjtObj.mjOBJ_JOINT, name)])
 
+    sample = flight.sample(i, loop=loop)
     q = studio.data.qpos
     root = adr("root")
-    q[root:root + 3] = flight.position[i]
-    q[root + 3:root + 7] = flight.quat[i]
-    q[adr("left_elevon_joint")], q[adr("right_elevon_joint")] = flight.elevons[i]
+    q[root:root + 3] = sample.position
+    q[root + 3:root + 7] = sample.quat
+    q[adr("left_elevon_joint")], q[adr("right_elevon_joint")] = sample.elevons
     names = ("left_prop_joint", "right_prop_joint") if kind == "twin" else ("prop_joint",)
     for k, name in enumerate(names):
-        q[adr(name)] = flight.props[i, k]
+        q[adr(name)] = sample.props[k]

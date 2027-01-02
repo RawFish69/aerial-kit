@@ -99,8 +99,8 @@ class RidgeSlalomCircuit:
             radius, center_d, speed, lead = 30.0, 44.0, 18.0, 12.0
             z_base, z_amp = 32.0, 9.0
         else:
-            radius, center_d, speed, lead = 44.0, 62.0, 19.5, 18.0
-            z_base, z_amp = 36.0, 7.5
+            radius, center_d, speed, lead = 44.0, 62.0, 19.5, 22.0
+            z_base, z_amp = 46.0, 7.5
 
         alpha = math.asin(radius / center_d)
 
@@ -190,8 +190,6 @@ def fly_slalom(kind: str, circuit: RidgeSlalomCircuit, laps: float = 2.45) -> tu
         cfg = single_config(speed)
         cfg["controller"]["l1_tecs"].update({
             "l1_distance_m": circuit.lead_m,
-            "max_bank_rad": math.radians(58.0),
-            "max_pitch_rad": math.radians(22.0),
         })
         cfg["simulation"] = {
             "mujoco": {"timestep": 0.002},
@@ -369,40 +367,65 @@ def build_periodic_wing_camera(flight: Flight, i0: int, i1: int) -> tuple[np.nda
     return smooth_v, smooth_bank
 
 
-def wing_shot(flight: Flight, i: int, i0: int, smooth_v: np.ndarray,
+def frame_sample_index(k: int, n_frames: int, i0: int, i1: int) -> float:
+    """Exact fractional sample index for frame ``k`` of a periodic ``n_frames`` loop."""
+    return i0 + k * (i1 - i0) / n_frames
+
+
+def sample_periodic_array(values: np.ndarray, rel_index: float) -> np.ndarray | float:
+    """Linearly interpolate a periodic sequence ``values`` at fractional index ``rel_index``."""
+    f = float(rel_index)
+    if not math.isfinite(f):
+        raise ValueError(f"rel_index must be finite, got {rel_index}")
+    n = len(values)
+    wrapped = f % n
+    idx0 = int(math.floor(wrapped))
+    alpha = wrapped - idx0
+    if idx0 >= n or alpha >= 1.0:
+        idx0 = (idx0 + 1) % n
+        alpha = 0.0
+    if alpha == 0.0:
+        return values[idx0].copy() if values.ndim > 1 else float(values[idx0])
+    idx1 = (idx0 + 1) % n
+    out = (1.0 - alpha) * values[idx0] + alpha * values[idx1]
+    return out if values.ndim > 1 else float(out)
+
+
+def wing_shot(flight: Flight, i: int | float, i0: int, smooth_v: np.ndarray,
               smooth_bank: np.ndarray, kind: str) -> Shot:
-    """Wide cinematic chase camera showcasing the wing's upper planform across +/-60 deg reversals."""
-    k = (i - i0) % len(smooth_v)
-    v = smooth_v[k]
+    """Wide cinematic chase camera showcasing the wing's upper planform across banked reversals."""
+    rel = float(i) - i0
+    v = sample_periodic_array(smooth_v, rel)
+    bank = float(sample_periodic_array(smooth_bank, rel))
+    pos = flight.sample(i, loop=(i0, i0 + len(smooth_v))).position
     horiz = max(1e-3, math.hypot(v[0], v[1]))
     heading = math.atan2(v[1], v[0])
     climb_deg = math.degrees(math.atan2(v[2], horiz))
     # Swing smoothly to the upper/outside of each banked turn so the grey/orange wing planform
     # stays brightly visible against the alpine pines and mountain peaks on BOTH left and right turns.
-    az_offset = float(np.clip(0.36 * smooth_bank[k], -24.0, 24.0))
+    az_offset = float(np.clip(0.36 * bank, -24.0, 24.0))
     elev = float(np.clip(-18.5 + 0.35 * climb_deg, -25.0, -11.0))
     dist = 0.84 if kind == "twin" else 1.24
     fwd = np.array([math.cos(heading), math.sin(heading), 0.0])
-    look = flight.position[i] + (0.11 if kind == "twin" else 0.15) * fwd
+    look = pos + (0.11 if kind == "twin" else 0.15) * fwd
     return Shot(look, distance=dist, azimuth=math.degrees(heading) + az_offset, elevation=elev, fovy=50.0)
 
 
-def update_wing_trail(studio: Studio, flight: Flight, i: int, i0: int | None = None, i1: int | None = None) -> None:
+def update_wing_trail(studio: Studio, flight: Flight, i: int | float,
+                      i0: int | None = None, i1: int | None = None) -> None:
     """Update the dynamic mocap orange comet trail aft of the wing (oldest -> newest)."""
     import mujoco
 
-    lap_len = (i1 - i0) if (i0 is not None and i1 is not None and i1 > i0) else None
-    step_span = max(1, int(round(TRAIL_HISTORY_S / flight.dt)))
-    offset_steps = max(1, int(round(TRAIL_OFFSET_S / flight.dt)))
-
-    def sample_pos(idx_raw: int) -> np.ndarray:
-        if lap_len is not None and i0 is not None:
-            return flight.position[i0 + ((idx_raw - i0) % lap_len)]
-        return flight.position[max(0, min(len(flight.position) - 1, idx_raw))]
+    loop = (i0, i1) if (i0 is not None and i1 is not None and i1 > i0) else None
+    step_span = TRAIL_HISTORY_S / flight.dt
+    offset_steps = TRAIL_OFFSET_S / flight.dt
 
     # Oldest -> newest, ending offset_steps behind the wing so the trail never clips the camera
     pts = np.array([
-        sample_pos(i - offset_steps - int(round((TRAIL_COUNT - k) * step_span / TRAIL_COUNT)))
+        flight.sample(
+            float(i) - offset_steps - (TRAIL_COUNT - k) * step_span / TRAIL_COUNT,
+            loop=loop,
+        ).position
         for k in range(TRAIL_COUNT + 1)
     ])
     update_mocap_trail(studio, pts, TRAIL_COUNT, prefix="wcomet")
@@ -524,10 +547,10 @@ def main() -> None:
             crf=args.crf, max_mb=args.max_mb, keep_lossless=args.keep_lossless,
         ) as writer:
             for k in range(n_frames):
-                idx = i0 + int(round(k * (i1 - i0) / n_frames))
-                pose(studio, flight, idx, args.wing)
-                update_wing_trail(studio, flight, idx, i0, i1)
-                img = studio.render(wing_shot(flight, idx, i0, smooth_v, smooth_bank, args.wing))
+                f_idx = frame_sample_index(k, n_frames, i0, i1)
+                pose(studio, flight, f_idx, args.wing, loop=(i0, i1))
+                update_wing_trail(studio, flight, f_idx, i0, i1)
+                img = studio.render(wing_shot(flight, f_idx, i0, smooth_v, smooth_bank, args.wing))
                 if img.size != clip_size:
                     img = img.resize(clip_size, Image.LANCZOS)
                 if k == 0 and args.poster is not None:
@@ -537,10 +560,10 @@ def main() -> None:
 
     frames: list[Image.Image] = []
     for k in range(n_frames):
-        idx = i0 + int(round(k * (i1 - i0) / n_frames))
-        pose(studio, flight, idx, args.wing)
-        update_wing_trail(studio, flight, idx, i0, i1)
-        img = studio.render(wing_shot(flight, idx, i0, smooth_v, smooth_bank, args.wing))
+        f_idx = frame_sample_index(k, n_frames, i0, i1)
+        pose(studio, flight, f_idx, args.wing, loop=(i0, i1))
+        update_wing_trail(studio, flight, f_idx, i0, i1)
+        img = studio.render(wing_shot(flight, f_idx, i0, smooth_v, smooth_bank, args.wing))
         if img.size != clip_size:
             img = img.resize(clip_size, Image.LANCZOS)
         if k == 0 and args.poster is not None:
