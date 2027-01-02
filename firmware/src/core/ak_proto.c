@@ -38,6 +38,9 @@ uint16_t ak_proto_crc16(const uint8_t *data, unsigned length)
 {
     uint16_t crc = 0xFFFFu;
 
+    if (data == 0) {
+        return crc;
+    }
     for (unsigned i = 0; i < length; i++) {
         crc ^= (uint16_t)data[i] << 8;
         for (int bit = 0; bit < 8; bit++) {
@@ -50,6 +53,9 @@ uint16_t ak_proto_crc16(const uint8_t *data, unsigned length)
 
 void ak_proto_init(ak_proto_t *proto)
 {
+    if (proto == 0) {
+        return;
+    }
     /* Zero the whole thing rather than listing the fields, and then set the
      * ones whose default is not zero.
      *
@@ -135,6 +141,9 @@ static unsigned append_i32le(uint8_t *response, unsigned at, int32_t value,
 static unsigned append_string(uint8_t *response, unsigned at, const char *text,
                               unsigned capacity)
 {
+    if (text == 0) {
+        text = "";
+    }
     unsigned length = 0;
     while (text[length] != '\0') {
         length++;
@@ -210,7 +219,7 @@ static unsigned append_status_body(uint8_t *response, unsigned at,
 unsigned ak_proto_telemetry_frame(const ak_proto_io_t *io, uint32_t now_ms,
                                   uint8_t *out, unsigned capacity)
 {
-    if (capacity < 8u) {
+    if (io == 0 || out == 0 || capacity < 8u) {
         return 0;
     }
     out[0] = AK_PROTO_SYNC1;
@@ -253,6 +262,9 @@ unsigned ak_proto_telemetry_frame(const ak_proto_io_t *io, uint32_t now_ms,
 unsigned ak_proto_log_stream_frame(ak_proto_t *proto, const ak_proto_io_t *io,
                                    uint8_t *out, unsigned capacity)
 {
+    if (proto == 0 || io == 0 || out == 0) {
+        return 0u;
+    }
     /* A frame holds a header, four bytes of index and source, a whole record
      * and a CRC. A caller with less room than that gets nothing rather than a
      * record with its tail cut off: the `append_*` helpers write what fits and
@@ -351,6 +363,9 @@ static int write_allowed(const ak_proto_io_t *io)
 static unsigned append_name(uint8_t *response, unsigned at, const char *name,
                             unsigned capacity)
 {
+    if (name == 0) {
+        name = "";
+    }
     unsigned i = 0;
     while (i < AK_PROTO_SENSOR_NAME && name[i] != '\0') {
         at = append_u8(response, at, (uint8_t)name[i], capacity);
@@ -541,10 +556,13 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
     switch (command) {
     case AK_PROTO_CMD_HELLO: {
         char changed[12];
+        uint32_t param_count = io->params != 0 ? io->params->count : 0u;
+        uint32_t param_changed = io->params != 0 ? io->params->changed : 0u;
+        uint32_t param_hash = io->params != 0 ? ak_params_hash(io->params) : 0u;
         at = append_u8(response, at, AK_PROTO_VERSION, capacity);
         at = append_string(response, at, AK_PRODUCT_STR, capacity);
-        at = append_u16le(response, at, (uint16_t)io->params->count, capacity);
-        ak_format_uint(io->params->changed, 0, changed, sizeof changed);
+        at = append_u16le(response, at, (uint16_t)param_count, capacity);
+        ak_format_uint(param_changed, 0, changed, sizeof changed);
         at = append_string(response, at, changed, capacity);
         /* Appended, never interleaved with the four fields above. That is what
          * lets this be added without moving AK_PROTO_VERSION: a client written
@@ -560,12 +578,12 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
          * It is computed here rather than carried in `io` because the protocol
          * already owns the table it is a hash of. */
         at = append_u32le(response, at, io->features, capacity);
-        at = append_u32le(response, at, ak_params_hash(io->params), capacity);
+        at = append_u32le(response, at, param_hash, capacity);
         break;
     }
 
     case AK_PROTO_CMD_PARAM_GET: {
-        if (args_length < 1u || args[0] >= io->params->count) {
+        if (io->params == 0 || args_length < 1u || args[0] >= io->params->count) {
             at = append_u8(response, at, 1, capacity);
             break;
         }
@@ -598,7 +616,7 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
                                "refused: the aircraft is armed", capacity);
             break;
         }
-        if (args_length < 2u || args[0] >= io->params->count) {
+        if (io->params == 0 || args_length < 2u || args[0] >= io->params->count) {
             at = append_u8(response, at, AK_PROTO_WRITE_NO_SUCH, capacity);
             at = append_string(response, at, "no such parameter", capacity);
             break;
@@ -618,8 +636,18 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
             at = append_string(response, at, "value too long", capacity);
             break;
         }
+        int has_nul = 0;
         for (unsigned i = 0; i < value_length; i++) {
+            if (args[1 + i] == 0u) {
+                has_nul = 1;
+                break;
+            }
             text[i] = (char)args[1 + i];
+        }
+        if (has_nul) {
+            at = append_u8(response, at, AK_PROTO_WRITE_REJECTED, capacity);
+            at = append_string(response, at, "invalid character", capacity);
+            break;
         }
         text[value_length] = '\0';
 
@@ -669,7 +697,9 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
         } else if (io->save(io->ctx) != 0) {
             status = AK_PROTO_WRITE_STORAGE_ERROR; /* the board refused the write */
         } else {
-            ak_params_mark_saved(io->params);
+            if (io->params != 0) {
+                ak_params_mark_saved(io->params);
+            }
         }
         at = append_u8(response, at, (uint8_t)status, capacity);
         break;
@@ -685,6 +715,11 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
             at = append_u8(response, at, AK_PROTO_WRITE_REFUSED_ARMED, capacity);
             at = append_string(response, at,
                                "refused: the aircraft is armed", capacity);
+            break;
+        }
+        if (io->params == 0) {
+            at = append_u8(response, at, AK_PROTO_WRITE_NO_SUCH, capacity);
+            at = append_string(response, at, "no such parameter", capacity);
             break;
         }
         if (args_length < 1u) {
@@ -760,9 +795,10 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
         int32_t count = io->log_count != 0
                             ? io->log_count(io->ctx, proto->log_source)
                             : -1;
+        uint16_t clamped = count <= 0 ? 0u
+                                      : (count > 0xFFFF ? 0xFFFFu : (uint16_t)count);
 
-        at = append_u16le(response, at,
-                          count > 0 ? (uint16_t)count : 0u, capacity);
+        at = append_u16le(response, at, clamped, capacity);
         break;
     }
 
@@ -784,7 +820,7 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
             break;
         }
         at = append_u8(response, at, 0, capacity);
-        for (unsigned i = 0; i < length && at < capacity; i++) {
+        for (unsigned i = 0; i < length && i < sizeof record && at < capacity; i++) {
             at = append_u8(response, at, record[i], capacity);
         }
         break;
@@ -807,7 +843,8 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
         proto->log_source = wanted;
         at = append_u8(response, at, 0, capacity);
         at = append_u8(response, at, wanted, capacity);
-        at = append_u16le(response, at, (uint16_t)count, capacity);
+        at = append_u16le(response, at,
+                          count > 0xFFFF ? 0xFFFFu : (uint16_t)count, capacity);
         break;
     }
 
@@ -869,10 +906,11 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
             break;
         }
 
-        if (first > (uint16_t)total) {
-            first = (uint16_t)total;
+        uint16_t total16 = total > 0xFFFF ? 0xFFFFu : (uint16_t)total;
+        if (first > total16) {
+            first = total16;
         }
-        uint16_t available = (uint16_t)((uint16_t)total - first);
+        uint16_t available = (uint16_t)(total16 - first);
         if (count > available) {
             count = available;
         }
@@ -898,10 +936,9 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
          * would wrap at 65536 - and this board's flash ring holds 6 552, so a
          * wrap is not reachable today, which is exactly the kind of reasoning
          * that stops being true the first time a board overflows the uint16
-         * index. Clamping to `total` cannot wrap. */
+         * index. Clamping to `total16` cannot wrap. */
         proto->log_stream_end =
-            (uint16_t)(first + count <= (uint16_t)total ? first + count
-                                                        : (uint16_t)total);
+            (uint16_t)(first + count <= total16 ? first + count : total16);
         proto->log_stream_hz = (uint8_t)rate;
 
         at = append_u8(response, at, 0, capacity);
@@ -920,15 +957,14 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
          * hoping would cut an entry in half, and half an entry reads as the next
          * entry's bytes - a wrong name against a right value, which is the one
          * mistake this table has made before. */
-        unsigned count = io->params->count;
-
-        if (args_length < 1u) {
+        if (io->params == 0 || args_length < 1u) {
             /* A page has to say from where. Answering a request that named no
              * index would be answering a question nobody asked, and the answer
              * would look exactly like a complete table. */
             at = append_u8(response, at, 1, capacity);
             break;
         }
+        unsigned count = io->params->count;
 
         unsigned first = args[0];
         unsigned status = 0;
@@ -998,7 +1034,7 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
     }
 
     case AK_PROTO_CMD_PARAM_HELP: {
-        if (args_length < 3u || args[0] >= io->params->count) {
+        if (io->params == 0 || args_length < 3u || args[0] >= io->params->count) {
             at = append_u8(response, at, 1, capacity);
             break;
         }
@@ -1300,7 +1336,7 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
         /* The rebuild happens here, on the first request of a walk and only
          * that one, so the pages of one walk describe one moment. */
         if (io->preflight == 0 || !io->preflight(io->ctx, index, &lines, &count) ||
-            count == 0u) {
+            lines == 0 || count == 0u) {
             at = append_u8(response, at, AK_PROTO_PREFLIGHT_NONE, capacity);
             break;
         }
@@ -1661,6 +1697,9 @@ static unsigned handle_command(ak_proto_t *proto, const ak_proto_io_t *io,
 unsigned ak_proto_feed(ak_proto_t *proto, const ak_proto_io_t *io, uint8_t byte,
                        uint32_t now_ms, uint8_t *response, unsigned capacity)
 {
+    if (proto == 0) {
+        return 0;
+    }
     proto->bytes++;
 
     /* A frame that stops part way is abandoned after a gap. Bytes inside a frame
@@ -1706,6 +1745,11 @@ unsigned ak_proto_feed(ak_proto_t *proto, const ak_proto_io_t *io, uint8_t byte,
         break;
 
     case STATE_BODY:
+        if (proto->held >= sizeof proto->buffer) {
+            proto->bad_length++;
+            proto->state = STATE_DRAIN;
+            break;
+        }
         proto->buffer[proto->held++] = byte;
 
         /* Version, command and length arrive first; after that the length says
@@ -1739,8 +1783,15 @@ unsigned ak_proto_feed(ak_proto_t *proto, const ak_proto_io_t *io, uint8_t byte,
             proto->bad_crc++;
             break;
         }
+        if (proto->buffer[0] != AK_PROTO_VERSION) {
+            proto->bad_length++;
+            break;
+        }
         proto->frames++;
 
+        if (io == 0 || response == 0) {
+            break;
+        }
         unsigned written = handle_command(proto, io, proto->buffer, capacity,
                                           response);
         if (written > 0) {
@@ -1755,6 +1806,9 @@ unsigned ak_proto_feed(ak_proto_t *proto, const ak_proto_io_t *io, uint8_t byte,
 
 void ak_proto_report(const ak_proto_t *proto, ak_printf_fn out)
 {
+    if (proto == 0 || out == 0) {
+        return;
+    }
     out("protocol:  %u bytes, %u frames, %u responses, %u bad crc, %u bad "
         "length, %u unknown\n",
         proto->bytes, proto->frames, proto->responses, proto->bad_crc,
@@ -1763,6 +1817,9 @@ void ak_proto_report(const ak_proto_t *proto, ak_printf_fn out)
 
 int ak_proto_idle_at(const ak_proto_t *proto, uint32_t now_ms)
 {
+    if (proto == 0) {
+        return 1;
+    }
     if (proto->state == STATE_SYNC1) {
         return 1;
     }

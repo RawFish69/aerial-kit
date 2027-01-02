@@ -37,6 +37,7 @@ void test_gps(void);
 void test_navigation(void);
 void test_gps_config(void);
 void test_protocol(void);
+void test_proto_params_cli_hardening(void);
 void test_rc_calibration(void);
 void test_accel_calibration(void);
 void test_mixer_parity(void);

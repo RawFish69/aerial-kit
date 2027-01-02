@@ -4797,6 +4797,8 @@ static void group_console(void)
     test_params_and_cli();
     printf("\nconfig protocol\n");
     test_protocol();
+    printf("\nprotocol, params, and cli hardening\n");
+    test_proto_params_cli_hardening();
     printf("\nthe dshot console commands\n");
     test_dshot_console();
     test_dshot_edt_console();

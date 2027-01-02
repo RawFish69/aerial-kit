@@ -32,7 +32,7 @@ unsigned ak_params_long_name(void)
  * functions, so the three cannot come to disagree about what fits. */
 static int name_fits(const char *name)
 {
-    return ak_strlen(name) < (unsigned)AK_PARAM_NAME_MAX;
+    return name != 0 && ak_strlen(name) < (unsigned)AK_PARAM_NAME_MAX;
 }
 
 /*
@@ -79,10 +79,15 @@ unsigned ak_param_group_count(void)
 
 void ak_params_init(ak_params_t *params, ak_param_t *items, unsigned count)
 {
+    if (params == 0) {
+        return;
+    }
     params->items = items;
     /* Clamped rather than trusted: a caller that registered more than the table
      * holds has a bug, and reading past the end of it is not how to find out. */
-    params->count = count < AK_PARAMS_MAX ? count : AK_PARAMS_MAX;
+    params->count = (items != 0 && count < AK_PARAMS_MAX)
+                        ? count
+                        : (items != 0 ? AK_PARAMS_MAX : 0u);
     params->changed = 0;
     params->load_applied = 0;
     params->load_unknown = 0;
@@ -110,8 +115,10 @@ unsigned ak_params_add_float(ak_param_t *items, unsigned n, const char *name,
      * saved and never loaded back - the parameter would look present and
      * behave as though it had never been configured. Refusing makes it absent,
      * which is the failure this table already knows how to report. */
-    if (!name_fits(name)) {
-        params_long_name++;
+    if (items == 0 || value == 0 || !name_fits(name)) {
+        if (!name_fits(name)) {
+            params_long_name++;
+        }
         return n;
     }
     if (n >= AK_PARAMS_MAX) {
@@ -119,7 +126,7 @@ unsigned ak_params_add_float(ak_param_t *items, unsigned n, const char *name,
         return n;
     }
     items[n].name = name;
-    items[n].help = help;
+    items[n].help = help != 0 ? help : "";
     items[n].type = AK_PARAM_FLOAT;
     items[n].group = group;
     items[n].decimals = decimals;
@@ -141,8 +148,10 @@ unsigned ak_params_add_u32(ak_param_t *items, unsigned n, const char *name,
      * saved and never loaded back - the parameter would look present and
      * behave as though it had never been configured. Refusing makes it absent,
      * which is the failure this table already knows how to report. */
-    if (!name_fits(name)) {
-        params_long_name++;
+    if (items == 0 || value == 0 || !name_fits(name)) {
+        if (!name_fits(name)) {
+            params_long_name++;
+        }
         return n;
     }
     if (n >= AK_PARAMS_MAX) {
@@ -150,7 +159,7 @@ unsigned ak_params_add_u32(ak_param_t *items, unsigned n, const char *name,
         return n;
     }
     items[n].name = name;
-    items[n].help = help;
+    items[n].help = help != 0 ? help : "";
     items[n].type = AK_PARAM_U32;
     items[n].group = group;
     items[n].decimals = 0;
@@ -173,19 +182,21 @@ unsigned ak_params_add_text(ak_param_t *items, unsigned n, const char *name,
      * saved and never loaded back - the parameter would look present and
      * behave as though it had never been configured. Refusing makes it absent,
      * which is the failure this table already knows how to report. */
-    if (!name_fits(name)) {
-        params_long_name++;
+    if (items == 0 || value == 0 || !name_fits(name)) {
+        if (!name_fits(name)) {
+            params_long_name++;
+        }
         return n;
     }
     if (n >= AK_PARAMS_MAX) {
         params_overflow++;
         return n;
     }
-    if (max_len + 1u > AK_PARAM_VALUE_MAX) {
+    if (max_len >= AK_PARAM_VALUE_MAX) {
         max_len = AK_PARAM_VALUE_MAX - 1u;
     }
     items[n].name = name;
-    items[n].help = help;
+    items[n].help = help != 0 ? help : "";
     items[n].type = AK_PARAM_TEXT;
     items[n].group = group;
     items[n].decimals = 0;
@@ -201,6 +212,9 @@ unsigned ak_params_add_text(ak_param_t *items, unsigned n, const char *name,
 
 ak_param_t *ak_params_find(ak_params_t *params, const char *name)
 {
+    if (params == 0 || params->items == 0 || name == 0) {
+        return 0;
+    }
     for (unsigned i = 0; i < params->count; i++) {
         if (ak_str_eq(params->items[i].name, name)) {
             return &params->items[i];
@@ -270,10 +284,18 @@ static void describe_range(const ak_param_t *item, char *buf, unsigned len)
 int ak_params_set(ak_params_t *params, const char *name, const char *text,
                   char *msg, unsigned msg_len)
 {
+    if (params == 0 || name == 0) {
+        set_message(msg, msg_len, "unknown parameter:", "");
+        return -1;
+    }
     ak_param_t *item = ak_params_find(params, name);
     if (item == 0) {
         set_message(msg, msg_len, "unknown parameter:", name);
         return -1;
+    }
+    if (text == 0) {
+        set_message(msg, msg_len, "missing value:", name);
+        return -2;
     }
 
     if (item->type == AK_PARAM_TEXT) {
@@ -340,7 +362,7 @@ unsigned ak_params_format_value(const ak_param_t *item, ak_param_value_t value,
      * instrument for it: a caller that passes zero still owns the bytes at that
      * address, so the write is only out of bounds by the caller's declaration
      * rather than by the allocation. The test is a canary byte. */
-    if (len == 0u) {
+    if (item == 0 || buf == 0 || len == 0u) {
         return 0u;
     }
     if (item->type == AK_PARAM_U32) {
@@ -353,7 +375,7 @@ unsigned ak_params_format_value(const ak_param_t *item, ak_param_value_t value,
 
 unsigned ak_params_get_value(const ak_param_t *item, char *buf, unsigned len)
 {
-    if (len == 0u) {
+    if (item == 0 || buf == 0 || len == 0u) {
         return 0u;
     }
     if (item->type == AK_PARAM_TEXT) {
@@ -376,7 +398,7 @@ unsigned ak_params_get_value(const ak_param_t *item, char *buf, unsigned len)
 
 void ak_params_get_default_text(const ak_param_t *item, char *buf, unsigned len)
 {
-    if (len == 0u) {
+    if (item == 0 || buf == 0 || len == 0u) {
         return;
     }
     if ((item->flags & AK_PARAM_SECRET) != 0u) {
@@ -392,6 +414,9 @@ void ak_params_get_default_text(const ak_param_t *item, char *buf, unsigned len)
 
 void ak_params_get_text(const ak_param_t *item, char *buf, unsigned len)
 {
+    if (item == 0 || buf == 0 || len == 0u) {
+        return;
+    }
     if (item->type == AK_PARAM_TEXT && (item->flags & AK_PARAM_SECRET) != 0u) {
         ak_strlcpy(buf, "***", len);
         return;
@@ -416,7 +441,7 @@ void ak_params_dump(ak_params_t *params, ak_printf_fn out)
 
 void ak_params_default_one(ak_params_t *params, unsigned index)
 {
-    if (index >= params->count) {
+    if (params == 0 || params->items == 0 || index >= params->count) {
         return;
     }
     ak_param_t *item = &params->items[index];
@@ -433,6 +458,9 @@ void ak_params_default_one(ak_params_t *params, unsigned index)
 
 void ak_params_reset(ak_params_t *params)
 {
+    if (params == 0 || params->items == 0) {
+        return;
+    }
     /* One row at a time, through the same function the wire's `default` calls,
      * so "reset everything" and "reset this one" cannot come to mean different
      * things - which is the failure mode a second implementation would have
@@ -445,6 +473,9 @@ void ak_params_reset(ak_params_t *params)
 
 void ak_params_mark_saved(ak_params_t *params)
 {
+    if (params == 0) {
+        return;
+    }
     params->changed = 0;
 }
 
@@ -499,7 +530,7 @@ unsigned ak_params_serialize(ak_params_t *params, char *buf, unsigned len)
     unsigned pos = 0;
     char value[AK_PARAM_VALUE_MAX];
 
-    if (len == 0) {
+    if (params == 0 || params->items == 0 || buf == 0 || len == 0) {
         return 0;
     }
 
@@ -537,7 +568,7 @@ int ak_params_store(ak_params_t *params, char *buf, unsigned len)
 {
     unsigned length;
 
-    if (len == 0u) {
+    if (params == 0 || buf == 0 || len == 0u) {
         return -1;
     }
     length = ak_params_serialize(params, buf, len);
@@ -627,6 +658,9 @@ static const char *renamed_to(const char *name)
 int ak_params_deserialize(ak_params_t *params, const char *text, char *msg,
                           unsigned msg_len)
 {
+    if (params == 0 || params->items == 0 || text == 0) {
+        return -1;
+    }
     const char *p = text;
 
     /* A load is a question about two builds: what the record carried that this
@@ -670,11 +704,13 @@ int ak_params_deserialize(ak_params_t *params, const char *text, char *msg,
             char value[AK_PARAM_VALUE_MAX];
             unsigned name_len = (unsigned)(equals - p);
             unsigned value_len = (unsigned)(line_end - equals - 1);
+            int name_truncated = name_len >= sizeof name;
+            int value_truncated = value_len >= sizeof value;
 
-            if (name_len >= sizeof name) {
+            if (name_truncated) {
                 name_len = sizeof name - 1u;
             }
-            if (value_len >= sizeof value) {
+            if (value_truncated) {
                 value_len = sizeof value - 1u;
             }
             for (unsigned i = 0; i < name_len; i++) {
@@ -686,13 +722,14 @@ int ak_params_deserialize(ak_params_t *params, const char *text, char *msg,
             }
             value[value_len] = '\0';
 
-            ak_param_t *item = ak_params_find(params, name);
+            /* Never truncate a longer unknown name into a 23-char match. */
+            ak_param_t *item = name_truncated ? 0 : ak_params_find(params, name);
             int renamed = 0;
 
             /* A name this build renamed is not a name this build lacks. Try
              * the current spelling before deciding the record carried
              * something from a build we cannot speak to. */
-            if (item == 0) {
+            if (item == 0 && !name_truncated) {
                 const char *now = renamed_to(name);
 
                 if (now != 0) {
@@ -706,7 +743,11 @@ int ak_params_deserialize(ak_params_t *params, const char *text, char *msg,
                  * historical fact and does not go back into the table. */
                 char why[48];
                 why[0] = '\0';
-                if (ak_params_set(params, item->name, value, why, sizeof why) != 0) {
+                if (value_truncated ||
+                    ak_params_set(params, item->name, value, why, sizeof why) != 0) {
+                    if (value_truncated) {
+                        ak_strlcpy(why, "value too long", sizeof why);
+                    }
                     if (refused == 0) {
                         /* Named: "out of range 0.000..2.000" alone does not
                          * say which of forty-five parameters it was. */
@@ -802,6 +843,9 @@ int ak_params_deserialize(ak_params_t *params, const char *text, char *msg,
 void ak_params_load_report(const ak_params_t *params,
                            ak_params_load_report_t *out)
 {
+    if (params == 0 || out == 0) {
+        return;
+    }
     out->total = params->count;
     out->applied = params->load_applied;
     out->unknown = params->load_unknown;
@@ -833,6 +877,10 @@ uint32_t ak_params_hash(const ak_params_t *params)
 {
     char value[AK_PARAM_VALUE_MAX];
     uint32_t hash = 0x811C9DC5u;
+
+    if (params == 0 || params->items == 0) {
+        return hash;
+    }
 
     /* Table order, not sorted: the order is a property of the build, so two
      * builds that register the same parameters in a different order hash

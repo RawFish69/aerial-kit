@@ -1,5 +1,7 @@
 #include "ak_text.h"
 
+#include <float.h>
+
 unsigned ak_strlen(const char *text)
 {
     unsigned n = 0;
@@ -58,10 +60,10 @@ static int is_digit(char c)
 
 static float scale_by_power_of_ten(float value, int exponent)
 {
-    if (exponent > 30) {
-        exponent = 30;
-    } else if (exponent < -30) {
-        exponent = -30;
+    if (exponent > 50) {
+        exponent = 50;
+    } else if (exponent < -50) {
+        exponent = -50;
     }
     while (exponent > 0) {
         value *= 10.0f;
@@ -156,7 +158,7 @@ int ak_parse_float(const char *text, float *out)
     }
 
     p = ak_skip_spaces(p);
-    if (*p != '\0') {
+    if (*p != '\0' || !(value >= -FLT_MAX && value <= FLT_MAX)) {
         return 0;
     }
 
@@ -286,6 +288,16 @@ unsigned ak_format_fixed(float value, unsigned decimals, char *buf, unsigned len
         pos = emit(buf, len, pos, 'n');
         pos = emit(buf, len, pos, 'a');
         pos = emit(buf, len, pos, 'n');
+        return emit_terminate(buf, len, pos);
+    }
+    if (value > FLT_MAX || value < -FLT_MAX) {
+        unsigned pos = 0;
+        if (value < 0.0f) {
+            pos = emit(buf, len, pos, '-');
+        }
+        pos = emit(buf, len, pos, 'i');
+        pos = emit(buf, len, pos, 'n');
+        pos = emit(buf, len, pos, 'f');
         return emit_terminate(buf, len, pos);
     }
     /* Seven, because a latitude is written in seven decimal places and

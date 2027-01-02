@@ -25,11 +25,17 @@
  */
 void ak_cli_prompt(ak_cli_t *cli)
 {
+    if (cli == 0 || cli->io.out == 0) {
+        return;
+    }
     cli->io.out("ak> ");
 }
 
 void ak_cli_forget(ak_cli_t *cli)
 {
+    if (cli == 0) {
+        return;
+    }
     /* Only if there is something to forget. The common case is a port with no
      * half-typed line on it - a client that only ever speaks the protocol, a
      * person who pressed return - and printing a newline at every binary byte
@@ -44,6 +50,9 @@ void ak_cli_forget(ak_cli_t *cli)
 void ak_cli_init(ak_cli_t *cli, const ak_cli_io_t *io, ak_params_t *params,
                  ak_flight_t *flight)
 {
+    if (cli == 0 || io == 0) {
+        return;
+    }
     cli->io = *io;
     cli->params = params;
     cli->flight = flight;
@@ -916,7 +925,9 @@ static int command_save(ak_cli_t *cli)
      * safety rule is one copy too many; see ak_params_save(). */
     int length = ak_params_save(cli->params, cli->config, sizeof cli->config,
                                 cli->io.config_write,
-                                ak_flight_config_writable(cli->flight));
+                                cli->flight != 0
+                                    ? ak_flight_config_writable(cli->flight)
+                                    : 1);
     /* Not while it is flying. The answer comes from the flight core and is
      * passed in, so this route cannot persist without having asked - and the
      * reason is on ak_flight_config_writable. */
@@ -953,7 +964,7 @@ static const char *value_after_name(const char *line, const char *name)
         if (*p == '\0') {
             return 0;
         }
-        while (*p != '\0' && *p != ' ') {
+        while (*p != '\0' && *p != ' ' && *p != '\t') {
             p++;
         }
         p = ak_skip_spaces(p);
@@ -970,6 +981,11 @@ static int command_load(ak_cli_t *cli)
     int length = cli->io.config_read(cli->config, sizeof cli->config - 1u);
     if (length <= 0) {
         cli->io.out("no saved configuration\n");
+        return 1;
+    }
+    if (length >= (int)sizeof cli->config) {
+        cli->io.out("load: saved configuration exceeds %u bytes\n",
+                    (unsigned)(sizeof cli->config - 1u));
         return 1;
     }
     cli->config[length] = '\0';
@@ -1014,22 +1030,28 @@ static int command_load(ak_cli_t *cli)
 
 int ak_cli_run(ak_cli_t *cli, const char *line)
 {
+    if (cli == 0 || line == 0 || cli->io.out == 0) {
+        return 1;
+    }
     char words[AK_CLI_MAX_ARGS][AK_CLI_LINE_MAX / 2];
     unsigned argc = 0;
     const char *p = ak_skip_spaces(line);
 
     /* Split into words, terminated in place. A word longer than the buffer is
-     * cut rather than overrunning; the parameter range check catches the rest. */
+     * cut and its remainder skipped rather than overflowing or splitting into a
+     * phantom next argument; the parameter range check catches the rest. */
     while (*p != '\0' && argc < AK_CLI_MAX_ARGS) {
         unsigned n = 0;
-        while (*p != '\0' && *p != ' ' && n + 1u < sizeof words[0]) {
+        while (*p != '\0' && *p != ' ' && *p != '\t' &&
+               n + 1u < sizeof words[0]) {
             words[argc][n++] = *p++;
         }
         words[argc][n] = '\0';
-        argc++;
-        while (*p == ' ') {
+        while (*p != '\0' && *p != ' ' && *p != '\t') {
             p++;
         }
+        argc++;
+        p = ak_skip_spaces(p);
     }
 
     cli->commands++;
@@ -1317,8 +1339,10 @@ int ak_cli_run(ak_cli_t *cli, const char *line)
         ak_param_t *item = ak_params_find(cli->params, words[1]);
         char value[AK_PARAM_VALUE_MAX];
         apply_change(cli);
-        ak_params_get_text(item, value, sizeof value);
-        cli->io.out("%s = %s\n", item->name, value);
+        if (item != 0) {
+            ak_params_get_text(item, value, sizeof value);
+            cli->io.out("%s = %s\n", item->name, value);
+        }
         return 0;
     }
     if (ak_str_eq(cmd, "defaults")) {
@@ -1338,10 +1362,11 @@ int ak_cli_run(ak_cli_t *cli, const char *line)
         return 0;
     }
     if (ak_str_eq(cmd, "reboot")) {
-        /* Guard strictly on the disarmed predicate (not
-         * ak_flight_config_writable()) so disarmed failsafe/RTH states remain
+        /* Guard strictly on the disarmed predicate (plus live ARMED state if
+         * no predicate is wired) so disarmed failsafe/RTH states remain
          * rebootable while an armed aircraft refuses cleanly. */
-        if (cli->io.disarmed != 0 && !cli->io.disarmed()) {
+        if ((cli->io.disarmed != 0 && !cli->io.disarmed()) ||
+            (cli->flight != 0 && ak_flight_state(cli->flight) == AK_FLIGHT_ARMED)) {
             cli->io.out("reboot: refusing - the aircraft is armed; disarm "
                         "before resetting\n");
             return 1;
@@ -1355,7 +1380,8 @@ int ak_cli_run(ak_cli_t *cli, const char *line)
         return 0;
     }
     if (ak_str_eq(cmd, "dfu")) {
-        if (cli->io.disarmed != 0 && !cli->io.disarmed()) {
+        if ((cli->io.disarmed != 0 && !cli->io.disarmed()) ||
+            (cli->flight != 0 && ak_flight_state(cli->flight) == AK_FLIGHT_ARMED)) {
             cli->io.out("dfu: refusing - the aircraft is armed; disarm before "
                         "entering its rom bootloader\n");
             return 1;
@@ -1386,6 +1412,9 @@ int ak_cli_run(ak_cli_t *cli, const char *line)
 
 void ak_cli_feed(ak_cli_t *cli, char c)
 {
+    if (cli == 0 || cli->io.out == 0) {
+        return;
+    }
     if (c == '\r' || c == '\n') {
         cli->io.out("\r\n");
         if (cli->overflow) {
