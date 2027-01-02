@@ -93,7 +93,7 @@ check-estimator:
 	build/host/test_estimator_drift
 # Host compiler: bidirectional DShot, this firmware's side against the ESC core
 # in esc/.
-DSHOT_BIDIR_SRCS := $(addprefix src/core/flight/,ak_dshot_bidir.c ak_dshot_capture.c ak_dshot_gcr.c ak_dshot_timing.c ak_output.c ak_math.c) esc/src/ak_esc.c esc/src/ak_esc_dshot.c
+DSHOT_BIDIR_SRCS := $(addprefix src/core/flight/,ak_dshot_bidir.c ak_dshot_capture.c ak_dshot_gcr.c ak_dshot_timing.c ak_output.c ak_math.c) esc/src/ak_esc.c esc/src/ak_esc_cfg.c esc/src/ak_esc_diag.c esc/src/ak_esc_dshot.c
 .PHONY: check-dshot-bidir
 check-dshot-bidir:
 	@mkdir -p build/host
