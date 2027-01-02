@@ -76,6 +76,96 @@ bit limits, center-aligned `ARR`, dead-time matching (`150..2000 ns`), hardware
 break/MOE/`AOE=0` semantics, `TIM1_TRGO2` ADC on-time trigger alignment, and
 `TIM1` comparator blanking.
 
+## Closed-loop STM32 ISR wiring (`ak_esc_stm32.h` / `ak_esc_stm32.c`)
+
+`src/ak_esc_stm32.c` implements CMSIS-free, register-level peripheral init and
+closed-loop ISR entrypoints for both `STM32G431` (RM0440) and `STM32G071`
+(RM0444), keeping strict separation across the three NVIC priority domains:
+
+| ISR / Entrypoint | Domain (NVIC) | Hardware registers touched | Core interaction |
+| --- | --- | --- | --- |
+| `ak_esc_stm32_on_tim1_brk_isr()` | Fault (`0`) | `TIM1` (`BDTR`/`CCER`/`CCRx`/`CCMRx`/`EGR`/`SR`) | Sets atomic `hw_fault_latched`, clears `MOE=0` (`AOE=0`), bumps `hw_fault_seq`; never touches `ak_esc_t` |
+| `ak_esc_stm32_on_tim1_up_isr()` | Fast (`1`) | `TIM1_SR` (`UIF`, `BIF`/`B2IF` check), `TIM2_CNT` | Runs `ak_esc_poll_mailbox()` + `ak_esc_tick()` every `ticks_per_ms` (48) PWM cycles |
+| `ak_esc_stm32_on_tim1_com_isr()` | Fast (`1`) | `TIM1_SR` (`COMIF`), `TIM1` safe-off on break, `TIM2_CCR2` | Enforces safe-off if break latched; arms post-commutation blanking window |
+| `ak_esc_stm32_on_comp_isr()` | Fast (`1`) | `COMPx_CSR` (`EN`, `VALUE`, `POLARITY` de-inversion), `TIM2_CNT` | Skips blanked windows; forwards `above` to `ak_esc_on_bemf()` |
+| `ak_esc_stm32_on_tim2_isr()` | Fast (`1`) | `TIM2` (`CCR1`/`CC1IE`, `CCR2`/`CC2IE`), `COMPx_CSR` | `CCR1` calls `ak_esc_on_timer()` and arms `CCR2` blanking; `CCR2` re-enables `COMP` |
+| `ak_esc_stm32_on_adc_dma_isr()` | Fast (`1`) | `DMA1_ISR`/`IFCR` (`TC`/`TE`), `TIM2_CNT` | Converts `adc_buf[0..2]` via integer Q10/Q8 scaling to `ak_esc_on_sense()` |
+| `ak_esc_stm32_on_dshot_dma_isr()` | DShot (`2`) | `TIM3`, `DMA1`/`DMAMUX1` DShot channel only | Unwraps 16→32 edges, calls `ak_esc_dshot_on_edges()`, sends 21-bit reply, re-arms RX; never touches `ak_esc_t` |
+
+Key hardware-level invariants verified in `tests/test_stm32_regs.c` and
+`tests/test_stm32_closed_loop.c` (against `rig.c`'s 3-phase motor model):
+
+- `TIM1_BDTR.AOE` is never set; `OSSI=1`, `OSSR=1`, `BKE=1`, `BK2E=1` remain
+  enabled across every update, and `set_bridge()` re-checks atomic
+  `hw_fault_latched` immediately after writing `MOE=1` (a board port can
+  additionally guard that store with `PRIMASK`).
+- `TIM1_CR2.CCPC=1` with `TIM1_EGR.COMG` latches all three phases atomically;
+  `tim1_force_all_off()` clears `COMIF` right after its own `COMG` so fault
+  shutdown cannot re-trigger `TIM1_COM`.
+- `TIM1_RCR=1` yields one update event per center-aligned 48 kHz PWM cycle
+  instead of two (96 kHz).
+- `TIMx_SR` (`rc_w0`) clears use atomic `~FLAG` writes rather than
+  read-modify-write.
+- `ADC1` DMA ignores spurious `HT` events without `TC`, rejects `TE` transfer
+  errors without calling `ak_esc_on_sense()`, and supports signed current plus
+  positive or negative temperature slopes.
+- `TIM3`+`DMA1` DShot ignores `HT` without `TC` and re-arms RX cleanly on
+  `TE` without injecting false link rejects.
+- `ak_esc_stm32_clear_hw_fault()` refuses release until both `ak_esc_t` has
+  cleared its fault and `TIM1_SR.BIF`/`B2IF` are low.
+
+## Measured Wave 3 size and instruction budget
+
+Measured with `arm-none-eabi-gcc` 13.3.1 (`-Os -mthumb -ffreestanding`, zero
+warnings under `-Wall -Wextra -Werror -Wpedantic -Wshadow -Wundef -Wconversion
+-Wsign-conversion -Wdouble-promotion -Wstrict-prototypes -Wmissing-prototypes
+-Wcast-qual -Wformat=2`) and `qemu-arm-static` via `make size` and
+`make insn-count`. `tools/insn_count.c` maps `0x40000000` (and `0x50000000` on
+`G431`) with `SYS_mmap2` so `ak_esc_stm32.c` executes unmocked direct register
+accesses. Estimated µs figures assume **2 cycles per instruction** (not timed
+on silicon; IRQ entry/exit adds 16 cycles on M0+ and 12 cycles on M4).
+
+### Object size (`make -C firmware/esc size`)
+
+| Object | M0+ (`STM32G071`) | M4 (`STM32G431`) |
+| --- | ---: | ---: |
+| `ak_esc.o` | 3924 B | 3566 B |
+| `ak_esc_dshot.o` | 556 B | 550 B |
+| `ak_esc_mailbox.o` | 1032 B | 990 B |
+| `ak_esc_port.o` | 860 B | 796 B |
+| `ak_esc_stm32.o` | 3822 B | 3268 B |
+| **Total `.text` (0 `.data`, 0 `.bss`)** | **10194 B** | **9170 B** |
+
+Static state sizes: `sizeof(ak_esc_t) = 296 B`,
+`sizeof(ak_esc_mailbox_t) = 252 B`, `sizeof(ak_esc_stm32_t) = 232 B`
+(**780 B** combined, excluding stack and libgcc divide helpers on M0+).
+
+### STM32 HAL & ISR instruction counts (`make -C firmware/esc insn-count`)
+
+| Entrypoint | Domain | M0+ (`G071`) insns | Est. µs @ 64 MHz | M4 (`G431`) insns | Est. µs @ 170 MHz |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `ak_esc_stm32_on_tim1_brk_isr` | Fault | 100 | 3.1 | 73 | 0.9 |
+| `ak_esc_stm32_on_tim1_up_isr` (idle cycle, 47/48) | Fast | 41 | 1.3 | 30 | 0.4 |
+| `ak_esc_stm32_on_tim1_up_isr` (1 kHz tick + drain) | Fast | 587 | 18.3 | 397 | 4.7 |
+| `ak_esc_stm32_on_tim1_com_isr` | Fast | 76 | 2.4 | 45 | 0.5 |
+| `ak_esc_stm32_on_comp_isr` (sample) | Fast | 129 | 4.0 | 78 | 0.9 |
+| `ak_esc_stm32_on_comp_isr` (crossing accepted) | Fast | 301 | 9.4 | 178 | 2.1 |
+| `ak_esc_stm32_on_tim2_isr` (blank expiry) | Fast | 70 | 2.2 | 50 | 0.6 |
+| `ak_esc_stm32_on_tim2_isr` (commutate) | Fast | 405 | 12.7 | 278 | 3.3 |
+| `ak_esc_stm32_on_adc_dma_isr` | Fast | 130 | 4.1 | 95 | 1.1 |
+| `ak_esc_stm32_on_dshot_dma_isr` (RX + eRPM TX setup) | DShot | 1365 | 42.7 | 1020 | 12.0 |
+| `ak_esc_stm32_on_dshot_dma_isr` (TX done → re-arm RX) | DShot | 118 | 3.7 | 81 | 1.0 |
+| `ak_esc_stm32_set_bridge` | Fast | 95 | 3.0 | 66 | 0.8 |
+
+Note on `STM32G071` bidirectional DShot600 turnaround: caching the DShot
+150/300/600 reply bit ticks and switching to pointer loops shaved 166 insns on
+M0+ (`1531 → 1365`) and 59 insns on M4 (`1079 → 1020`). On `STM32G431`
+(170 MHz), 1020 insns (~12.0 µs at 2 CPI) clears the ~30 µs reply gap with
+ample margin. On `STM32G071` (64 MHz), 1365 insns (~42.7 µs at 2 CPI under
+`-Os`) exceeds the ~30 µs DShot600 gap; closing that on M0+ requires either
+DShot300, a fused 16-bit edge decoder / `-O2` hot-path compile, and DWT/GPIO
+timing on silicon.
+
 ## State machine
 
 | State | Bridge | Leaves when |
@@ -225,6 +315,14 @@ What the suite shows that the software does not cover:
 consecutive locked-rotor recovery/forgiveness, brownout/over-voltage and
 stale/non-monotonic arming guards, DShot command-storm and loss-of-signal
 timing across ALIGN/START/RUN, and mailbox burst/preemption ordering checks.
+
+`tests/test_stm32_closed_loop.c` drives the full `STM32G431` and `STM32G071`
+register-level ISR chain (`TIM1` BRK/UP/COM, `COMP` with `POLARITY` inversion,
+`TIM2` CCR1/CCR2 commutation/blanking, `ADC1`+`DMA1` fixed-point sensing, and
+`TIM3`+`DMA1` bidirectional DShot600 capture/reply decoded by the flight
+controller's GCR/EDT decoder) against `rig.c`'s 3-phase motor model through
+arm, align, start, closed-loop run, eRPM/EDT telemetry, priority-split
+isolation, `BKIN`/`BKIN2` break latching, overcurrent, and locked-rotor stall.
 
 ## DShot
 

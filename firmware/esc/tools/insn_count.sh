@@ -6,18 +6,25 @@ cd "$(dirname "$0")/.."
 CROSS=${CROSS:-arm-none-eabi-}
 QEMU=${QEMU:-$(command -v qemu-arm || command -v qemu-arm-static)}
 
-for target in "cortex-m0plus cortex-m0" "cortex-m4 cortex-m4"; do
-    cpu=${target% *}
-    model=${target#* }
+for target in "cortex-m0plus cortex-m0 AK_ESC_PORT_TARGET_G071" \
+              "cortex-m4 cortex-m4 AK_ESC_PORT_TARGET_G431"; do
+    set -- $target
+    cpu=$1
+    model=$2
+    def=$3
     out=build/insn/$cpu
     mkdir -p "$out"
-    "${CROSS}gcc" -std=c11 -Os -mthumb -mcpu="$cpu" -ffreestanding \
-        -fno-builtin -nostdlib -static -Iinclude -Wall -Wextra -Werror \
+    "${CROSS}gcc" -std=c11 -Os -mthumb -mcpu="$cpu" -D"$def" -ffreestanding \
+        -fno-builtin -nostdlib -static -Iinclude \
+        -Wall -Wextra -Werror -Wpedantic -Wshadow -Wundef -Wconversion \
+        -Wsign-conversion -Wdouble-promotion -Wstrict-prototypes \
+        -Wmissing-prototypes -Wcast-qual -Wformat=2 \
         tools/insn_count.c src/ak_esc.c src/ak_esc_dshot.c \
-        src/ak_esc_mailbox.c -lgcc -o "$out/insn_count.elf"
+        src/ak_esc_mailbox.c src/ak_esc_port.c src/ak_esc_stm32.c \
+        -lgcc -o "$out/insn_count.elf"
     "$QEMU" -cpu "$model" -one-insn-per-tb -d exec,nochain -D "$out/trace.log" \
         "$out/insn_count.elf" >"$out/names.txt"
-    echo "== $cpu"
+    echo "== $cpu ($def)"
     awk '
         FNR == NR {
             if ($0 !~ /^sizeof/) name[++names] = $0

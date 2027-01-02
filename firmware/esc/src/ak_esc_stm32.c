@@ -295,6 +295,12 @@ int ak_esc_stm32_init(ak_esc_stm32_t *drv, ak_esc_mailbox_t *mbox,
         .esc = NULL,
         .arr = p->pwm.arr,
         .dshot_psc = (uint16_t)(p->sysclk_hz / hw->dshot_timer_hz - 1u),
+        .dshot_reply_ticks =
+            {
+                (uint16_t)(hw->dshot_timer_hz / 187500u),
+                (uint16_t)(hw->dshot_timer_hz / 375000u),
+                (uint16_t)(hw->dshot_timer_hz / 750000u),
+            },
         .ticks_per_ms = (uint16_t)ticks_per_ms,
         .tick_div = 0u,
         .active_comp = 0xFFu,
@@ -585,24 +591,38 @@ void ak_esc_stm32_dshot_reply(void *ctx, uint32_t levels, uint32_t bit_hz)
     ak_esc_stm32_t *drv = ctx;
     const uint8_t ch = drv != NULL ? drv->hw.dma_ch_dshot : 0u;
     const uint32_t dma_base = AK_ESC_DMA_CH_BASE(ch);
+    uint16_t *dst;
+    uint32_t lv;
     uint32_t bit_ticks;
+    uint16_t hi;
 
     if (drv == NULL || !drv->initialized || bit_hz == 0u) {
         return;
     }
-    bit_ticks = drv->hw.dshot_timer_hz / bit_hz;
+    if (bit_hz == 750000u) {
+        bit_ticks = drv->dshot_reply_ticks[2];
+    } else if (bit_hz == 375000u) {
+        bit_ticks = drv->dshot_reply_ticks[1];
+    } else if (bit_hz == 187500u) {
+        bit_ticks = drv->dshot_reply_ticks[0];
+    } else {
+        bit_ticks = drv->hw.dshot_timer_hz / bit_hz;
+    }
     if (bit_ticks < 2u || bit_ticks > 0xFFFFu) {
         return;
     }
 
+    hi = (uint16_t)bit_ticks;
+    dst = drv->dshot_reply_arr;
+    lv = levels;
     for (unsigned i = 0u; i < AK_ESC_REPLY_BITS; i++) {
-        drv->dshot_reply_arr[i] =
-            (levels & (1u << i)) != 0u ? (uint16_t)bit_ticks : 0u;
+        *dst++ = (lv & 1u) != 0u ? hi : 0u;
+        lv >>= 1;
     }
     /* Two trailing idle-high sentinels keep the preload pipeline full so bit
      * 20 has completely finished driving before DMA TC re-arms RX capture. */
-    drv->dshot_reply_arr[AK_ESC_REPLY_BITS] = (uint16_t)bit_ticks;
-    drv->dshot_reply_arr[AK_ESC_REPLY_BITS + 1u] = (uint16_t)bit_ticks;
+    dst[0] = hi;
+    dst[1] = hi;
 
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM3_BASE, AK_ESC_TIM_CR1_OFF)) = 0u;
     AK_ESC_REG32(AK_ESC_TIM_REG(AK_ESC_TIM3_BASE, AK_ESC_TIM_DIER_OFF)) = 0u;
@@ -885,11 +905,20 @@ unsigned ak_esc_stm32_on_dshot_dma_isr(ak_esc_stm32_t *drv, uint32_t now_us)
     }
 
     AK_ESC_REG32(AK_ESC_DMA_CH_BASE(ch) + AK_ESC_DMA_CH_CCR_OFF) = 0u;
-    acc = drv->dshot_cap16[0];
-    edges[0] = acc;
-    for (unsigned i = 1u; i < AK_ESC_DSHOT_EDGES; i++) {
-        acc += (uint16_t)(drv->dshot_cap16[i] - drv->dshot_cap16[i - 1u]);
-        edges[i] = acc;
+    {
+        const uint16_t *src = drv->dshot_cap16;
+        uint32_t *dst = edges;
+        uint16_t prev = *src++;
+
+        acc = prev;
+        *dst++ = acc;
+        for (unsigned i = 1u; i < AK_ESC_DSHOT_EDGES; i++) {
+            const uint16_t cur = *src++;
+
+            acc += (uint16_t)(cur - prev);
+            prev = cur;
+            *dst++ = acc;
+        }
     }
 
     rate = ak_esc_dshot_on_edges(drv->mbox, now_us, edges,

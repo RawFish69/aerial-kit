@@ -73,6 +73,7 @@ typedef struct {
     uint16_t adc_buf[AK_ESC_ADC_CHANNELS];
     uint16_t arr;
     uint16_t dshot_psc;
+    uint16_t dshot_reply_ticks[3]; /* cached bit ticks for 150/300/600 */
     uint16_t ticks_per_ms;
     uint16_t tick_div;
     uint8_t active_comp;
