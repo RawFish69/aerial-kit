@@ -85,6 +85,8 @@ def decode_msp_request(frame: CrsfFrame) -> bytes:
         if msp[0] != 0x30:
             raise CrsfAkpTunnelError("MSP write does not use a 0x30 header")
         length = msp[1]
+        if length < 1:
+            raise CrsfAkpTunnelError("MSP write length must include function byte")
         if msp[2] != AKP_MSP_FUNCTION:
             raise CrsfAkpTunnelError(
                 f"MSP function 0x{msp[2]:02x} is not AKP"
@@ -152,6 +154,8 @@ def decode_msp_response(frame: CrsfFrame) -> bytes:
             f"unsupported MSP response header 0x{msp[0]:02x}"
         )
     length = msp[1]
+    if length < 1:
+        raise CrsfAkpTunnelError("MSP response length must include function byte")
     if msp[2] != AKP_MSP_FUNCTION:
         raise CrsfAkpTunnelError(f"MSP function 0x{msp[2]:02x} is not AKP")
     if len(msp) != length + 3:
@@ -195,6 +199,7 @@ class CrsfAkpTunnel(Link):
         self.reassembler = AkpTunnelReassembler(max_payload=max_payload)
         self._buffer = bytearray()
         self._condition = threading.Condition()
+        self._closing = threading.Event()
         self._session = 0
         self._active_session: int | None = None
         self.last_error: CrsfAkpTunnelError | None = None
@@ -264,7 +269,7 @@ class CrsfAkpTunnel(Link):
     def _read(self, size: int, timeout: float) -> bytes:
         deadline = time.monotonic() + timeout
         with self._condition:
-            while not self._buffer:
+            while not self._buffer and not self._closing.is_set():
                 left = deadline - time.monotonic()
                 if left <= 0:
                     return b""
@@ -277,11 +282,19 @@ class CrsfAkpTunnel(Link):
                     self._observe(frame)
                 if not self._buffer and time.monotonic() < deadline:
                     continue
+            if not self._buffer:
+                return b""
             count = len(self._buffer) if size < 0 else min(size, len(self._buffer))
             output = bytes(self._buffer[:count])
             del self._buffer[:count]
             return output
 
     def _close(self) -> None:
+        self._closing.set()
+        with self._condition:
+            self._condition.notify_all()
         if self.radio is not None:
-            self.radio.remove_frame_callback(self._observe)
+            try:
+                self.radio.remove_frame_callback(self._observe)
+            except ValueError:
+                pass

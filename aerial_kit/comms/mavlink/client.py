@@ -170,7 +170,8 @@ class MavlinkVehicle:
         )
 
     def request(self, message: str, hz: float) -> None:
-        self.mav.request(message, hz)
+        system, component = self._target_address()
+        self.mav.request(message, hz, system=system, component=component)
 
     def parameters(self, timeout: float = 30.0) -> tuple[MavlinkParameter, ...]:
         data = self.mav.parameters(timeout=_validate_timeout(timeout))
@@ -263,10 +264,13 @@ class MavlinkVehicle:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise MavlinkTimeout(f"no COMMAND_ACK for command {command}")
-            name, fields, header = self.mav.wait(
-                "COMMAND_ACK", remaining,
-                predicate=lambda values: values["command"] == command,
-            )
+            try:
+                name, fields, header = self.mav.wait(
+                    "COMMAND_ACK", remaining,
+                    predicate=lambda values: values["command"] == command,
+                )
+            except codec.Timeout as exc:
+                raise MavlinkTimeout(f"no COMMAND_ACK for command {command}") from exc
             result = int(fields["result"])
             if result == 5:  # MAV_RESULT_IN_PROGRESS
                 continue
@@ -370,6 +374,9 @@ class MavlinkVehicle:
             allow_write = self.allow_write
         if not allow_write:
             raise MavlinkWriteRefused("MAVLink setpoints require allow_write=True")
+        vals = (float(vx), float(vy), float(vz), float(yaw_rate))
+        if not all(math.isfinite(v) for v in vals):
+            raise ValueError("velocity target components must be finite")
         system, component = self._target_address()
         # Ignore position, acceleration and yaw angle; keep velocity and yaw rate.
         type_mask = 0x05C7
@@ -377,8 +384,8 @@ class MavlinkVehicle:
             "time_boot_ms": 0, "target_system": system,
             "target_component": component,
             "coordinate_frame": int(coordinate_frame),
-            "type_mask": type_mask, "vx": float(vx), "vy": float(vy),
-            "vz": float(vz), "yaw_rate": float(yaw_rate),
+            "type_mask": type_mask, "vx": vals[0], "vy": vals[1],
+            "vz": vals[2], "yaw_rate": vals[3],
         })
 
     def set_position_target(
@@ -394,15 +401,18 @@ class MavlinkVehicle:
             allow_write = self.allow_write
         if not allow_write:
             raise MavlinkWriteRefused("MAVLink setpoints require allow_write=True")
+        lat, lon, alt = float(latitude_deg), float(longitude_deg), float(altitude_m)
+        if not (math.isfinite(lat) and math.isfinite(lon) and math.isfinite(alt)):
+            raise ValueError("position target coordinates must be finite")
         system, component = self._target_address()
         self.mav.send("SET_POSITION_TARGET_GLOBAL_INT", {
             "time_boot_ms": 0, "target_system": system,
             "target_component": component,
             "coordinate_frame": int(coordinate_frame),
             "type_mask": 0x0DF8,
-            "lat_int": round(latitude_deg * 1e7),
-            "lon_int": round(longitude_deg * 1e7),
-            "alt": float(altitude_m),
+            "lat_int": round(lat * 1e7),
+            "lon_int": round(lon * 1e7),
+            "alt": alt,
         })
 
     def mission_download(
@@ -442,12 +452,17 @@ class MavlinkVehicle:
             "count": count, "target_system": system,
             "target_component": component, "mission_type": 0,
         })
-        for sequence in range(count):
+        for _ in range(count):
             _name, request, _ = self.mav.wait("MISSION_REQUEST_INT", wait)
-            item = dict(items[sequence])
+            req_seq = int(request["seq"])
+            if not 0 <= req_seq < count:
+                raise MavlinkError(
+                    f"vehicle requested out-of-range mission item {req_seq} (count={count})"
+                )
+            item = dict(items[req_seq])
             item.update({
                 "target_system": system, "target_component": component,
-                "seq": int(request["seq"]), "mission_type": 0,
+                "seq": req_seq, "mission_type": 0,
             })
             self.mav.send("MISSION_ITEM_INT", item)
         _name, ack, _ = self.mav.wait("MISSION_ACK", wait)

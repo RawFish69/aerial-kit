@@ -416,3 +416,45 @@ def test_akp_radio_route_against_host_built_firmware(tmp_path: Path) -> None:
         [str(output)], check=True, cwd=ROOT, capture_output=True, text=True
     )
     assert "akp-radio: ok" in result.stdout
+
+
+def test_msp_tunnel_rejects_zero_length_and_unblocks_reader_on_close() -> None:
+    import threading
+    from aerial_kit.comms.crsf import CrsfAkpTunnelError, CrsfFrame, crc8_dvb_s2
+    from aerial_kit.comms.crsf.codec import (
+        CRSF_ADDRESS_FLIGHT_CONTROLLER,
+        CRSF_ADDRESS_RADIO_TRANSMITTER,
+        CRSF_FRAMETYPE_MSP_RESPONSE,
+        CRSF_FRAMETYPE_MSP_WRITE,
+    )
+    from aerial_kit.comms.crsf.msp_tunnel import decode_msp_response
+
+    bad_write_msp = bytes((0x30, 0, 0x4B, 0, 0, 0, crc8_dvb_s2(bytes((0, 0x4B, 0, 0, 0)))))
+    bad_write = CrsfFrame(
+        CRSF_ADDRESS_FLIGHT_CONTROLLER,
+        CRSF_FRAMETYPE_MSP_WRITE,
+        bytes((CRSF_ADDRESS_FLIGHT_CONTROLLER, CRSF_ADDRESS_RADIO_TRANSMITTER)) + bad_write_msp,
+    )
+    with pytest.raises(CrsfAkpTunnelError, match="length"):
+        decode_msp_request(bad_write)
+
+    bad_resp_msp = bytes((0x30, 0, 0x4B, crc8_dvb_s2(bytes((0, 0x4B)))))
+    bad_resp = CrsfFrame(
+        CRSF_ADDRESS_FLIGHT_CONTROLLER,
+        CRSF_FRAMETYPE_MSP_RESPONSE,
+        bytes((CRSF_ADDRESS_RADIO_TRANSMITTER, CRSF_ADDRESS_FLIGHT_CONTROLLER)) + bad_resp_msp,
+    )
+    with pytest.raises(CrsfAkpTunnelError, match="length"):
+        decode_msp_response(bad_resp)
+
+    radio = FakeRadio()
+    tunnel = CrsfAkpTunnel(radio, send_interval_s=0)
+    result: list[bytes] = []
+    reader = threading.Thread(target=lambda: result.append(tunnel.read(16, timeout=2.0)))
+    reader.start()
+    threading.Event().wait(0.03)
+    tunnel.close()
+    tunnel.close()  # double-close must remain safe
+    reader.join(0.5)
+    assert not reader.is_alive()
+    assert result == [b""]

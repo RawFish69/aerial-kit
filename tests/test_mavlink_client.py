@@ -631,3 +631,80 @@ def test_mavlink_request_rejects_non_finite_hz_and_missing_vehicle_address() -> 
     vehicle.identify = lambda: None  # type: ignore[method-assign,return-value]
     with pytest.raises(MavlinkTimeout, match="heartbeat"):
         vehicle.send_command_long(400, param1=1.0)
+    with pytest.raises(MavlinkTimeout, match="heartbeat"):
+        vehicle.request("ATTITUDE", 10.0)
+
+
+def test_truncated_mavlink_frames_raise_value_error_and_do_not_crash_receive() -> None:
+    v2 = codec.build(
+        "HEARTBEAT",
+        {"type": 2, "autopilot": 3, "base_mode": 0, "custom_mode": 0,
+         "system_status": 3, "mavlink_version": 3},
+        system=1, component=1, version=2,
+    )
+    v1 = codec.build(
+        "HEARTBEAT",
+        {"type": 2, "autopilot": 3, "base_mode": 0, "custom_mode": 0,
+         "system_status": 3, "mavlink_version": 3},
+        system=1, component=1, version=1,
+    )
+    for bad in (v2[:8], v2[:9], v2[:11], v2[:-1], v1[:-1]):
+        with pytest.raises(ValueError):
+            codec.parse(bad)
+
+    transport = MemoryTransport(timeout=0.0)
+    transport.feed(v2[:-1] + b"\x00" + v1)
+    vehicle = MavlinkVehicle(transport, timeout=0.05)
+    name, _fields, header = vehicle.mav.receive(timeout=0.05)
+    assert name == "HEARTBEAT" and header["version"] == 1
+
+
+def test_mission_upload_uses_requested_sequence_and_targets_reject_non_finite() -> None:
+    class OutOfOrderMissionTransport(MemoryTransport):
+        def __init__(self) -> None:
+            super().__init__(timeout=0)
+            self.uploaded: list[tuple[int, int]] = []
+
+        def _write(self, data: bytes) -> int:
+            name, fields, _ = codec.parse(data)
+            if name == "MISSION_COUNT":
+                for seq in (1, 0):
+                    self.feed(codec.build(
+                        "MISSION_REQUEST_INT",
+                        {"seq": seq, "target_system": 255,
+                         "target_component": 0, "mission_type": 0},
+                        system=1, component=1,
+                    ))
+            elif name == "MISSION_ITEM_INT":
+                self.uploaded.append((int(fields["seq"]), int(fields["x"])))
+                if len(self.uploaded) == 2:
+                    self.feed(codec.build(
+                        "MISSION_ACK",
+                        {"target_system": 255, "target_component": 0,
+                         "type": 0, "mission_type": 0},
+                        system=1, component=1,
+                    ))
+            return len(data)
+
+    transport = OutOfOrderMissionTransport()
+    vehicle = MavlinkVehicle(transport, allow_write=True, timeout=0.05)
+    vehicle.mav.vehicle = (1, 1)
+    items = [mission_item(0), mission_item(1)]
+    vehicle.mission_upload(items, allow_write=True, timeout=0.1)
+    assert transport.uploaded == [(1, items[1]["x"]), (0, items[0]["x"])]
+
+    with pytest.raises(ValueError, match="finite"):
+        vehicle.set_velocity_target(float("nan"), 0.0, 0.0)
+    with pytest.raises(ValueError, match="finite"):
+        vehicle.set_position_target(47.0, float("inf"), 10.0)
+
+    class QuietAckTransport(MemoryTransport):
+        def _write(self, data: bytes) -> int:
+            return len(data)
+
+    from aerial_kit.comms.mavlink import MavlinkTimeout
+
+    quiet = MavlinkVehicle(QuietAckTransport(timeout=0.0), allow_write=True, timeout=0.01)
+    quiet.mav.vehicle = (1, 1)
+    with pytest.raises(MavlinkTimeout, match="COMMAND_ACK"):
+        quiet.command_long(400, param1=1.0)

@@ -644,3 +644,8 @@ def test_write_parameter_rejects_none_or_non_integer_readback() -> None:
 
     with pytest.raises(ValueError, match="finite"):
         channels_from_normalized([float("nan")] + [0.0] * 15)
+
+    from aerial_kit.comms.crsf import make_frame
+
+    with pytest.raises(ValueError, match="maximum"):
+        make_frame(0x16, bytes(61))

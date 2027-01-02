@@ -135,7 +135,13 @@ def make_frame(
     *,
     address: int = CRSF_ADDRESS_FLIGHT_CONTROLLER,
 ) -> bytes:
-    return CrsfFrame(address=address, frame_type=frame_type, payload=bytes(payload)).encode()
+    data = bytes(payload)
+    max_payload = CRSF_MAX_FRAME_LEN - 4
+    if len(data) > max_payload:
+        raise ValueError(
+            f"CRSF payload is {len(data)} bytes; maximum is {max_payload}"
+        )
+    return CrsfFrame(address=address, frame_type=frame_type, payload=data).encode()
 
 
 def make_rc_channels_frame(

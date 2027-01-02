@@ -97,3 +97,8 @@ class FixedWingBackend(DynamicsBackend):
             np.asarray(min_bounds, dtype=float),
             np.asarray(max_bounds, dtype=float),
         )
+        if terrain is not None and hasattr(terrain, "height_at"):
+            ground = float(terrain.height_at(
+                float(self._dyn.position[0]), float(self._dyn.position[1])))
+            self._dyn.position[2] = max(
+                float(self._dyn.position[2]), ground + float(terrain_clearance))

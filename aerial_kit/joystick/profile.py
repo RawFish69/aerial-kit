@@ -143,6 +143,8 @@ class Profile:
 
     @classmethod
     def from_dict(cls, data: dict) -> "Profile":
+        if not isinstance(data, dict):
+            raise ValueError("profile must be a JSON object")
         if data.get("version") != VERSION:
             raise ValueError(f"profile version {data.get('version')!r}, expected {VERSION}")
         try:

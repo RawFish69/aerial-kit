@@ -339,3 +339,18 @@ def test_two_board_bench_requires_observed_link_both_ways() -> None:
     assert report.overall == "PASS"
     payload = json.loads(report.to_json())
     assert payload["overall"] == "PASS"
+
+
+def test_two_board_bench_rejects_corrupt_telemetry_frame() -> None:
+    tx = _BenchTransport("tx")
+    rx = _BenchTransport("rx")
+    with pytest.raises(ValueError, match="complete valid CRSF frames"):
+        run_two_board_bench(
+            tx,
+            rx,
+            tx_path="/dev/ttyACM0",
+            rx_path="/dev/ttyACM1",
+            duration=1.0,
+            hz=100,
+            telemetry_frames=[b"\xc8\x05\x08"],
+        )

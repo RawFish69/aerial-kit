@@ -485,3 +485,72 @@ def test_empty_replies_raise_protocol_error_not_index_error() -> None:
         client.default_parameters(allow_write=True)
     with pytest.raises(AkProtocolError, match="empty"):
         client.log_record(0)
+
+
+def test_truncated_and_empty_codec_replies_raise_protocol_error() -> None:
+    for fn, bad in (
+        (codec.set_reply, b""),
+        (codec.parse_hello, b""),
+        (codec.parse_hello, b"\x01unterminated"),
+        (codec.parse_hello, b"\x01ok\0\x01"),
+        (codec.parse_rc_channels, b""),
+        (codec.parse_rc_channels, b"\x00\x01"),
+        (codec.parse_sensor_info, b""),
+        (codec.parse_output_info, b""),
+        (codec.parse_output_test, b""),
+        (codec.parse_preflight_page, b""),
+        (codec.parse_preflight_page, bytes((codec.PREFLIGHT_NO_INDEX, 0))),
+        (codec.parse_preflight_page, bytes((codec.PREFLIGHT_OK, 0, 1))),
+        (codec.parse_motor_telemetry, b""),
+    ):
+        with pytest.raises(IOError):
+            fn(bad)
+
+    client = AkClient(
+        RoutingTransport(
+            {
+                codec.HELLO: b"\x01unterminated",
+                codec.PARAM_SET: b"",
+                codec.LOG_SOURCE: b"\x00\x00",
+                codec.LOG_STREAM: b"\x00\x00\x00",
+                codec.PARAM_INFO: b"\x00",
+                codec.PARAM_HELP: b"\x00\x00\x00",
+                codec.RC_CHANNELS: b"\x00\x01",
+                codec.SENSOR_INFO: b"",
+                codec.OUTPUT_INFO: b"",
+                codec.OUTPUT_TEST: b"",
+                codec.PREFLIGHT: b"",
+                codec.MOTOR_TELEMETRY: b"",
+            }
+        )
+    )
+    for call in (
+        lambda: client.hello(),
+        lambda: client.set_parameter(0, "1.0", allow_write=True),
+        lambda: client.log_source(0),
+        lambda: client.start_log_stream(0, 0, 1, 10),
+        lambda: client.parameter_info(0),
+        lambda: client.parameter_help(0),
+        lambda: client.rc_channels(),
+        lambda: client.sensor_info(0),
+        lambda: client.output_info(),
+        lambda: client.output_test(allow_write=True),
+        lambda: client.preflight(),
+        lambda: client.motor_telemetry(),
+    ):
+        with pytest.raises(AkProtocolError):
+            call()
+
+
+def test_next_log_frame_rejects_truncated_and_non_log_flood() -> None:
+    short_transport = MemoryTransport(timeout=0)
+    short_transport.feed(build(codec.LOG_STREAM, b"\x00\x01"))
+    client = AkClient(short_transport)
+    with pytest.raises(AkProtocolError, match="at least 4 bytes"):
+        client.next_log_frame()
+
+    flood_transport = MemoryTransport(timeout=0)
+    for _ in range(501):
+        flood_transport.feed(build(codec.STATUS, status_payload()))
+    with pytest.raises(AkProtocolError, match="500"):
+        AkClient(flood_transport).next_log_frame()

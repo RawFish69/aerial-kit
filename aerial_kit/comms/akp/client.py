@@ -291,7 +291,7 @@ class AkClient:
     def hello(self) -> AkHello:
         try:
             data = codec.parse_hello(self._request(codec.HELLO))
-        except (IndexError, KeyError, ValueError) as exc:
+        except (IOError, OSError, struct.error, IndexError, KeyError, ValueError) as exc:
             raise AkProtocolError(f"invalid hello reply: {exc}") from exc
         return AkHello(
             version=int(data["version"]),
@@ -337,7 +337,10 @@ class AkClient:
             codec.PARAM_SET,
             bytes((index,)) + value.encode("ascii"),
         )
-        status, message = codec.set_reply(payload)
+        try:
+            status, message = codec.set_reply(payload)
+        except (IOError, OSError, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid parameter set reply: {exc}") from exc
         if status != 0:
             reason = message or codec.SET_STATUS.get(status, f"status {status}")
             raise AkWriteRefused(f"parameter write refused: {reason}")
@@ -389,10 +392,17 @@ class AkClient:
             raise AkProtocolError(f"empty log record {index} reply")
         if payload[0] != 0:
             raise AkProtocolError(f"log record {index} refused")
-        return AkLogRecord(values=tuple(codec.parse_log_record(payload)))
+        try:
+            values = tuple(codec.parse_log_record(payload))
+        except (IOError, OSError, struct.error, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid log record {index} reply: {exc}") from exc
+        return AkLogRecord(values=values)
 
     def log_source(self, source: int = 0) -> AkLogSource:
-        count = codec.select_log(self._client, source)
+        try:
+            count = codec.select_log(self._client, source)
+        except (IOError, OSError, struct.error, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid log source reply: {exc}") from exc
         return AkLogSource(
             source=source,
             name=codec.LOG_SOURCE_NAMES.get(source),
@@ -400,7 +410,10 @@ class AkClient:
         )
 
     def telemetry_subscribe(self, hz: int) -> int:
-        return int(codec.subscribe(self._client, hz))
+        try:
+            return int(codec.subscribe(self._client, hz))
+        except (IOError, OSError, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid telemetry subscribe reply: {exc}") from exc
 
     def telemetry_next(self) -> AkTelemetry:
         try:
@@ -413,7 +426,10 @@ class AkClient:
         )
 
     def parameter_info(self, first: int = 0, limit: int | None = None) -> tuple[AkParamInfo, ...]:
-        entries = codec.fetch_param_info(self._client, first, limit)
+        try:
+            entries = codec.fetch_param_info(self._client, first, limit)
+        except (IOError, OSError, struct.error, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid parameter info reply: {exc}") from exc
         return tuple(
             AkParamInfo(
                 index=int(entry["index"]),
@@ -434,10 +450,16 @@ class AkClient:
         )
 
     def parameter_help(self, index: int) -> str:
-        return cast(str, codec.fetch_param_help(self._client, index))
+        try:
+            return cast(str, codec.fetch_param_help(self._client, index))
+        except (IOError, OSError, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid parameter help reply: {exc}") from exc
 
     def rc_channels(self) -> AkRcState:
-        data = codec.parse_rc_channels(self._request(codec.RC_CHANNELS))
+        try:
+            data = codec.parse_rc_channels(self._request(codec.RC_CHANNELS))
+        except (IOError, OSError, struct.error, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid rc channels reply: {exc}") from exc
         return AkRcState(
             status=data["status"],
             status_name=data["status_name"],
@@ -457,7 +479,10 @@ class AkClient:
         )
 
     def sensor_info(self, topic: int) -> AkSensorInfo:
-        data = codec.sensor_info(self._client, topic)
+        try:
+            data = codec.sensor_info(self._client, topic)
+        except (IOError, OSError, struct.error, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid sensor info reply: {exc}") from exc
         return AkSensorInfo(
             status=data["status"],
             topic=data["topic"],
@@ -467,7 +492,10 @@ class AkClient:
         )
 
     def output_info(self) -> AkOutputInfo:
-        data = codec.output_info(self._client)
+        try:
+            data = codec.output_info(self._client)
+        except (IOError, OSError, struct.error, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid output info reply: {exc}") from exc
         return AkOutputInfo(
             status=data["status"],
             status_name=data["status_name"],
@@ -490,19 +518,28 @@ class AkClient:
         if not allow_write:
             raise AkWriteRefused("output tests require allow_write=True")
         op = codec.OUTPUT_TEST_STOP if stop else codec.OUTPUT_TEST_HOLD
-        data = codec.output_test(self._client, op, kind, index, level_pct)
+        try:
+            data = codec.output_test(self._client, op, kind, index, level_pct)
+        except (IOError, OSError, struct.error, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid output test reply: {exc}") from exc
         return AkOutputTest(**data)
 
     def start_log_stream(
         self, source: int, start: int, count: int, hz: int
     ) -> tuple[int, int, int, int] | None:
-        return cast(
-            tuple[int, int, int, int] | None,
-            codec.start_log_stream(self._client, source, start, count, hz),
-        )
+        try:
+            return cast(
+                tuple[int, int, int, int] | None,
+                codec.start_log_stream(self._client, source, start, count, hz),
+            )
+        except (IOError, OSError, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid log stream reply: {exc}") from exc
 
     def next_log_frame(self) -> AkLogStreamFrame:
-        status, source, index, record = codec.next_log_frame(self._client)
+        try:
+            status, source, index, record = codec.next_log_frame(self._client)
+        except (IOError, OSError, struct.error, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid log stream frame: {exc}") from exc
         return AkLogStreamFrame(
             status=status,
             source=source,
@@ -511,19 +548,29 @@ class AkClient:
         )
 
     def preflight(self) -> tuple[AkPreflightLine, ...]:
+        try:
+            lines = codec.fetch_preflight(self._client)
+        except (IOError, OSError, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid preflight reply: {exc}") from exc
         return tuple(
             AkPreflightLine(name=name, verdict=verdict, detail=detail)
-            for name, verdict, detail in codec.fetch_preflight(self._client)
+            for name, verdict, detail in lines
         )
 
     def mission(self, verb: int = codec.MISSION_STATUS, *, allow_write: bool = False) -> AkMissionState:
         if verb != codec.MISSION_STATUS and not allow_write:
             raise AkWriteRefused("mission mutations require allow_write=True")
-        data = codec.fetch_mission(self._client, verb)
+        try:
+            data = codec.fetch_mission(self._client, verb)
+        except (IOError, OSError, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid mission reply: {exc}") from exc
         return AkMissionState(**data)
 
     def calibration_state(self) -> AkCalibrationState:
-        data = codec.calibration_state(self._client)
+        try:
+            data = codec.calibration_state(self._client)
+        except (IOError, OSError, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid calibration state reply: {exc}") from exc
         return AkCalibrationState(**data)
 
     def calibrate(
@@ -536,11 +583,17 @@ class AkClient:
     ) -> AkCalibrationState:
         if not allow_write:
             raise AkWriteRefused("calibration requires allow_write=True")
-        data = codec.calibrate(self._client, verb, face, millivolts)
+        try:
+            data = codec.calibrate(self._client, verb, face, millivolts)
+        except (IOError, OSError, struct.error, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid calibration reply: {exc}") from exc
         return AkCalibrationState(**data)
 
     def performance(self) -> AkPerformance:
-        data = codec.parse_perf(self._request(codec.PERF))
+        try:
+            data = codec.parse_perf(self._request(codec.PERF))
+        except (IOError, OSError, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid performance reply: {exc}") from exc
         return AkPerformance(
             status=data["status"],
             loops=data["loops"],
@@ -560,7 +613,10 @@ class AkClient:
         )
 
     def motor_telemetry(self) -> AkMotorTelemetry:
-        data = codec.parse_motor_telemetry(self._request(codec.MOTOR_TELEMETRY))
+        try:
+            data = codec.parse_motor_telemetry(self._request(codec.MOTOR_TELEMETRY))
+        except (IOError, OSError, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid motor telemetry reply: {exc}") from exc
         return AkMotorTelemetry(
             status=data["status"],
             status_name=data["status_name"],

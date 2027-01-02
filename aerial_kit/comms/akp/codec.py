@@ -81,6 +81,8 @@ def set_reply(payload):
     after the status byte so a client that only reads the status is unaffected;
     an older board that sends nothing after the status reads as an empty
     message, which is the honest answer rather than an error."""
+    if len(payload) < 1:
+        raise IOError("param set: empty reply")
     message = c_string(payload, 1) if len(payload) > 1 else ""
     return payload[0], message
 
@@ -120,10 +122,15 @@ def parse_hello(payload):
     lines at the call site. A board that cannot say what it supports and a
     board that supports nothing are different claims, and only one of them is
     true of a build that predates the field."""
+    if len(payload) < 1:
+        raise IOError("hello: empty reply")
     version = payload[0]
-    product = c_string(payload, 1)
-    count = struct.unpack_from("<H", payload, 2 + len(product))[0]
-    changed = c_string(payload, 4 + len(product))
+    try:
+        product = c_string(payload, 1)
+        count = struct.unpack_from("<H", payload, 2 + len(product))[0]
+        changed = c_string(payload, 4 + len(product))
+    except (ValueError, IndexError, struct.error) as exc:
+        raise IOError("hello: truncated reply (%s)" % exc) from exc
     # Where the four old fields end: the version, the product and its
     # terminator, the u16 count, and the changed string and its terminator.
     at = 5 + len(product) + len(changed)
@@ -400,6 +407,8 @@ def parse_rc_channels(payload):
     because reporting it as `RC_NONE` would turn "I do not have that command"
     into a statement about a board that may have a receiver plugged into it
     right now."""
+    if len(payload) < 1:
+        raise IOError("rc channels: empty reply")
     raw = payload[0]
     if raw == UNKNOWN_COMMAND:
         raise IOError(
@@ -426,6 +435,8 @@ def parse_rc_channels(payload):
     if status != RC_OK:
         raise IOError("rc channels: status %u" % status)
 
+    if len(payload) < 4:
+        raise IOError("rc channels: truncated header (%u byte(s))" % len(payload))
     flags, protocol, count = payload[1:4]
     if count > RC_MAX_CHANNELS:
         # Reading on would take the sticks for channels and the four stick
@@ -634,6 +645,8 @@ def parse_sensor_info(payload):
     A build without the command does not reach any of them: 0x7F is refused
     here, because reporting it as NO_SUCH would turn "I do not have that
     command" into a statement about a board that may have the part."""
+    if len(payload) < 1:
+        raise IOError("sensor info: empty reply")
     raw = payload[0]
     if raw == UNKNOWN_COMMAND:
         raise IOError(
@@ -733,6 +746,8 @@ def parse_output_info(payload):
     A build without the command raises rather than answering NONE: 0x7F is not a
     member of the status enum, and folding it in would turn "I do not have that
     command" into a statement about a board that has four ESCs bolted to it."""
+    if len(payload) < 1:
+        raise IOError("output info: empty reply")
     raw = payload[0]
     if raw == UNKNOWN_COMMAND:
         raise IOError(
@@ -844,6 +859,8 @@ def parse_output_test(payload, sent=None):
     A client that gets anything other than OK must not leave a control drawn as
     though something is running: NO_OUTPUT, ARMED, NO_BOARD and NO_OP all mean
     nothing was driven."""
+    if len(payload) < 1:
+        raise IOError("output test: empty reply")
     raw = payload[0]
     if raw == UNKNOWN_COMMAND:
         raise IOError(
@@ -1050,8 +1067,12 @@ def select_log(client, source):
     device does not have that log at all - which is a different answer from an
     empty one."""
     payload = client.request(LOG_SOURCE, bytes([source]))
+    if len(payload) < 1:
+        raise IOError("log source: empty reply")
     if payload[0] != 0:
         return None
+    if len(payload) < 4:
+        raise IOError("log source: truncated reply (%u byte(s))" % len(payload))
     return int.from_bytes(payload[2:4], "little")
 
 
@@ -1112,8 +1133,12 @@ def start_log_stream(client, source, start, count, hz):
         LOG_STREAM,
         bytes([source]) + start.to_bytes(2, "little") +
         count.to_bytes(2, "little") + bytes([hz]))
+    if len(payload) < 1:
+        raise IOError("log stream: empty reply")
     if payload[0] != 0:
         return None
+    if len(payload) < 7:
+        raise IOError("log stream: truncated reply (%u byte(s))" % len(payload))
     return (payload[1],
             int.from_bytes(payload[2:4], "little"),
             int.from_bytes(payload[4:6], "little"),
@@ -1128,15 +1153,21 @@ def next_log_frame(client):
     that counted frames would report the records after a hole against the wrong
     timestamps, and would do it silently - which is worse than reporting the
     hole."""
-    while True:
+    for _ in range(500):
         command, payload = client.read_frame()
         if command != LOG_STREAM:
             continue
+        if len(payload) < 4:
+            raise IOError(
+                "log stream: frame payload must be at least 4 bytes, got %u"
+                % len(payload)
+            )
         status = payload[0]
         record = (parse_log_record(payload, 4)
                   if status == LOG_STREAM_RECORD else None)
         return (status, payload[1],
                 int.from_bytes(payload[2:4], "little"), record)
+    raise IOError("no log stream frame among 500 others")
 
 
 class LogStreamUnsupported(IOError):
@@ -1295,6 +1326,8 @@ def fetch_param_info(client, first=0, limit=None):
     index = first
     while limit is None or len(entries) < limit:
         payload = client.request(PARAM_INFO, bytes([index]))
+        if len(payload) < 2:
+            raise IOError("param info: truncated reply (%u byte(s))" % len(payload))
         status = payload[0]
         if payload[1] != (index & 0xFF):
             # The page has to say which index it is about, and the client has to
@@ -1312,6 +1345,8 @@ def fetch_param_info(client, first=0, limit=None):
         if status != INFO_OK:
             raise IOError("param info at %u: %s"
                           % (index, INFO_STATUS.get(status, status)))
+        if len(payload) < INFO_HEADER:
+            raise IOError("param info: truncated header (%u byte(s))" % len(payload))
         carried = payload[2]
         if carried == 0:
             break
@@ -1336,14 +1371,22 @@ def fetch_param_help(client, index):
     while total is None or offset < total:
         payload = client.request(PARAM_HELP,
                                  bytes([index]) + offset.to_bytes(2, "little"))
+        if len(payload) < 1:
+            raise IOError("param help %u at %u: empty reply" % (index, offset))
         if payload[0] != 0:
             raise IOError("param help %u at %u: refused" % (index, offset))
+        if len(payload) < 7:
+            raise IOError("param help %u at %u: truncated header (%u byte(s))"
+                          % (index, offset, len(payload)))
         answered = int.from_bytes(payload[2:4], "little")
         if answered != offset:
             raise IOError("param help %u: asked from %u and got %u"
                           % (index, offset, answered))
         total = int.from_bytes(payload[4:6], "little")
         length = payload[6]
+        if len(payload) < 7 + length:
+            raise IOError("param help %u: said %u bytes and %u arrived"
+                          % (index, length, len(payload) - 7))
         parts.append(payload[7:7 + length])
         if length == 0 and offset < total:
             raise IOError("param help %u: stopped at %u of %u with nothing to "
@@ -1376,6 +1419,8 @@ def parse_preflight_page(payload):
 
     `0x7F` is checked first, before either: it is not a member of this status
     enum, and a build predating the command answers it to every request."""
+    if len(payload) < 1:
+        raise IOError("preflight: empty reply")
     raw = payload[0]
     if raw == UNKNOWN_COMMAND:
         raise IOError(
@@ -1389,6 +1434,9 @@ def parse_preflight_page(payload):
         return {"status": raw, "index": None, "count": 0, "verdict": None,
                 "name": None, "total": 0, "part": ""}
     if raw == PREFLIGHT_NO_INDEX:
+        if len(payload) < 3:
+            raise IOError("preflight: truncated NO_INDEX reply (%u byte(s))"
+                          % len(payload))
         # The index and the count are both carried, and the index is the one
         # that was asked for rather than a failure to report it.
         return {"status": raw, "index": payload[1], "count": payload[2],
@@ -1396,6 +1444,8 @@ def parse_preflight_page(payload):
     if raw != PREFLIGHT_OK:
         raise IOError("preflight: the board answered with status %u" % raw)
 
+    if len(payload) < 5:
+        raise IOError("preflight: truncated header (%u byte(s))" % len(payload))
     name_len = payload[4]
     if len(payload) < 5 + name_len + 3:
         raise IOError("preflight: a name of %u bytes arrived in a reply too "
@@ -1730,6 +1780,8 @@ def parse_motor_telemetry(payload):
     board in this tree today. An eRPM with no pole count is a true reading of
     something that is not a speed, and this parser does not divide it by a
     guessed fourteen to make it look like one."""
+    if len(payload) < 1:
+        raise IOError("motor telemetry: empty reply")
     raw = payload[0]
     if raw == UNKNOWN_COMMAND:
         raise IOError(

@@ -349,7 +349,10 @@ def find_joysticks(sys_input: Path = SYS_INPUT, dev_input: Path = DEV_INPUT) -> 
     joystick is ever touched).
     """
     found = []
-    nodes = sorted(sys_input.glob("event*"), key=lambda p: int(p.name[5:]))
+    nodes = sorted(
+        (p for p in sys_input.glob("event*") if p.name[5:].isdigit()),
+        key=lambda p: int(p.name[5:]),
+    )
     for node in nodes:
         device = node / "device"
         if not _looks_like_joystick(device):

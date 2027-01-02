@@ -730,6 +730,22 @@ def run_two_board_bench(
 ) -> BenchReport:
     seconds = _validate_duration(duration)
 
+    injection = list(telemetry_frames or default_telemetry_frames())
+    telemetry_class_names = {
+        "attitude": "AttitudeTelemetry",
+        "battery": "BatteryTelemetry",
+        "gps": "GpsTelemetry",
+        "barometer": "BarometerTelemetry",
+    }
+    injected_kinds: set[str] = set()
+    for raw in injection:
+        parsed = CrsfParser().feed(raw)
+        if len(parsed) != 1:
+            raise ValueError("telemetry_frames must contain complete valid CRSF frames")
+        injected_kinds.add(
+            telemetry_class_names.get(FRAME_NAMES.get(parsed[0].frame_type, ""), "")
+        )
+
     def status_or_none(
         transport: Transport, path: str, logical_baud: int, role: str
     ) -> RadioStatusReport | None:
@@ -745,7 +761,6 @@ def run_two_board_bench(
 
     tx_status = status_or_none(tx_transport, tx_path, 400_000, "tx")
     rx_status = status_or_none(rx_transport, rx_path, 420_000, "rx")
-    injection = list(telemetry_frames or default_telemetry_frames())
     with ThreadPoolExecutor(max_workers=2) as pool:
         tx_future = pool.submit(
             drive_link,
@@ -767,19 +782,6 @@ def run_two_board_bench(
         tx_report = tx_future.result()
         rx_report = rx_future.result()
 
-    telemetry_class_names = {
-        "attitude": "AttitudeTelemetry",
-        "battery": "BatteryTelemetry",
-        "gps": "GpsTelemetry",
-        "barometer": "BarometerTelemetry",
-    }
-    injected_kinds = {
-        telemetry_class_names.get(
-            FRAME_NAMES.get(CrsfParser().feed(raw)[0].frame_type, ""),
-            "",
-        )
-        for raw in injection
-    }
     telemetry_round_trip = bool(
         injected_kinds & set(tx_report.telemetry)
     )

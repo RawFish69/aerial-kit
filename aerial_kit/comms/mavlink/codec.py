@@ -246,6 +246,8 @@ def parse(frame):
         raise ValueError("too short to be a MAVLink frame: %r" % frame[:8])
     magic = frame[0]
     if magic == MAGIC_V2:
+        if len(frame) < 12:
+            raise ValueError("too short to be a MAVLink v2 frame: %d bytes" % len(frame))
         length, incompat, compat = frame[1], frame[2], frame[3]
         seq, system, component = frame[4], frame[5], frame[6]
         msg_id = frame[7] | (frame[8] << 8) | (frame[9] << 16)
@@ -268,6 +270,9 @@ def parse(frame):
     if len(payload) != length:
         raise ValueError("frame says %u payload bytes and carries %u"
                          % (length, len(payload)))
+    if len(frame) < head + length + 2:
+        raise ValueError("frame missing checksum bytes: got %d, need %d"
+                         % (len(frame), head + length + 2))
     crc = struct.unpack_from("<H", frame, head + length)[0]
     if crc != frame_crc(frame[1:head + length], name):
         raise ValueError("bad checksum in %s" % name)

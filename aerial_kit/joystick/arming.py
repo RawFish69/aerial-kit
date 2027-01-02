@@ -8,6 +8,8 @@ no firmware behind them, use this.
 
 from __future__ import annotations
 
+import math
+
 #: The firmware's ``throttle_low``.
 THROTTLE_LOW = 0.05
 
@@ -32,6 +34,9 @@ class ArmGate:
             self.failsafe = self.failsafe or self.armed
             self.armed = self.seen_off = False
             self.reason = "no radio link"
+        elif not math.isfinite(throttle):
+            self.armed = False
+            self.reason = "throttle not valid"
         elif not switch:
             self.armed = False
             self.seen_off = True
@@ -43,7 +48,7 @@ class ArmGate:
         elif not self.armed:
             if self.failsafe or not self.seen_off:
                 self.reason = "turn the arm switch OFF first"
-            elif throttle > self.throttle_low:
+            elif not (throttle <= self.throttle_low):
                 self.reason = "throttle not low"
             else:
                 self.armed = True
