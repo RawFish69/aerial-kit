@@ -14,6 +14,7 @@ the ROS 2 ``uav_control`` tracker.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -53,6 +54,8 @@ class PathReference:
         self.segment_lengths = np.linalg.norm(seg, axis=1)
         self.cumulative = np.concatenate([[0.0], np.cumsum(self.segment_lengths)])
         self.length = float(self.cumulative[-1])
+        if not (math.isfinite(decel_mps2) and decel_mps2 > 0.0):
+            raise ValueError("decel_mps2 must be positive and finite")
         self.decel_mps2 = max(float(decel_mps2), 1e-3)
 
     def point_at(self, s: float) -> np.ndarray:
@@ -103,6 +106,8 @@ class PathReference:
 
     def sample(self, s0: float, *, cruise_mps: float, dt: float, horizon: int) -> HorizonReference:
         """March ``horizon`` steps of ``dt`` along the path from arc length ``s0``."""
+        if not (math.isfinite(s0) and math.isfinite(cruise_mps) and cruise_mps >= 0.0 and math.isfinite(dt) and dt > 0.0):
+            raise ValueError("sample received a non-finite or out-of-range parameter")
         horizon = max(int(horizon), 1)
         dt = max(float(dt), 1e-4)
         s = float(np.clip(s0, 0.0, self.length))

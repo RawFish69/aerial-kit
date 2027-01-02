@@ -204,3 +204,38 @@ def test_chebyshev_derivative_operator_matches_closed_form():
     got = _cheb_basis(points, n_coeff) @ _cheb_derivative_operator(n_coeff)
     assert np.abs(got - analytic).max() < 1e-10
 
+
+@pytest.mark.parametrize("bad_limit", [0.0, -1.0, float("nan"), float("inf")])
+def test_basic_controllers_reject_invalid_max_acc(bad_limit):
+    state = _state()
+    target = _waypoint()
+    for name, cls in (
+        ("pid", PIDController),
+        ("lqr", LQRController),
+        ("mpc", MPCController),
+        ("mppi", MPPIController),
+    ):
+        with pytest.raises(ValueError, match="max_acc_mps2"):
+            cls().compute(state, target, cfg={"controller": {name: {"max_acc_mps2": bad_limit}}})
+
+
+def test_position_helpers_and_cheb_min_snap_reject_non_finite_inputs():
+    from aerial_kit.controllers.position import (
+        lqr_gain_double_integrator,
+        mpc_position_control,
+        mppi_position_control,
+    )
+
+    with pytest.raises(ValueError):
+        lqr_gain_double_integrator(1.0, 1.0, 0.0)
+    with pytest.raises(ValueError):
+        mpc_position_control(np.zeros(3), np.zeros(3), np.ones(3), 1.0, 1.0, 1.0, dt=float("nan"))
+    with pytest.raises(ValueError):
+        mppi_position_control(np.zeros(3), np.zeros(3), np.ones(3), temperature=float("inf"))
+    with pytest.raises(ValueError, match="finite"):
+        minimum_snap_trajectory(np.array([[0.0, 0.0, 0.0], [np.nan, 0.0, 0.0]]))
+    with pytest.raises(ValueError, match="finite"):
+        minimum_snap_trajectory(np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]), times=np.array([0.0, np.inf]))
+    with pytest.raises(ValueError, match="snap_weight"):
+        minimum_snap_trajectory(np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]]), snap_weight=-1.0)
+

@@ -15,6 +15,7 @@ as ``"constrained_mpc"`` and ``"warm_mppi"``; their settings live under
 
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping
 
 import numpy as np
@@ -67,6 +68,8 @@ class _HeldPlanController(Controller):
 
         target = np.asarray(target_waypoint.position, dtype=float).reshape(3)
         t = float(state.t)
+        if not (math.isfinite(t) and np.all(np.isfinite(target))):
+            raise ValueError(f"{self.name} received a non-finite timestamp or target")
         stale = (
             self._held is None
             or t - self._held_t >= self._planner.dt - 1e-9
@@ -78,6 +81,7 @@ class _HeldPlanController(Controller):
             self._held = np.asarray(self.last_solution.accel, dtype=float).copy()
             self._held_target = target.copy()
             self._held_t = t
+        assert self._held is not None
         return ControlTarget(accel_cmd=self._held.copy(), metadata={"controller": self.name, "replanned": stale})
 
 
@@ -101,10 +105,12 @@ class WarmMPPIController(_HeldPlanController):
 
     def _build(self, cfg: Mapping[str, Any]) -> MPPI:
         kwargs = {k: v for k, v in cfg.items() if k in _MPPI_KEYS}
-        obstacles = [
-            SphereObstacle(tuple(float(c) for c in o["center"]), float(o["radius"]))
-            for o in cfg.get("obstacles", []) or []
-        ]
+        obstacles: list[SphereObstacle] = []
+        for entry in cfg.get("obstacles", []) or []:
+            raw_center = tuple(float(c) for c in entry["center"])
+            if len(raw_center) != 3:
+                raise ValueError("sphere obstacle center must have 3 coordinates")
+            obstacles.append(SphereObstacle((raw_center[0], raw_center[1], raw_center[2]), float(entry["radius"])))
         return MPPI(obstacles=obstacles, **kwargs)
 
 

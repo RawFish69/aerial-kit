@@ -6,6 +6,8 @@ These operate on a simple point-mass model:
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from scipy.linalg import solve_continuous_are
 
@@ -37,6 +39,15 @@ def pid_position_control(
 
 def lqr_gain_double_integrator(q_pos: float, q_vel: float, r_acc: float) -> np.ndarray:
     """Compute continuous-time LQR gain for a 1D double integrator."""
+    if not (
+        math.isfinite(q_pos)
+        and q_pos >= 0.0
+        and math.isfinite(q_vel)
+        and q_vel >= 0.0
+        and math.isfinite(r_acc)
+        and r_acc > 0.0
+    ):
+        raise ValueError("LQR weights must be finite with q_pos, q_vel >= 0 and r_acc > 0")
     A = np.array([[0.0, 1.0], [0.0, 0.0]])
     B = np.array([[0.0], [1.0]])
     Q = np.diag([q_pos, q_vel])
@@ -84,6 +95,17 @@ def mpc_position_control(
     pos = _as_vector(pos)
     vel = _as_vector(vel)
     target = _as_vector(target)
+    if not (
+        math.isfinite(q_pos)
+        and q_pos >= 0.0
+        and math.isfinite(q_vel)
+        and q_vel >= 0.0
+        and math.isfinite(r_acc)
+        and r_acc > 0.0
+        and math.isfinite(dt)
+        and dt > 0.0
+    ):
+        raise ValueError("MPC weights and dt must be finite with q_pos, q_vel >= 0 and r_acc, dt > 0")
 
     dt = max(float(dt), 1e-4)
     horizon = max(int(horizon), 1)
@@ -126,6 +148,18 @@ def mppi_position_control(
     pos = _as_vector(pos)
     vel = _as_vector(vel)
     target = _as_vector(target)
+    if not (
+        math.isfinite(dt)
+        and dt > 0.0
+        and math.isfinite(noise_std)
+        and noise_std >= 0.0
+        and math.isfinite(temperature)
+        and temperature > 0.0
+        and math.isfinite(q_pos)
+        and math.isfinite(q_vel)
+        and math.isfinite(r_acc)
+    ):
+        raise ValueError("MPPI parameters must be finite with dt > 0, noise_std >= 0, temperature > 0")
     dt = max(float(dt), 1e-4)
     horizon = max(int(horizon), 1)
     samples = max(int(samples), 1)

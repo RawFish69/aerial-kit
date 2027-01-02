@@ -31,6 +31,7 @@ construction of its velocity bounds).
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -71,10 +72,14 @@ class BoxQP:
             raise ValueError("H must be square")
         if C.ndim != 2 or C.shape[1] != H.shape[0]:
             raise ValueError("C must have as many columns as H")
-        if rho <= 0.0 or sigma <= 0.0:
-            raise ValueError("rho and sigma must be positive")
-        if not 0.0 < alpha < 2.0:
+        if not (np.all(np.isfinite(H)) and np.all(np.isfinite(C))):
+            raise ValueError("H and C must be finite")
+        if not (math.isfinite(rho) and rho > 0.0 and math.isfinite(sigma) and sigma > 0.0):
+            raise ValueError("rho and sigma must be positive and finite")
+        if not (math.isfinite(alpha) and 0.0 < alpha < 2.0):
             raise ValueError("alpha must be in (0, 2)")
+        if not (math.isfinite(eps_abs) and eps_abs >= 0.0 and math.isfinite(eps_rel) and eps_rel >= 0.0):
+            raise ValueError("tolerances must be non-negative and finite")
 
         self.H = 0.5 * (H + H.T)
         norms = np.linalg.norm(C, axis=1)
@@ -110,6 +115,10 @@ class BoxQP:
         batch = q2.shape[1]
         l2 = np.broadcast_to(np.asarray(l, dtype=float).reshape(self.m, -1), (self.m, batch))
         u2 = np.broadcast_to(np.asarray(u, dtype=float).reshape(self.m, -1), (self.m, batch))
+        if not np.all(np.isfinite(q2)):
+            raise ValueError("q must be finite")
+        if np.any(np.isnan(l2)) or np.any(np.isnan(u2)):
+            raise ValueError("bounds must not contain NaN")
         if np.any(l2 > u2):
             raise ValueError("lower bound above upper bound")
         l2 = l2 * self._row_scale

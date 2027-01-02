@@ -221,9 +221,6 @@ class CrsfAkpTunnel(Link):
             if len(segment) < 3 or segment[0] != AKP_TUNNEL_MAGIC:
                 raise CrsfAkpTunnelError("downlink does not carry an AKP segment")
             session = segment[1]
-            if self._active_session is not None and session != self._active_session:
-                self.dropped_segments += 1
-                return
         except (IndexError, CrsfAkpTunnelError) as exc:
             self.dropped_segments += 1
             self.last_error = (
@@ -232,26 +229,29 @@ class CrsfAkpTunnel(Link):
                 else CrsfAkpTunnelError("truncated downlink MSP segment")
             )
             return
-        try:
-            complete = self.reassembler.feed(segment)
-        except AkpTunnelError as exc:
-            self.last_error = (
-                exc if isinstance(exc, CrsfAkpTunnelError)
-                else CrsfAkpTunnelError(str(exc))
-            )
-            self.reassembler.reset()
-            return
-        if complete is None:
-            return
-        self.received_frames += 1
         with self._condition:
+            if self._active_session is not None and session != self._active_session:
+                self.dropped_segments += 1
+                return
+            try:
+                complete = self.reassembler.feed(segment)
+            except AkpTunnelError as exc:
+                self.last_error = (
+                    exc if isinstance(exc, CrsfAkpTunnelError)
+                    else CrsfAkpTunnelError(str(exc))
+                )
+                self.reassembler.reset()
+                return
+            if complete is None:
+                return
+            self.received_frames += 1
             self._buffer.extend(complete)
             self._condition.notify_all()
 
     def _write(self, data: bytes) -> int:
         session = self._next_session()
-        self._active_session = session
         with self._condition:
+            self._active_session = session
             self.reassembler.reset()
         segments = split_akp_frame(data, session=session, chunk_size=self.chunk_size)
         for index, segment in enumerate(segments):

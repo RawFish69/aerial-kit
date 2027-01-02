@@ -497,6 +497,8 @@ class Mavlink:
         """Ask for a message at a rate - MAV_CMD_SET_MESSAGE_INTERVAL, in
         microseconds, which is what a ground station says instead of the
         rate-table dance older vehicles needed."""
+        if not math.isfinite(float(hz)):
+            raise ValueError("request rate hz must be finite")
         system = self.vehicle[0] if system is None else system
         component = self.vehicle[1] if component is None else component
         self.send("COMMAND_LONG", {

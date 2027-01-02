@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+import math
 import os
 import sys
 import time
@@ -206,7 +207,7 @@ def _run_keyboard_teleop(
             f"{MAX_TELEOP_DURATION_SEC:g} seconds"
         )
     hold = float(arm_hold_sec)
-    if hold <= 0.5:
+    if not (math.isfinite(hold) and hold > 0.5):
         raise ValueError("arm_hold_sec must be longer than the firmware's 500 ms arm hold")
     if seconds <= hold:
         raise ValueError("duration must be longer than arm_hold_sec")

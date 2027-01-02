@@ -129,6 +129,22 @@ def test_airspeed_nav_wrench_uses_measured_air_relative_speed():
     assert fast.force_body[0] < slow.force_body[0]
 
 
+def test_airspeed_nav_wrench_guards_non_finite_and_vertical_bank():
+    level = SimState(
+        position=np.array([0.0, 0.0, 20.0]),
+        velocity=np.array([15.0, 0.0, 0.0]),
+        attitude_quat=level_attitude_quat(),
+        body_rates=np.zeros(3),
+    )
+    nan_bank = airspeed_nav_wrench(level, 15.0, float("nan"), 0.0, {})
+    assert np.all(np.isfinite(nan_bank.moment_body))
+    assert nan_bank.moment_body[0] == pytest.approx(0.0, abs=1e-9)
+
+    extreme = airspeed_nav_wrench(level, 15.0, np.pi / 2.0, 0.0, {})
+    assert np.all(np.isfinite(extreme.moment_body))
+    assert abs(extreme.moment_body[2]) < 100.0
+
+
 def test_tecs_throttle_increases_when_slow_and_low():
     gains = TecsGains()
     throttle_low, _ = tecs_command(10.0, 15.0, 90.0, 100.0, gains)

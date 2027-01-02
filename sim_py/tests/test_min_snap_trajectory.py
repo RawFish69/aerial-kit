@@ -128,3 +128,23 @@ def test_the_geometric_controller_flies_a_min_snap_trajectory_on_the_actuator_pl
     err = np.linalg.norm(trace.position - ref, axis=1)
     assert np.sqrt(np.mean(err**2)) < 0.05
     assert np.linalg.norm(trace.position[-1] - W[-1]) < 0.05
+
+
+def test_min_snap_rejects_non_finite_and_handles_zero_total_distances(zigzag):
+    with pytest.raises(ValueError):
+        MinSnapTrajectory(ZIGZAG, limits=Limits(2.0, 2.0, j_max=float("nan")))
+    with pytest.raises(ValueError):
+        MinSnapTrajectory(ZIGZAG, t0=float("inf"))
+    with pytest.raises(ValueError):
+        MinSnapTrajectory(ZIGZAG, durations=[1.0, float("nan"), 1.0, 1.0])
+    with pytest.raises(ValueError):
+        MinSnapTrajectory(ZIGZAG, start_derivatives=np.full((3, 3), np.inf))
+    with pytest.raises(ValueError):
+        zigzag.evaluate(float("nan"))
+    with pytest.raises(ValueError):
+        zigzag.flat_reference(0.5, yaw=float("inf"))
+    with pytest.raises(ValueError):
+        thin_waypoints(np.array([[0.0, 0.0, 0.0], [np.nan, 0.0, 0.0]]))
+    np.testing.assert_allclose(path_trapezoid_durations([0.0, 0.0], 3.0, 3.0), [1e-3, 1e-3])
+    with pytest.raises(ValueError):
+        path_trapezoid_durations([-1.0, 2.0], 3.0, 3.0)

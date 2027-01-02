@@ -308,14 +308,19 @@ def test_version_flag(flag, capsys):
         ["fc", "monitor", "--port", "unused", "--duration", "inf"],
         ["fc", "set", "x", "--port", "unused", "--write", "--value", "nan"],
         ["radio", "diag", "--port", "unused", "--duration", "inf"],
+        ["radio", "diag", "--port", "unused", "--duration", "0"],
+        ["radio", "diag", "--port", "unused", "--duration", "-1"],
         ["radio", "bind-phrase", "p", "--port", "unused", "--write", "--reboot-wait", "inf"],
+        ["radio", "bind-phrase", "p", "--port", "unused", "--write", "--reboot-wait", "-1"],
+        ["joystick", "monitor", "--seconds", "-1"],
+        ["joystick", "monitor", "--seconds", "nan"],
     ],
 )
 def test_impossible_numbers_are_usage_errors(argv, capsys):
     with pytest.raises(SystemExit) as exit_info:
         cli.main(argv)
     assert exit_info.value.code == 2
-    assert "must be" in capsys.readouterr().err
+    assert "must " in capsys.readouterr().err
 
 
 def test_every_connection_command_option_has_help():
@@ -380,3 +385,77 @@ def test_package_readme_python_blocks_run_outside_the_repository(tmp_path):
         subprocess.run(
             [sys.executable, "-c", block], cwd=tmp_path, env=env, check=True, timeout=120
         )
+
+
+def test_connect_fc_closes_transport_when_handshake_fails(monkeypatch) -> None:
+    closed: list[str] = []
+
+    class FakeTransport:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def read(self, _size: int = -1, _timeout: float | None = None) -> bytes:
+            return b""
+
+        def read_exact(self, _size: int, _timeout: float | None = None) -> bytes:
+            return b""
+
+        def write(self, _data: bytes) -> int:
+            return 0
+
+        def close(self) -> None:
+            closed.append(self.tag)
+
+    monkeypatch.setattr(comms_cli, "_transport_from_args", lambda _args: FakeTransport("akp"))
+    monkeypatch.setattr(
+        comms_cli.AkClient,
+        "hello",
+        lambda _self: (_ for _ in ()).throw(TimeoutError("silent")),
+    )
+    args_akp = comms_cli.build_parser().parse_args(
+        ["fc", "status", "--port", "/dev/fake", "--protocol", "akp"]
+    )
+    with pytest.raises(TimeoutError):
+        comms_cli._connect_fc(args_akp)
+
+    monkeypatch.setattr(comms_cli, "_transport_from_args", lambda _args: FakeTransport("msp"))
+    monkeypatch.setattr(
+        comms_cli,
+        "identify_msp",
+        lambda _client: (_ for _ in ()).throw(TimeoutError("silent")),
+    )
+    args_bf = comms_cli.build_parser().parse_args(
+        ["fc", "status", "--port", "/dev/fake", "--protocol", "betaflight"]
+    )
+    with pytest.raises(TimeoutError):
+        comms_cli._connect_fc(args_bf)
+
+    assert closed == ["akp", "msp"]
+
+
+def test_joystick_calibrate_rejects_bad_shaping_before_opening_device(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        "aerial_kit.joystick.cli.select_device",
+        lambda _wanted: pytest.fail("device was opened before validating shaping options"),
+    )
+    assert cli.main(["joystick", "calibrate", "--deadband", "0.9"]) == 1
+    assert "deadband" in capsys.readouterr().err
+    assert cli.main(["joystick", "calibrate", "--expo", "nan"]) == 1
+    assert "expo" in capsys.readouterr().err
+
+
+def test_fc_monitor_rejects_overflowing_sample_count(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        comms_cli,
+        "_connect_fc",
+        lambda _args: SimpleNamespace(
+            protocol="akp",
+            client=None,
+            transport=SimpleNamespace(close=lambda: None),
+            identity=None,
+        ),
+    )
+    assert comms_cli.main(
+        ["fc", "monitor", "--port", "/dev/fake", "--duration", "1e308", "--hz", "1e308"]
+    ) == 1
+    assert "finite" in capsys.readouterr().err

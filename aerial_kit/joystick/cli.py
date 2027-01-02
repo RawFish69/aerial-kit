@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import select
 import sys
 import time
@@ -154,6 +155,10 @@ def _wait_for_enter(joystick: Joystick, calibrator: Calibrator) -> str:
 
 
 def cmd_calibrate(args: argparse.Namespace) -> int:
+    if not (math.isfinite(args.deadband) and 0.0 <= args.deadband < 0.5):
+        raise ValueError("deadband must be between 0 and 0.5")
+    if not (math.isfinite(args.expo) and 0.0 <= args.expo <= 1.0):
+        raise ValueError("expo must be between 0 and 1")
     joystick = open_found(select_device(args.device))
     try:
         print(f"Calibrating {joystick.info.name} ({joystick.info.usb_id}).")
@@ -201,7 +206,12 @@ def build_parser(prog: str = "ak joystick") -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None, *, prog: str = "ak joystick") -> int:
-    args = build_parser(prog).parse_args(argv)
+    parser = build_parser(prog)
+    args = parser.parse_args(argv)
+    if getattr(args, "action", None) == "monitor" and not (
+        math.isfinite(args.seconds) and args.seconds >= 0.0
+    ):
+        parser.error("--seconds must be a non-negative finite number")
     if sys.platform != "linux":
         print(f"{prog}: joystick input is Linux-only; 'ak fly' works with the keyboard.", file=sys.stderr)
         return 1

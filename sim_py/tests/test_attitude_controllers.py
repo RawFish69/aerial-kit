@@ -34,7 +34,7 @@ from aerial_kit.controllers.nmpc import (
 from aerial_kit.dynamics import ActuatorPlant, ActuatorPlantParams
 from aerial_kit.dynamics.actuator_loop import fly
 from aerial_kit.dynamics.multirotor_actuator import QUAD_X_SPIN, quad_x_positions
-from aerial_kit.dynamics.rotations import quat_to_rotmat, rotmat_to_quat
+from aerial_kit.dynamics.rotations import quat_to_rotmat, rotmat_to_quat, yaw_of
 from aerial_kit.types import SimState, Waypoint
 
 DT = 0.002
@@ -329,6 +329,121 @@ def test_nmpc_gains_need_the_mass():
     assert NMPCGains.from_config({"controller": {"nmpc": {"mass_kg": 1.2, "horizon": 15}}}).horizon == 15
 
 
+def test_nmpc_r_yaw_rate_default_and_from_config():
+    default = NMPCGains(mass_kg=MASS)
+    assert default.r_yaw_rate == 1.0
+    assert QuadrotorNMPC().R[3, 3] == pytest.approx(1.0)
+    default_ctrl = NMPCController(default)
+    np.testing.assert_allclose(
+        np.diag(default_ctrl._build(default).R),
+        [default.r_thrust, default.r_rate, default.r_rate, default.r_yaw_rate],
+    )
+
+    tuned = NMPCGains.from_config(
+        {"controller": {"nmpc": {"mass_kg": 1.2, "r_yaw_rate": 0.03, "q_yaw": 100.0}}}
+    )
+    assert tuned.r_yaw_rate == pytest.approx(0.03)
+    assert tuned.q_yaw == pytest.approx(100.0)
+    assert NMPCController(tuned)._build(tuned).R[3, 3] == pytest.approx(0.03)
+
+
+@pytest.mark.parametrize("bad_r", [0.0, -0.5, float("nan"), float("inf"), True])
+def test_nmpc_r_yaw_rate_rejects_invalid_values(bad_r):
+    with pytest.raises(ValueError, match="r_yaw_rate"):
+        NMPCGains.from_config({"controller": {"nmpc": {"mass_kg": 1.0, "r_yaw_rate": bad_r}}})
+    with pytest.raises(ValueError, match="r_yaw_rate"):
+        QuadrotorNMPC(r_yaw_rate=bad_r)
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"mass_kg": float("nan")},
+        {"mass_kg": float("inf")},
+        {"mass_kg": 1.0, "inertia_kgm2": (0.01, 0.01)},
+        {"mass_kg": 1.0, "inertia_kgm2": (0.01, float("nan"), 0.02)},
+        {"mass_kg": 1.0, "k_rate": float("nan")},
+        {"mass_kg": 1.0, "k_att": 0.0},
+        {"mass_kg": 1.0, "dt": float("inf")},
+        {"mass_kg": 1.0, "horizon": 1},
+        {"mass_kg": 1.0, "q_pos": -1.0},
+        {"mass_kg": 1.0, "q_yaw": float("nan")},
+        {"mass_kg": 1.0, "r_thrust": 0.0},
+        {"mass_kg": 1.0, "r_rate": -0.1},
+        {"mass_kg": 1.0, "max_tilt_deg": float("nan")},
+        {"mass_kg": 1.0, "thrust_max": 5.0},
+        {"mass_kg": 1.0, "thrust_max": float("inf")},
+        {"mass_kg": 1.0, "rate_max_xy": float("nan")},
+        {"mass_kg": 1.0, "rate_max_z": 0.0},
+        {"mass_kg": 1.0, "max_iter": -1},
+    ],
+)
+def test_nmpc_gains_reject_invalid_values(kwargs):
+    with pytest.raises(ValueError):
+        NMPCGains(**kwargs)
+
+
+def test_nmpc_rejects_non_finite_reference_and_bad_runtime_state():
+    planner = QuadrotorNMPC(horizon=4)
+    x0 = hover_state()
+    ref = np.tile(x0, (planner.horizon + 1, 1))
+    ref[2, 0] = np.nan
+    with pytest.raises(ValueError, match="non-finite reference"):
+        planner.solve(x0, ref)
+
+    zero_q = x0.copy()
+    zero_q[6:10] = 0.0
+    with pytest.raises(ValueError, match="zero-norm"):
+        planner.solve(zero_q, np.tile(x0, (planner.horizon + 1, 1)))
+
+    ctrl = nmpc()
+    wp = Waypoint(np.zeros(3))
+    good = SimState(
+        position=np.zeros(3), velocity=np.zeros(3),
+        attitude_quat=yaw_quat(0.0), body_rates=np.zeros(3), t=0.0,
+    )
+    ctrl.compute(good, wp, {})
+    for bad in (
+        SimState(position=np.zeros(3), velocity=np.zeros(3), attitude_quat=np.zeros(4), body_rates=np.zeros(3), t=0.01),
+        SimState(position=np.zeros(3), velocity=np.zeros(3), attitude_quat=yaw_quat(0.0), body_rates=np.array([np.nan, 0.0, 0.0]), t=0.01),
+        SimState(position=np.zeros(3), velocity=np.zeros(3), attitude_quat=yaw_quat(0.0), body_rates=np.zeros(3), t=float("nan")),
+    ):
+        with pytest.raises(ValueError):
+            ctrl.compute(bad, wp, {})
+    with pytest.raises(ValueError):
+        ctrl.compute(good, Waypoint(np.array([np.inf, 0.0, 0.0])), {})
+
+
+def test_geometric_and_cascade_reject_non_finite_inputs():
+    from aerial_kit.controllers.cascade import limit_tilt, rotation_from_thrust_and_yaw, thrust_vector
+
+    with pytest.raises(ValueError):
+        GeometricGains(mass_kg=float("nan"))
+    with pytest.raises(ValueError):
+        GeometricGains(mass_kg=MASS, gravity_mps2=0.0)
+    with pytest.raises(ValueError):
+        desired_attitude(np.zeros(3), yaw=0.0)
+    with pytest.raises(ValueError):
+        desired_attitude(np.array([0.0, 0.0, 1.0]), yaw=float("nan"))
+    bad_rates = SimState(
+        position=np.zeros(3), velocity=np.zeros(3),
+        attitude_quat=yaw_quat(0.0), body_rates=np.array([0.0, np.inf, 0.0]),
+    )
+    with pytest.raises(ValueError, match="non-finite"):
+        geometric().compute(bad_rates, Waypoint(np.zeros(3)), {})
+
+    with pytest.raises(ValueError):
+        CascadeGains(mass_kg=float("nan"))
+    with pytest.raises(ValueError):
+        CascadeGains(mass_kg=MASS, gravity_mps2=float("inf"))
+    with pytest.raises(ValueError):
+        thrust_vector(np.array([0.0, 0.0, np.nan]), CascadeGains(mass_kg=MASS))
+    with pytest.raises(ValueError):
+        limit_tilt(np.array([np.nan, 0.0, 1.0]), 35.0)
+    with pytest.raises(ValueError):
+        rotation_from_thrust_and_yaw(np.zeros(3), 0.0)
+
+
 # ---------------------------------------------------------------------------
 # NMPC: closed loop on the actuator plant
 # ---------------------------------------------------------------------------
@@ -355,3 +470,64 @@ def test_nmpc_recovers_from_150_degrees_of_roll():
     assert trace.position_error[-1] < 0.02
     assert trace.tilt_deg[-1] < 1.0
     assert 10.0 - trace.position[:, 2].min() < 6.0
+
+
+def test_nmpc_r_yaw_rate_controls_turning_yaw_alignment_without_crabbing():
+    """On a turning circle with tangent yaw reference, lowering r_yaw_rate below
+    the default 1.0 keeps the nose aligned with the turn instead of crabbing."""
+
+    def tangent_circle(t: float) -> FlatReference:
+        ref = circle(t)
+        yaw = float(np.arctan2(ref.velocity[1], ref.velocity[0]))
+        return FlatReference(
+            position=ref.position,
+            velocity=ref.velocity,
+            acceleration=ref.acceleration,
+            jerk=ref.jerk,
+            yaw=yaw,
+            yaw_rate=W,
+        )
+
+    def start_plant() -> ActuatorPlant:
+        p = plant(ALT, east_m=RADIUS)
+        hover = MASS * G / (4.0 * TMAX)
+        p.motor_actual[...] = hover
+        p.motor_command[...] = hover
+        return p
+
+    def yaw_metrics(r_yaw_rate: float) -> tuple[float, float, float, float]:
+        gains = NMPCGains(mass_kg=MASS, q_yaw=10.0, r_yaw_rate=r_yaw_rate)
+        trace = fly(
+            NMPCController(gains, reference=tangent_circle),
+            airframe(),
+            start_plant(),
+            np.zeros(3),
+            steps=4000,
+            dt=DT,
+        )
+        sl = slice(1000, None)  # skip initial 2 s spin-up
+        actual_yaw = np.array([yaw_of(quat_to_rotmat(q)) for q in trace.attitude_quat[sl]])
+        ref_yaw = np.array([tangent_circle(t).yaw for t in trace.t[sl]])
+        vel_yaw = np.arctan2(trace.velocity[sl, 1], trace.velocity[sl, 0])
+        err_ref = np.arctan2(np.sin(actual_yaw - ref_yaw), np.cos(actual_yaw - ref_yaw))
+        err_vel = np.arctan2(np.sin(actual_yaw - vel_yaw), np.cos(actual_yaw - vel_yaw))
+        pos_err = circle_error(trace)[sl]
+        return (
+            float(np.degrees(np.sqrt(np.mean(err_ref**2)))),
+            float(np.degrees(np.sqrt(np.mean(err_vel**2)))),
+            float(np.degrees(np.max(np.abs(err_vel)))),
+            float(np.sqrt(np.mean(pos_err**2))),
+        )
+
+    tuned_ref, tuned_vel, tuned_max_vel, tuned_pos = yaw_metrics(0.05)
+    default_ref, default_vel, _, _ = yaw_metrics(1.0)
+    assert tuned_ref < 2.0, f"expected tight yaw reference tracking, got {tuned_ref:.2f} deg RMS"
+    assert tuned_vel < 2.0, f"expected nose-aligned tracking, got {tuned_vel:.2f} deg RMS"
+    assert tuned_max_vel < 5.0, f"peak crab angle too large: {tuned_max_vel:.2f} deg"
+    assert tuned_pos < 0.1, f"position tracking degraded: {tuned_pos:.3f} m RMS"
+    assert tuned_ref < 0.25 * default_ref, (
+        f"expected r_yaw_rate=0.05 ({tuned_ref:.2f} deg) to beat default 1.0 ({default_ref:.2f} deg)"
+    )
+    assert tuned_vel < 0.25 * default_vel, (
+        f"expected r_yaw_rate=0.05 ({tuned_vel:.2f} deg) to beat default 1.0 ({default_vel:.2f} deg)"
+    )

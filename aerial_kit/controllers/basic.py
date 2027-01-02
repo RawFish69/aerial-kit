@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping
 
 import numpy as np
@@ -14,6 +15,13 @@ from .position import (
     mppi_position_control,
     pid_position_control,
 )
+
+
+def _max_acc(sub_cfg: Mapping[str, Any]) -> float:
+    limit = float(sub_cfg.get("max_acc_mps2", 20.0))
+    if not (math.isfinite(limit) and limit > 0.0):
+        raise ValueError(f"max_acc_mps2 must be > 0 and finite, got {limit}")
+    return limit
 
 
 class PIDController(Controller):
@@ -29,7 +37,7 @@ class PIDController(Controller):
         pid_cfg = dict(ctrl_cfg.get("pid", {}) or {})
         kp = float(pid_cfg.get("kp", 0.8))
         kd = float(pid_cfg.get("kd", 1.2))
-        max_acc_mps2 = float(pid_cfg.get("max_acc_mps2", 20.0))
+        max_acc_mps2 = _max_acc(pid_cfg)
 
         acc_cmd = pid_position_control(
             state.position,
@@ -53,7 +61,7 @@ class LQRController(Controller):
     ) -> ControlTarget:
         ctrl_cfg = dict(cfg.get("controller", {}) or {})
         lqr_cfg = dict(ctrl_cfg.get("lqr", {}) or {})
-        max_acc_mps2 = float(lqr_cfg.get("max_acc_mps2", 20.0))
+        max_acc_mps2 = _max_acc(lqr_cfg)
         acc_cmd = lqr_position_control(
             state.position,
             state.velocity,
@@ -77,7 +85,7 @@ class MPCController(Controller):
     ) -> ControlTarget:
         ctrl_cfg = dict(cfg.get("controller", {}) or {})
         mpc_cfg = dict(ctrl_cfg.get("mpc", {}) or {})
-        max_acc_mps2 = float(mpc_cfg.get("max_acc_mps2", 20.0))
+        max_acc_mps2 = _max_acc(mpc_cfg)
         acc_cmd = mpc_position_control(
             state.position,
             state.velocity,
@@ -103,7 +111,7 @@ class MPPIController(Controller):
     ) -> ControlTarget:
         ctrl_cfg = dict(cfg.get("controller", {}) or {})
         mppi_cfg = dict(ctrl_cfg.get("mppi", {}) or {})
-        max_acc_mps2 = float(mppi_cfg.get("max_acc_mps2", 20.0))
+        max_acc_mps2 = _max_acc(mppi_cfg)
         acc_cmd = mppi_position_control(
             state.position,
             state.velocity,

@@ -67,6 +67,7 @@ Limits it states about itself
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -101,24 +102,34 @@ class CascadeGains:
     hold_yaw_deg: float | None = None
 
     def __post_init__(self) -> None:
-        if self.mass_kg <= 0.0:
-            raise ValueError(f"mass_kg must be > 0, got {self.mass_kg}")
-        if np.any(np.asarray(self.inertia_kgm2, dtype=float) <= 0.0):
-            raise ValueError("every inertia component must be > 0")
-        if self.k_att <= 0.0 or self.k_rate <= 0.0:
+        if not (math.isfinite(self.mass_kg) and self.mass_kg > 0.0):
+            raise ValueError(f"mass_kg must be > 0 and finite, got {self.mass_kg}")
+        inertia = np.asarray(self.inertia_kgm2, dtype=float)
+        if inertia.shape != (3,) or not np.all(np.isfinite(inertia) & (inertia > 0.0)):
+            raise ValueError("every inertia component must be > 0 and finite")
+        if not (
+            math.isfinite(self.k_att)
+            and self.k_att > 0.0
+            and math.isfinite(self.k_rate)
+            and self.k_rate > 0.0
+        ):
             raise ValueError(
-                f"k_att and k_rate are bandwidths in 1/s and must be > 0, got "
+                f"k_att and k_rate are bandwidths in 1/s and must be > 0 and finite, got "
                 f"k_att={self.k_att}, k_rate={self.k_rate}"
             )
+        if not (math.isfinite(self.gravity_mps2) and self.gravity_mps2 > 0.0):
+            raise ValueError(f"gravity_mps2 must be > 0 and finite, got {self.gravity_mps2}")
+        if self.hold_yaw_deg is not None and not math.isfinite(self.hold_yaw_deg):
+            raise ValueError(f"hold_yaw_deg must be finite or None, got {self.hold_yaw_deg}")
         # 85 rather than 90: at 90 degrees the thrust axis is horizontal and
         # `rotation_from_thrust_and_yaw` has to cross it with a vector that is
         # parallel to it, so the desired attitude stops being defined rather
         # than merely being extreme.
-        if not 0.0 < self.max_tilt_deg <= 85.0:
+        if not (math.isfinite(self.max_tilt_deg) and 0.0 < self.max_tilt_deg <= 85.0):
             raise ValueError(
                 f"max_tilt_deg must be in (0, 85], got {self.max_tilt_deg}"
             )
-        if not 0.0 <= self.thrust_floor_frac < 1.0:
+        if not (math.isfinite(self.thrust_floor_frac) and 0.0 <= self.thrust_floor_frac < 1.0):
             raise ValueError(
                 f"thrust_floor_frac must be in [0, 1), got {self.thrust_floor_frac}"
             )
@@ -168,6 +179,8 @@ def thrust_vector(accel_cmd: np.ndarray, gains: CascadeGains) -> tuple[float, np
     the code is written.
     """
     a = np.asarray(accel_cmd, dtype=float).reshape(3)
+    if not np.all(np.isfinite(a)):
+        raise ValueError(f"accel_cmd {accel_cmd} contains a non-finite value")
 
     # No multirotor can accelerate downwards faster than gravity: it can only
     # take thrust away, and thrust is the thing pushing it up. A demand below
@@ -203,7 +216,9 @@ def limit_tilt(
     turn is off course, and one that cannot make its altitude is in the ground.
     """
     z_body = np.asarray(z_body, dtype=float).reshape(3)
-    if not 0.0 < max_tilt_deg <= 85.0:
+    if not np.all(np.isfinite(z_body)):
+        raise ValueError(f"thrust axis {z_body} contains a non-finite value")
+    if not (math.isfinite(max_tilt_deg) and 0.0 < max_tilt_deg <= 85.0):
         raise ValueError(f"max_tilt_deg must be in (0, 85], got {max_tilt_deg}")
     cos_limit = float(np.cos(np.radians(max_tilt_deg)))
     if z_body[2] >= cos_limit:
@@ -234,7 +249,10 @@ def rotation_from_thrust_and_yaw(z_body: np.ndarray, yaw_rad: float) -> np.ndarr
     heading is what gets tilted.
     """
     z_body = np.asarray(z_body, dtype=float).reshape(3)
-    z_body = z_body / np.linalg.norm(z_body)
+    z_norm = float(np.linalg.norm(z_body))
+    if not (np.isfinite(z_norm) and z_norm >= 1e-9 and math.isfinite(yaw_rad)):
+        raise ValueError("rotation_from_thrust_and_yaw received a zero or non-finite input")
+    z_body = z_body / z_norm
     heading = np.array([np.cos(yaw_rad), np.sin(yaw_rad), 0.0], dtype=float)
 
     y_body = np.cross(z_body, heading)
@@ -409,4 +427,7 @@ class CascadeController(Controller):
                 "the attitude loop at all. Pass zeros if the aircraft is known "
                 "to be at rest - do not pass None and let this guess."
             )
-        return np.asarray(state.body_rates, dtype=float).reshape(3)
+        rates = np.asarray(state.body_rates, dtype=float).reshape(3)
+        if not np.all(np.isfinite(rates)):
+            raise ValueError(f"body_rates {state.body_rates} contains a non-finite value")
+        return rates

@@ -615,3 +615,32 @@ def test_crsf_clients_reject_negative_or_non_finite_timeouts(bad_timeout: float)
         with pytest.raises(ValueError, match="timeout"):
             call()
     assert transport.drain_tx() == b""
+
+
+def test_write_parameter_rejects_none_or_non_integer_readback() -> None:
+    from aerial_kit.comms.crsf import channels_from_normalized
+
+    transport = MemoryTransport()
+    client = CrsfParameterClient(CrsfLink(transport), destination=0xEE, origin=0xEA)
+    calls = iter(
+        [
+            CrsfParameter(id=1, parent=0, type="int8", hidden=False, name="trim", value=0),
+            CrsfParameter(id=1, parent=0, type="int8", hidden=False, name="trim", value=None),
+        ]
+    )
+    client.read_parameter = lambda _field_id, *, timeout=None: next(calls)  # type: ignore[method-assign]
+    with pytest.raises(CrsfWriteRefused, match="no value"):
+        client.write_parameter(1, -1, allow_write=True)
+
+    calls_bad = iter(
+        [
+            CrsfParameter(id=1, parent=0, type="int8", hidden=False, name="trim", value=0),
+            CrsfParameter(id=1, parent=0, type="int8", hidden=False, name="trim", value="bad"),
+        ]
+    )
+    client.read_parameter = lambda _field_id, *, timeout=None: next(calls_bad)  # type: ignore[method-assign]
+    with pytest.raises(CrsfWriteRefused, match="not an integer"):
+        client.write_parameter(1, 0, allow_write=True)
+
+    with pytest.raises(ValueError, match="finite"):
+        channels_from_normalized([float("nan")] + [0.0] * 15)

@@ -434,7 +434,17 @@ class CrsfParameterClient:
         if not verify:
             return None
         updated = self.read_parameter(field_id, timeout=wait)
-        if int(updated.value if updated.value is not None else -1) != int(value):
+        if updated.value is None:
+            raise CrsfWriteRefused(
+                f"parameter {field_id} readback returned no value for {value}"
+            )
+        try:
+            readback = int(updated.value)
+        except (TypeError, ValueError) as exc:
+            raise CrsfWriteRefused(
+                f"parameter {field_id} readback {updated.value!r} is not an integer"
+            ) from exc
+        if readback != int(value):
             raise CrsfWriteRefused(
                 f"parameter {field_id} did not confirm value {value}"
             )

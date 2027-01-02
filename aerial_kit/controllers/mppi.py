@@ -36,6 +36,7 @@ is a demand without gravity.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Iterable, Sequence
 
@@ -141,24 +142,46 @@ class MPPI:
         altitude_penalty: float = 1e3,
         seed: int | None = None,
     ) -> None:
+        if not (math.isfinite(dt) and dt > 0.0):
+            raise ValueError("dt must be positive and finite")
         self.dt = max(float(dt), 1e-4)
         self.horizon = max(int(horizon), 1)
         self.samples = max(int(samples), 1)
-        if temperature <= 0.0:
-            raise ValueError("temperature must be positive")
+        if not (math.isfinite(temperature) and temperature > 0.0):
+            raise ValueError("temperature must be positive and finite")
         self.temperature = float(temperature)
         self.temperature_mode = str(temperature_mode).lower()
         if self.temperature_mode not in {"absolute", "relative"}:
             raise ValueError("temperature_mode must be 'absolute' or 'relative'")
         std = np.broadcast_to(np.asarray(noise_std, dtype=float), (3,)).copy()
-        if np.any(std < 0.0):
-            raise ValueError("noise_std must be non-negative")
+        if not np.all(np.isfinite(std) & (std >= 0.0)):
+            raise ValueError("noise_std must be non-negative and finite")
         self.noise_std = std
+        for name, weight in (("q_pos", q_pos), ("q_vel", q_vel), ("q_terminal", q_terminal), ("r_acc", r_acc)):
+            if not (math.isfinite(weight) and weight >= 0.0):
+                raise ValueError(f"{name} must be non-negative and finite")
         self.q_pos, self.q_vel = float(q_pos), float(q_vel)
         self.q_terminal, self.r_acc = float(q_terminal), float(r_acc)
-        if max_accel_xy <= 0.0 or max_accel_z <= 0.0:
-            raise ValueError("acceleration limits must be positive")
+        if not (
+            math.isfinite(max_accel_xy)
+            and math.isfinite(max_accel_z)
+            and max_accel_xy > 0.0
+            and max_accel_z > 0.0
+        ):
+            raise ValueError("acceleration limits must be positive and finite")
         self.accel_limit = np.array([max_accel_xy, max_accel_xy, max_accel_z], dtype=float)
+        if max_speed is not None and not (math.isfinite(max_speed) and max_speed > 0.0):
+            raise ValueError("max_speed must be positive and finite or None")
+        if min_altitude is not None and not math.isfinite(min_altitude):
+            raise ValueError("min_altitude must be finite or None")
+        for name, val in (
+            ("speed_penalty", speed_penalty),
+            ("obstacle_margin", obstacle_margin),
+            ("obstacle_penalty", obstacle_penalty),
+            ("altitude_penalty", altitude_penalty),
+        ):
+            if not (math.isfinite(val) and val >= 0.0):
+                raise ValueError(f"{name} must be non-negative and finite")
         self.max_speed = None if max_speed is None else float(max_speed)
         self.speed_penalty = float(speed_penalty)
         self.obstacles = list(obstacles)
@@ -232,6 +255,8 @@ class MPPI:
             reference = constant_reference(np.asarray(reference, dtype=float), N)
         if reference.positions.shape != (N, 3) or reference.velocities.shape != (N, 3):
             raise ValueError(f"reference must have {N} steps")
+        if not (np.all(np.isfinite(reference.positions)) and np.all(np.isfinite(reference.velocities))):
+            raise ValueError("MPPI received a non-finite reference")
 
         lim = self.accel_limit
         noise = self._rng.standard_normal((K, N, 3)) * self.noise_std

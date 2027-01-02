@@ -100,14 +100,20 @@ def minimum_snap_trajectory(
     n_waypoints = len(waypoints)
     if n_waypoints < 2:
         raise ValueError("at least two waypoints are required")
+    if not np.all(np.isfinite(waypoints)):
+        raise ValueError("waypoints must be finite")
 
     if times is None:
         times = np.linspace(0.0, 1.0, n_waypoints)
     times = np.asarray(times, dtype=float).reshape(-1)
     if times.shape != (n_waypoints,):
         raise ValueError("times must match the number of waypoints")
+    if not np.all(np.isfinite(times)):
+        raise ValueError("times must be finite")
     if not np.all(np.diff(times) > 0.0):
         raise ValueError("times must be strictly increasing")
+    if not (np.isfinite(snap_weight) and float(snap_weight) >= 0.0):
+        raise ValueError("snap_weight must be non-negative and finite")
 
     t0, t1 = float(times[0]), float(times[-1])
     span = t1 - t0

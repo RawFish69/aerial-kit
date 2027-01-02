@@ -312,6 +312,8 @@ class AkClient:
 
     def get_parameter(self, index: int) -> AkParameterValue:
         payload = self._request(codec.PARAM_GET, bytes((index,)))
+        if not payload:
+            raise AkProtocolError("empty parameter reply")
         status = payload[0]
         if len(payload) == 1:
             return AkParameterValue(status=status, name="", value="")
@@ -345,6 +347,8 @@ class AkClient:
         if not allow_write:
             raise AkWriteRefused("AKP save requires allow_write=True")
         payload = self._request(codec.PARAM_SAVE)
+        if not payload:
+            raise AkProtocolError("empty parameter save reply")
         status = payload[0]
         message = codec.c_string(payload, 1) if len(payload) > 1 else ""
         if status != 0:
@@ -362,6 +366,8 @@ class AkClient:
             raise AkWriteRefused("AKP defaults require allow_write=True")
         payload = bytes((1, index & 0xFF)) if index is not None else bytes((2,))
         reply = self._request(codec.PARAM_DEFAULT, payload)
+        if not reply:
+            raise AkProtocolError("empty parameter defaults reply")
         status = reply[0]
         message = codec.c_string(reply, 1) if len(reply) > 1 else ""
         if status != 0:
@@ -379,6 +385,8 @@ class AkClient:
 
     def log_record(self, index: int) -> AkLogRecord:
         payload = self._request(codec.LOG_GET, struct.pack("<H", index))
+        if not payload:
+            raise AkProtocolError(f"empty log record {index} reply")
         if payload[0] != 0:
             raise AkProtocolError(f"log record {index} refused")
         return AkLogRecord(values=tuple(codec.parse_log_record(payload)))

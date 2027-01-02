@@ -149,3 +149,17 @@ def test_terminal_keyboard_reads_one_keypress(
     finally:
         stream.close()
         os.close(master)
+
+
+@pytest.mark.parametrize("bad_hold", [float("nan"), float("inf"), 0.5])
+def test_keyboard_teleop_rejects_invalid_arm_hold(bad_hold: float) -> None:
+    transport = MemoryTransport(timeout=0.0)
+    with pytest.raises(ValueError, match="arm_hold_sec"):
+        run_keyboard_teleop(
+            transport,
+            arm_hold_sec=bad_hold,
+            allow_write=True,
+            confirm_arm=True,
+            keyboard=FakeKeyboard(),
+        )
+    assert transport.drain_tx() == b""

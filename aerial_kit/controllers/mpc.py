@@ -35,7 +35,9 @@ so gravity is not part of the model.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 from scipy.linalg import solve_discrete_are
@@ -105,17 +107,35 @@ class ConstrainedMPC:
         tol: float = 1e-5,
         warm_start: bool = True,
     ) -> None:
+        if not (math.isfinite(dt) and dt > 0.0):
+            raise ValueError("dt must be positive and finite")
         self.dt = max(float(dt), 1e-4)
         self.horizon = max(int(horizon), 1)
-        if q_pos < 0.0 or q_vel < 0.0 or r_delta < 0.0:
-            raise ValueError("weights must be non-negative")
-        if r_acc <= 0.0:
-            raise ValueError("r_acc must be positive")
-        if max_accel_xy <= 0.0 or max_accel_z <= 0.0:
-            raise ValueError("acceleration limits must be positive")
+        if not (
+            math.isfinite(q_pos)
+            and math.isfinite(q_vel)
+            and math.isfinite(r_delta)
+            and q_pos >= 0.0
+            and q_vel >= 0.0
+            and r_delta >= 0.0
+        ):
+            raise ValueError("weights must be non-negative and finite")
+        if not (math.isfinite(r_acc) and r_acc > 0.0):
+            raise ValueError("r_acc must be positive and finite")
+        if not (
+            math.isfinite(max_accel_xy)
+            and math.isfinite(max_accel_z)
+            and max_accel_xy > 0.0
+            and max_accel_z > 0.0
+        ):
+            raise ValueError("acceleration limits must be positive and finite")
         for name, value in (("max_speed_xy", max_speed_xy), ("max_speed_z", max_speed_z)):
-            if value is not None and value <= 0.0:
-                raise ValueError(f"{name} must be positive or None")
+            if value is not None and not (math.isfinite(value) and value > 0.0):
+                raise ValueError(f"{name} must be positive and finite or None")
+        if rho is not None and not (math.isfinite(rho) and rho > 0.0):
+            raise ValueError("rho must be positive and finite or None")
+        if not (math.isfinite(tol) and tol >= 0.0):
+            raise ValueError("tol must be non-negative and finite")
         terminal = str(terminal).lower()
         if terminal not in {"dare", "stage"}:
             raise ValueError("terminal must be 'dare' or 'stage'")
@@ -160,8 +180,7 @@ class ConstrainedMPC:
 
         # ADMM's step wants to be on the scale of the Hessian; 0.6 x its mean
         # diagonal is a measured sweet spot across the default weights.
-        rho = 0.6 * float(np.mean(np.diag(H))) if rho is None else float(rho)
-        qp_kw = dict(rho=rho, max_iter=max_iter, eps_abs=tol, eps_rel=tol)
+        rho_val = 0.6 * float(np.mean(np.diag(H))) if rho is None else float(rho)
         Gv = self._Gamma[1::2]  # velocity rows: v_k = v_free_k + Gv[k] U
         self.disc = speed_limit_xy == "disc" and max_speed_xy is not None
         if not self.disc:
@@ -169,20 +188,32 @@ class ConstrainedMPC:
             if self.speed_limit is not None:
                 C.append(Gv)
             self._C = np.vstack(C)
-            self._qp = BoxQP(H, self._C, **qp_kw)
+            self._qp = BoxQP(
+                H, self._C, rho=rho_val, max_iter=max_iter, eps_abs=tol, eps_rel=tol
+            )
         else:
+            assert max_speed_xy is not None
             sides = int(disc_sides)
             theta = 2.0 * np.pi * np.arange(sides) / sides
             self._normals = np.stack([np.cos(theta), np.sin(theta)], axis=1)  # (sides, 2)
             self._apothem = float(max_speed_xy) * float(np.cos(np.pi / sides))
             # Rows ordered side-major: row j*N + k is n_j . v_k <= apothem.
             poly = np.vstack([np.hstack([c * Gv, s_ * Gv]) for c, s_ in self._normals])
-            self._qp_xy = BoxQP(np.kron(np.eye(2), H), np.vstack([np.eye(2 * N), poly]), **qp_kw)
+            self._qp_xy = BoxQP(
+                np.kron(np.eye(2), H),
+                np.vstack([np.eye(2 * N), poly]),
+                rho=rho_val,
+                max_iter=max_iter,
+                eps_abs=tol,
+                eps_rel=tol,
+            )
             Cz = [np.eye(N)] + ([Gv] if max_speed_z is not None else [])
-            self._qp_z = BoxQP(H, np.vstack(Cz), **qp_kw)
+            self._qp_z = BoxQP(
+                H, np.vstack(Cz), rho=rho_val, max_iter=max_iter, eps_abs=tol, eps_rel=tol
+            )
 
         self._last_u: np.ndarray | None = None  # (N, 3)
-        self._last_y = None  # duals; a tuple (xy, z) in disc mode
+        self._last_y: Any = None  # duals; a tuple (xy, z) in disc mode
         self._last_applied = np.zeros(3)
 
     def reset(self) -> None:
@@ -213,6 +244,8 @@ class ConstrainedMPC:
         ref_v = np.asarray(reference.velocities, dtype=float).reshape(-1, 3)
         if ref_p.shape[0] != N or ref_v.shape[0] != N:
             raise ValueError(f"reference must have {N} steps, got {ref_p.shape[0]}")
+        if not (np.all(np.isfinite(ref_p)) and np.all(np.isfinite(ref_v))):
+            raise ValueError("MPC received a non-finite reference")
 
         # Stack per-axis: x0 is (2, 3), r is (2N, 3) interleaved [p1, v1, p2, v2, ...].
         x0 = np.vstack([p0, v0])
@@ -268,7 +301,9 @@ class ConstrainedMPC:
         )
 
     @staticmethod
-    def _reachable_box(v0, a_lim, steps, limit):
+    def _reachable_box(
+        v0: np.ndarray, a_lim: np.ndarray, steps: np.ndarray, limit: np.ndarray
+    ) -> tuple[np.ndarray, np.ndarray]:
         """Per-axis velocity bounds the plan can actually meet.
 
         If the aircraft is already faster than the limit, the bound relaxes to
@@ -280,7 +315,16 @@ class ConstrainedMPC:
         reach_lo = v0.reshape(1, -1) - 0.9 * a_lim * steps
         return np.minimum(-limit, reach_hi), np.maximum(limit, reach_lo)
 
-    def _solve_disc(self, q, v0, v_free, a_lim, steps, x_init, y_init):
+    def _solve_disc(
+        self,
+        q: np.ndarray,
+        v0: np.ndarray,
+        v_free: np.ndarray,
+        a_lim: np.ndarray,
+        steps: np.ndarray,
+        x_init: np.ndarray | None,
+        y_init: Any,
+    ) -> tuple[np.ndarray, tuple[np.ndarray, np.ndarray], int, bool, tuple[float, float]]:
         """xy as one QP under the polygon speed bound, z on its own."""
         N = self.horizon
         y_xy, y_z = y_init if isinstance(y_init, tuple) else (None, None)
@@ -302,7 +346,7 @@ class ConstrainedMPC:
 
         lo_z = [np.full(N, -a_lim[0, 2])]
         hi_z = [np.full(N, a_lim[0, 2])]
-        if np.isfinite(self.speed_limit[2]):
+        if self.speed_limit is not None and np.isfinite(self.speed_limit[2]):
             v_lo, v_hi = self._reachable_box(
                 v0[2:], a_lim[:, 2:], steps, self.speed_limit[2:].reshape(1, 1)
             )

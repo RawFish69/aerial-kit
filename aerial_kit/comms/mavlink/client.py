@@ -221,6 +221,14 @@ class MavlinkVehicle:
         if not self.allow_write:
             raise MavlinkWriteRefused("MAVLink mutations require allow_write=True")
 
+    def _target_address(self) -> tuple[int, int]:
+        if self.mav.vehicle is None:
+            self.identify()
+        vehicle = self.mav.vehicle
+        if vehicle is None:
+            raise MavlinkTimeout("vehicle heartbeat did not provide an address")
+        return int(vehicle[0]), int(vehicle[1])
+
     def command_long(
         self,
         command: int,
@@ -285,9 +293,7 @@ class MavlinkVehicle:
             allow_write = self.allow_write
         if not allow_write:
             raise MavlinkWriteRefused("MAVLink COMMAND_LONG requires allow_write=True")
-        if self.mav.vehicle is None:
-            self.identify()
-        system, component = self.mav.vehicle
+        system, component = self._target_address()
         self.mav.send("COMMAND_LONG", {
             "param1": param1, "param2": param2, "param3": param3,
             "param4": param4, "param5": param5, "param6": param6,
@@ -309,9 +315,7 @@ class MavlinkVehicle:
         if not allow_write:
             raise MavlinkWriteRefused("MAVLink parameter writes require allow_write=True")
         wait = _validate_timeout(self.mav.timeout)
-        if self.mav.vehicle is None:
-            self.identify()
-        system, component = self.mav.vehicle
+        system, component = self._target_address()
         known = {item.name for item in self.parameters()}
         if name not in known:
             raise MavlinkWriteRefused(f"vehicle does not expose parameter {name!r}")
@@ -366,9 +370,7 @@ class MavlinkVehicle:
             allow_write = self.allow_write
         if not allow_write:
             raise MavlinkWriteRefused("MAVLink setpoints require allow_write=True")
-        if self.mav.vehicle is None:
-            self.identify()
-        system, component = self.mav.vehicle
+        system, component = self._target_address()
         # Ignore position, acceleration and yaw angle; keep velocity and yaw rate.
         type_mask = 0x05C7
         self.mav.send("SET_POSITION_TARGET_LOCAL_NED", {
@@ -392,9 +394,7 @@ class MavlinkVehicle:
             allow_write = self.allow_write
         if not allow_write:
             raise MavlinkWriteRefused("MAVLink setpoints require allow_write=True")
-        if self.mav.vehicle is None:
-            self.identify()
-        system, component = self.mav.vehicle
+        system, component = self._target_address()
         self.mav.send("SET_POSITION_TARGET_GLOBAL_INT", {
             "time_boot_ms": 0, "target_system": system,
             "target_component": component,
@@ -409,9 +409,7 @@ class MavlinkVehicle:
         self, *, timeout: float = 10.0
     ) -> tuple[MavlinkMissionItem, ...]:
         wait = _validate_timeout(timeout)
-        if self.mav.vehicle is None:
-            self.identify()
-        system, component = self.mav.vehicle
+        system, component = self._target_address()
         self.mav.send("MISSION_REQUEST_LIST", {
             "target_system": system, "target_component": component,
             "mission_type": 0,
@@ -438,9 +436,7 @@ class MavlinkVehicle:
         if not allow_write:
             raise MavlinkWriteRefused("mission operations require allow_write=True")
         wait = _validate_timeout(timeout)
-        if self.mav.vehicle is None:
-            self.identify()
-        system, component = self.mav.vehicle
+        system, component = self._target_address()
         count = len(items)
         self.mav.send("MISSION_COUNT", {
             "count": count, "target_system": system,

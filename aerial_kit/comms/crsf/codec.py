@@ -475,8 +475,11 @@ def channels_from_normalized(values: Iterable[float]) -> tuple[int, ...]:
     """Map normalized controls in [-1, 1] to CRSF counts."""
     channels: list[int] = []
     for value in values:
-        value = max(-1.0, min(1.0, float(value)))
-        channels.append(round(CRSF_CHANNEL_MID + value * (CRSF_CHANNEL_MAX - CRSF_CHANNEL_MID)))
+        num = float(value)
+        if not math.isfinite(num):
+            raise ValueError("control values must be finite")
+        clamped = max(-1.0, min(1.0, num))
+        channels.append(round(CRSF_CHANNEL_MID + clamped * (CRSF_CHANNEL_MAX - CRSF_CHANNEL_MID)))
     if len(channels) != CRSF_CHANNEL_COUNT:
         raise ValueError(f"expected {CRSF_CHANNEL_COUNT} controls, got {len(channels)}")
     return tuple(channels)

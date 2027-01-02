@@ -103,6 +103,16 @@ def test_qp_rejects_crossed_bounds_and_bad_shapes():
         BoxQP(np.eye(2), np.eye(3))
     with pytest.raises(ValueError):
         BoxQP(np.ones((2, 3)), np.eye(3))
+    with pytest.raises(ValueError, match="finite"):
+        BoxQP(np.array([[np.nan, 0.0], [0.0, 1.0]]), np.eye(2))
+    with pytest.raises(ValueError, match="finite"):
+        qp.solve(np.array([np.inf, 0.0]), -np.ones(2), np.ones(2))
+    with pytest.raises(ValueError, match="NaN"):
+        qp.solve(np.zeros(2), np.array([np.nan, -1.0]), np.ones(2))
+    # One-sided infinite bounds remain supported.
+    one_sided = qp.solve(np.array([-2.0, 0.0]), np.array([-np.inf, -np.inf]), np.array([1.0, np.inf]))
+    assert one_sided.converged
+    np.testing.assert_allclose(one_sided.x, [1.0, 0.0], atol=1e-4)
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +255,18 @@ def test_mpc_rejects_a_bad_state_or_reference():
         mpc.solve(np.array([np.nan, 0.0, 0.0]), np.zeros(3), np.zeros(3))
     with pytest.raises(ValueError, match="5 steps"):
         mpc.solve(np.zeros(3), np.zeros(3), constant_reference(np.zeros(3), 4))
+    with pytest.raises(ValueError, match="non-finite reference"):
+        mpc.solve(np.zeros(3), np.zeros(3), np.array([np.nan, 0.0, 0.0]))
+    with pytest.raises(ValueError, match="rho"):
+        ConstrainedMPC(rho=float("nan"))
+    with pytest.raises(ValueError, match="non-finite"):
+        MPPI().solve(np.zeros(3), np.zeros(3), np.array([0.0, np.inf, 0.0]))
+    with pytest.raises(ValueError, match="noise_std"):
+        MPPI(noise_std=float("nan"))
+    with pytest.raises(ValueError, match="decel_mps2"):
+        PathReference(L_PATH, decel_mps2=float("nan"))
+    with pytest.raises(ValueError, match="non-finite"):
+        PathReference(L_PATH).sample(0.0, cruise_mps=float("inf"), dt=0.1, horizon=5)
 
 
 # ---------------------------------------------------------------------------
@@ -448,6 +470,12 @@ def test_mppi_wrapper_reads_obstacles_from_config():
     cfg = {"controller": {"warm_mppi": {"seed": 0, "obstacles": [{"center": [1, 2, 3], "radius": 0.5}]}}}
     ctrl.compute(SimState(position=np.zeros(3), velocity=np.zeros(3)), Waypoint(position=np.ones(3)), cfg)
     assert ctrl._planner.obstacles == [SphereObstacle((1.0, 2.0, 3.0), 0.5)]
+    with pytest.raises(ValueError, match="3 coordinates"):
+        WarmMPPIController().compute(
+            SimState(position=np.zeros(3), velocity=np.zeros(3)),
+            Waypoint(position=np.ones(3)),
+            {"controller": {"warm_mppi": {"obstacles": [{"center": [1, 2], "radius": 0.5}]}}},
+        )
 
 
 @pytest.mark.parametrize("name", ["constrained_mpc", "warm_mppi"])

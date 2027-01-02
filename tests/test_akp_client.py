@@ -464,3 +464,24 @@ def test_write_refusal_uses_set_status_when_board_sends_no_message() -> None:
 def test_client_rejects_non_positive_or_non_finite_timeout(bad_timeout: float) -> None:
     with pytest.raises(ValueError, match="timeout"):
         AkClient(MemoryTransport(), timeout=bad_timeout)
+
+
+def test_empty_replies_raise_protocol_error_not_index_error() -> None:
+    client = AkClient(
+        RoutingTransport(
+            {
+                codec.PARAM_GET: b"",
+                codec.PARAM_SAVE: b"",
+                codec.PARAM_DEFAULT: b"",
+                codec.LOG_GET: b"",
+            }
+        )
+    )
+    with pytest.raises(AkProtocolError, match="empty"):
+        client.get_parameter(0)
+    with pytest.raises(AkProtocolError, match="empty"):
+        client.save_parameters(allow_write=True)
+    with pytest.raises(AkProtocolError, match="empty"):
+        client.default_parameters(allow_write=True)
+    with pytest.raises(AkProtocolError, match="empty"):
+        client.log_record(0)

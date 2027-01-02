@@ -105,8 +105,13 @@ class MultirotorPilot:
     # ------------------------------------------------------------ helpers
     @staticmethod
     def _rotation(state: SimState) -> np.ndarray:
-        quat = np.asarray(state.attitude_quat, dtype=float)
-        return quat_to_rotmat(quat / np.linalg.norm(quat))
+        if state.attitude_quat is None:
+            raise ValueError("multirotor pilot needs attitude_quat")
+        quat = np.asarray(state.attitude_quat, dtype=float).reshape(4)
+        norm = float(np.linalg.norm(quat))
+        if not (np.isfinite(norm) and norm >= 1e-6):
+            raise ValueError(f"attitude_quat {state.attitude_quat} is not a rotation")
+        return quat_to_rotmat(quat / norm)
 
     def _advance_yaw(self, rotation: np.ndarray, yaw_rate: float, dt: float) -> float:
         if self.yaw_sp is None:
@@ -147,11 +152,19 @@ class MultirotorPilot:
         lim = self.limits
         rotation = self._rotation(state)
         v_cmd = np.asarray(v_cmd_world, dtype=float).reshape(3).copy()
+        vel = np.asarray(state.velocity, dtype=float).reshape(3)
+        if not (
+            np.all(np.isfinite(v_cmd))
+            and np.all(np.isfinite(vel))
+            and math.isfinite(yaw_rate)
+            and math.isfinite(dt)
+        ):
+            raise ValueError("velocity_wrench received a non-finite command or state")
         horiz = float(np.linalg.norm(v_cmd[:2]))
         if horiz > lim.max_speed_mps:
             v_cmd[:2] *= lim.max_speed_mps / horiz
         v_cmd[2] = float(np.clip(v_cmd[2], -lim.max_climb_mps, lim.max_climb_mps))
-        accel = lim.velocity_kp * (v_cmd - np.asarray(state.velocity, dtype=float))
+        accel = lim.velocity_kp * (v_cmd - vel)
         norm = float(np.linalg.norm(accel))
         if norm > lim.max_accel_mps2:
             accel *= lim.max_accel_mps2 / norm

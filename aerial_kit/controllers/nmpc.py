@@ -39,6 +39,7 @@ contract as :class:`.cascade.CascadeController` and
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
@@ -52,6 +53,24 @@ from .geometric import FlatReference
 
 NX, NU = 13, 4
 G = 9.81
+
+
+def _check_finite_positive(name: str, value: float) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a positive finite number, got {value!r}")
+    out = float(value)
+    if not (math.isfinite(out) and out > 0.0):
+        raise ValueError(f"{name} must be > 0 and finite, got {value}")
+    return out
+
+
+def _check_finite_non_negative(name: str, value: float) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"{name} must be a non-negative finite number, got {value!r}")
+    out = float(value)
+    if not (math.isfinite(out) and out >= 0.0):
+        raise ValueError(f"{name} must be >= 0 and finite, got {value}")
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -149,30 +168,53 @@ class QuadrotorNMPC:
         max_iter: int = 8,
         tol: float = 1e-4,
     ) -> None:
-        if dt <= 0.0 or horizon < 2:
-            raise ValueError("dt must be > 0 and horizon >= 2")
-        if not 0.0 <= thrust_min < gravity < thrust_max:
+        dt = _check_finite_positive("dt", dt)
+        horizon_i = int(horizon)
+        if isinstance(horizon, bool) or horizon_i != horizon or horizon_i < 2:
+            raise ValueError("horizon must be an integer >= 2")
+        gravity = _check_finite_positive("gravity", gravity)
+        thrust_min = _check_finite_non_negative("thrust_min", thrust_min)
+        thrust_max = _check_finite_positive("thrust_max", thrust_max)
+        if not thrust_min < gravity < thrust_max:
             raise ValueError("need 0 <= thrust_min < gravity < thrust_max, or it cannot hover")
-        if rate_max_xy <= 0.0 or rate_max_z <= 0.0:
-            raise ValueError("rate limits must be > 0")
-        self.dt, self.horizon, self.gravity = float(dt), int(horizon), float(gravity)
+        rate_max_xy = _check_finite_positive("rate_max_xy", rate_max_xy)
+        rate_max_z = _check_finite_positive("rate_max_z", rate_max_z)
+        rate_tau = _check_finite_positive("rate_tau", rate_tau)
+        for name, weight in (
+            ("q_pos", q_pos),
+            ("q_vel", q_vel),
+            ("q_tilt", q_tilt),
+            ("q_yaw", q_yaw),
+            ("q_rate", q_rate),
+            ("terminal_scale", terminal_scale),
+            ("tilt_penalty", tilt_penalty),
+            ("tol", tol),
+        ):
+            _check_finite_non_negative(name, weight)
+        r_thrust = _check_finite_positive("r_thrust", r_thrust)
+        r_rate = _check_finite_positive("r_rate", r_rate)
+        r_yaw_rate = _check_finite_positive("r_yaw_rate", r_yaw_rate)
+        max_iter_i = int(max_iter)
+        if isinstance(max_iter, bool) or max_iter_i != max_iter or max_iter_i < 0:
+            raise ValueError("max_iter must be a non-negative integer")
+        self.dt, self.horizon, self.gravity = dt, horizon_i, gravity
         self.u_lo = np.array([thrust_min, -rate_max_xy, -rate_max_xy, -rate_max_z])
         self.u_hi = np.array([thrust_max, rate_max_xy, rate_max_xy, rate_max_z])
         self.u_hover = np.array([gravity, 0.0, 0.0, 0.0])
         # Quaternion weights: (qx, qy) carry the tilt - qx^2 + qy^2 is
         # sin^2(tilt/2) for a yaw-only reference - and (qw, qz) the heading.
-        if rate_tau <= 0.0:
-            raise ValueError("rate_tau must be > 0")
-        self.rate_tau = float(rate_tau)
+        self.rate_tau = rate_tau
         self.Q = np.diag([q_pos] * 3 + [q_vel] * 3 + [q_yaw, q_tilt, q_tilt, q_yaw] + [q_rate] * 3)
         self.Qf = terminal_scale * self.Q
         self.R = np.diag([r_thrust, r_rate, r_rate, r_yaw_rate])
-        self.max_iter, self.tol = int(max_iter), float(tol)
+        self.max_iter, self.tol = max_iter_i, float(tol)
         # Soft tilt limit: tilt > max_tilt_deg costs tilt_penalty * excess^2,
         # with excess measured in s = qx^2 + qy^2 = sin^2(tilt / 2). Quadratic
         # weights alone cannot hold it: a few metres of position error outweigh
         # any sensible tilt weight, and the first plans tilted past 90 degrees.
-        if max_tilt_deg is not None and not 0.0 < max_tilt_deg < 180.0:
+        if max_tilt_deg is not None and not (
+            not isinstance(max_tilt_deg, bool) and math.isfinite(max_tilt_deg) and 0.0 < max_tilt_deg < 180.0
+        ):
             raise ValueError("max_tilt_deg must be in (0, 180) or None")
         self.s_max = None if max_tilt_deg is None else float(np.sin(np.radians(max_tilt_deg) / 2.0) ** 2)
         self.tilt_penalty = float(tilt_penalty)
@@ -242,8 +284,13 @@ class QuadrotorNMPC:
         x0 = np.asarray(x0, dtype=float).reshape(NX)
         if not np.all(np.isfinite(x0)):
             raise ValueError("NMPC received a non-finite state")
+        q_norm = float(np.linalg.norm(x0[6:10]))
+        if q_norm < 1e-6:
+            raise ValueError("NMPC received a zero-norm attitude quaternion")
         N = self.horizon
         Xref = np.asarray(Xref, dtype=float).reshape(N + 1, NX)
+        if not np.all(np.isfinite(Xref)):
+            raise ValueError("NMPC received a non-finite reference")
 
         if self._U is None:
             U = np.tile(self.u_hover, (N, 1))
@@ -376,10 +423,28 @@ class NMPCGains:
     max_iter: int = 8
 
     def __post_init__(self) -> None:
-        if self.mass_kg <= 0.0:
-            raise ValueError(f"mass_kg must be > 0, got {self.mass_kg}")
-        if self.k_rate <= 0.0:
-            raise ValueError("k_rate must be > 0")
+        _check_finite_positive("mass_kg", self.mass_kg)
+        inertia = np.asarray(self.inertia_kgm2, dtype=float)
+        if inertia.shape != (3,) or not np.all(np.isfinite(inertia) & (inertia > 0.0)):
+            raise ValueError("inertia_kgm2 must be three positive finite values")
+        for name in ("k_rate", "k_att", "dt", "r_thrust", "r_rate", "r_yaw_rate", "rate_max_xy", "rate_max_z"):
+            _check_finite_positive(name, getattr(self, name))
+        if isinstance(self.horizon, bool) or int(self.horizon) != self.horizon or int(self.horizon) < 2:
+            raise ValueError("horizon must be an integer >= 2")
+        for name in ("q_pos", "q_vel", "q_tilt", "q_yaw"):
+            _check_finite_non_negative(name, getattr(self, name))
+        if self.max_tilt_deg is not None and not (
+            not isinstance(self.max_tilt_deg, bool)
+            and math.isfinite(self.max_tilt_deg)
+            and 0.0 < self.max_tilt_deg < 180.0
+        ):
+            raise ValueError("max_tilt_deg must be in (0, 180) or None")
+        if self.thrust_max is not None:
+            tmax = _check_finite_positive("thrust_max", self.thrust_max)
+            if tmax <= G:
+                raise ValueError(f"thrust_max must exceed gravity ({G} m/s^2), got {self.thrust_max}")
+        if isinstance(self.max_iter, bool) or int(self.max_iter) != self.max_iter or int(self.max_iter) < 0:
+            raise ValueError("max_iter must be a non-negative integer")
 
     @classmethod
     def from_config(cls, cfg: Mapping[str, Any]) -> "NMPCGains":
@@ -406,9 +471,9 @@ class NMPCController(Controller):
         self.reference = reference
         self.planner: QuadrotorNMPC | None = None
         self.last_solution: NMPCSolution | None = None
-        self._u = None
+        self._u: np.ndarray | None = None
         self._t_plan = -np.inf
-        self._target = None
+        self._target: np.ndarray | None = None
 
     def _build(self, g: NMPCGains) -> QuadrotorNMPC:
         return QuadrotorNMPC(
@@ -422,6 +487,7 @@ class NMPCController(Controller):
 
     def reference_horizon(self, t: float, target: np.ndarray, yaw: float) -> np.ndarray:
         planner = self.planner
+        assert planner is not None
         Xref = np.zeros((planner.horizon + 1, NX))
         for k in range(planner.horizon + 1):
             if self.reference is not None:
@@ -441,20 +507,34 @@ class NMPCController(Controller):
         if state.attitude_quat is None or state.body_rates is None:
             raise ValueError("NMPC needs attitude_quat and body_rates")
         q = np.asarray(state.attitude_quat, dtype=float).reshape(4)
-        q = q / np.linalg.norm(q)
+        q_norm = float(np.linalg.norm(q))
+        if not np.isfinite(q_norm) or q_norm < 1e-6:
+            raise ValueError(f"attitude_quat {state.attitude_quat} is not a rotation")
+        q = q / q_norm
         omega = np.asarray(state.body_rates, dtype=float).reshape(3)
+        pos = np.asarray(state.position, dtype=float).reshape(3)
+        vel = np.asarray(state.velocity, dtype=float).reshape(3)
         R = quat_to_rotmat(q)
         t = float(state.t)
         target = np.asarray(target_waypoint.position, dtype=float).reshape(3)
+        if not (
+            math.isfinite(t)
+            and np.all(np.isfinite(omega))
+            and np.all(np.isfinite(pos))
+            and np.all(np.isfinite(vel))
+            and np.all(np.isfinite(target))
+        ):
+            raise ValueError("NMPC received a non-finite state or target")
 
         stale = (
             self._u is None
+            or self._target is None
             or t - self._t_plan >= self.planner.dt - 1e-9
             or t < self._t_plan
             or (self.reference is None and not np.allclose(target, self._target))
         )
         if stale:
-            x0 = np.concatenate([state.position, state.velocity, q, omega])
+            x0 = np.concatenate([pos, vel, q, omega])
             Xref = self.reference_horizon(t, target, yaw_of(R))
             self.last_solution = self.planner.solve(x0, Xref)
             self._u = self.last_solution.u0.copy()
@@ -466,6 +546,7 @@ class NMPCController(Controller):
         # re-solves - the first version tilted to 74 degrees against a planned
         # 45. The plan's attitude at this instant (normalised linear
         # interpolation between its first two states) is fed back as a rate.
+        assert self._u is not None and self.last_solution is not None
         c, omega_ff = float(self._u[0]), self._u[1:]
         sol = self.last_solution
         frac = float(np.clip((t - self._t_plan) / self.planner.dt, 0.0, 1.0))

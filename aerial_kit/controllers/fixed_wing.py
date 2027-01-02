@@ -191,7 +191,10 @@ def airspeed_nav_wrench(
     pitch_cmd += climb_rate_kp * (
         climb - float(state.velocity[2])) / requested_speed
     pitch_cmd = float(np.clip(pitch_cmd, -max_pitch, max_pitch))
-    bank_cmd = float(np.clip(bank_cmd, -np.pi / 2.0, np.pi / 2.0))
+    bank_cmd = float(bank_cmd) if np.isfinite(bank_cmd) else 0.0
+    max_bank = float(fw_cfg.get("max_bank_rad", np.radians(85.0)))
+    bank_limit = min(abs(max_bank), float(np.radians(85.0))) if np.isfinite(max_bank) else float(np.radians(85.0))
+    bank_cmd = float(np.clip(bank_cmd, -bank_limit, bank_limit))
 
     trim_thrust = float(fw_cfg.get("trim_throttle_n", 3.0))
     thrust_gain = float(fw_cfg.get("tecs_kp_throttle", 0.15))

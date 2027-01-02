@@ -39,6 +39,7 @@ the position loop a factor under that.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping
 
@@ -91,13 +92,15 @@ class GeometricGains:
     gyroscopic_compensation: bool = True
 
     def __post_init__(self) -> None:
-        if self.mass_kg <= 0.0:
-            raise ValueError(f"mass_kg must be > 0, got {self.mass_kg}")
-        if np.any(np.asarray(self.inertia_kgm2, dtype=float) <= 0.0):
-            raise ValueError("every inertia component must be > 0")
-        for name in ("omega_pos", "zeta_pos", "omega_att", "zeta_att", "max_accel_mps2"):
-            if getattr(self, name) <= 0.0:
-                raise ValueError(f"{name} must be > 0, got {getattr(self, name)}")
+        if not (math.isfinite(self.mass_kg) and self.mass_kg > 0.0):
+            raise ValueError(f"mass_kg must be > 0 and finite, got {self.mass_kg}")
+        inertia = np.asarray(self.inertia_kgm2, dtype=float)
+        if inertia.shape != (3,) or not np.all(np.isfinite(inertia) & (inertia > 0.0)):
+            raise ValueError("every inertia component must be > 0 and finite")
+        for name in ("omega_pos", "zeta_pos", "omega_att", "zeta_att", "max_accel_mps2", "gravity_mps2"):
+            val = float(getattr(self, name))
+            if not (math.isfinite(val) and val > 0.0):
+                raise ValueError(f"{name} must be > 0 and finite, got {getattr(self, name)}")
 
     @property
     def inertia(self) -> np.ndarray:
@@ -138,7 +141,10 @@ def desired_attitude(thrust_dir: np.ndarray, yaw: float) -> np.ndarray:
     is what a large-angle controller needs from it.
     """
     b3 = np.asarray(thrust_dir, dtype=float).reshape(3)
-    b3 = b3 / np.linalg.norm(b3)
+    b3_norm = float(np.linalg.norm(b3))
+    if not (np.isfinite(b3_norm) and b3_norm >= 1e-9 and math.isfinite(yaw)):
+        raise ValueError("desired_attitude received a zero or non-finite thrust direction or yaw")
+    b3 = b3 / b3_norm
     b1c = np.array([np.cos(yaw), np.sin(yaw), 0.0])
     b2 = np.cross(b3, b1c)
     n = float(np.linalg.norm(b2))
@@ -217,17 +223,32 @@ class GeometricController(Controller):
         else:
             ref = FlatReference(position=np.asarray(target_waypoint.position, dtype=float))
         yaw_d = yaw_of(R) if ref.yaw is None else float(ref.yaw)
+        ref_pos = np.asarray(ref.position, dtype=float).reshape(3)
+        ref_vel = np.asarray(ref.velocity, dtype=float).reshape(3)
+        ref_acc = np.asarray(ref.acceleration, dtype=float).reshape(3)
+        ref_jerk = np.asarray(ref.jerk, dtype=float).reshape(3)
+        if not (
+            np.all(np.isfinite(p))
+            and np.all(np.isfinite(v))
+            and np.all(np.isfinite(ref_pos))
+            and np.all(np.isfinite(ref_vel))
+            and np.all(np.isfinite(ref_acc))
+            and np.all(np.isfinite(ref_jerk))
+            and math.isfinite(yaw_d)
+            and math.isfinite(ref.yaw_rate)
+        ):
+            raise ValueError("geometric controller received a non-finite state or reference")
 
         # Translational loop: the force the thrust has to supply.
         kx = g.omega_pos ** 2
         kv = 2.0 * g.zeta_pos * g.omega_pos
-        e_p = p - np.asarray(ref.position, dtype=float)
-        e_v = v - np.asarray(ref.velocity, dtype=float)
+        e_p = p - ref_pos
+        e_v = v - ref_vel
         feedback = -kx * e_p - kv * e_v
         n = float(np.linalg.norm(feedback))
         if n > g.max_accel_mps2:
             feedback *= g.max_accel_mps2 / n
-        accel_des = feedback + np.asarray(ref.acceleration, dtype=float)
+        accel_des = feedback + ref_acc
         force_des = g.mass_kg * (accel_des + g.gravity_mps2 * E3)
 
         # Thrust is the projection on the *current* axis, so while the aircraft
@@ -237,7 +258,7 @@ class GeometricController(Controller):
         R_d = desired_attitude(force_des, yaw_d)
 
         thrust_accel_d = float(np.linalg.norm(force_des)) / g.mass_kg
-        omega_d = flat_body_rates(R_d, thrust_accel_d, ref.jerk, yaw_d, ref.yaw_rate)
+        omega_d = flat_body_rates(R_d, thrust_accel_d, ref_jerk, yaw_d, ref.yaw_rate)
 
         # Rotational loop on SO(3).
         J = g.inertia
@@ -282,7 +303,10 @@ def _rotation_of(state: SimState) -> np.ndarray:
 def _rates_of(state: SimState) -> np.ndarray:
     if state.body_rates is None:
         raise ValueError("an SE(3) controller needs body rates; pass zeros if at rest, not None")
-    return np.asarray(state.body_rates, dtype=float).reshape(3)
+    rates = np.asarray(state.body_rates, dtype=float).reshape(3)
+    if not np.all(np.isfinite(rates)):
+        raise ValueError(f"body_rates {state.body_rates} contains a non-finite value")
+    return rates
 
 
 __all__ = [

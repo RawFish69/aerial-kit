@@ -39,6 +39,7 @@ direction of travel.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from math import factorial
 from typing import Callable
@@ -88,7 +89,17 @@ def path_trapezoid_durations(distances: np.ndarray, v_max: float, a_max: float) 
     121 m path in 81 s at a 3 m/s limit.
     """
     d = np.asarray(distances, dtype=float)
+    if not (
+        np.all(np.isfinite(d) & (d >= 0.0))
+        and math.isfinite(v_max)
+        and v_max > 0.0
+        and math.isfinite(a_max)
+        and a_max > 0.0
+    ):
+        raise ValueError("distances must be non-negative finite values and v_max/a_max must be positive and finite")
     total = float(d.sum())
+    if total <= 0.0:
+        return np.full(d.size, 1e-3)
     s_ramp = min(v_max * v_max / (2.0 * a_max), total / 2.0)
     v_peak = np.sqrt(2.0 * a_max * s_ramp)
     t_ramp = v_peak / a_max
@@ -148,10 +159,23 @@ class MinSnapTrajectory:
         if len(self.waypoints) < 2:
             raise ValueError("need at least two distinct waypoints")
         self.limits = limits or Limits()
-        if self.limits.v_max <= 0.0 or self.limits.a_max <= 0.0:
-            raise ValueError("v_max and a_max must be > 0")
+        if not (
+            math.isfinite(self.limits.v_max)
+            and self.limits.v_max > 0.0
+            and math.isfinite(self.limits.a_max)
+            and self.limits.a_max > 0.0
+        ):
+            raise ValueError("v_max and a_max must be > 0 and finite")
+        if self.limits.j_max is not None and not (
+            math.isfinite(self.limits.j_max) and self.limits.j_max > 0.0
+        ):
+            raise ValueError("j_max must be > 0 and finite or None")
+        if not math.isfinite(t0):
+            raise ValueError("t0 must be finite")
         self.start_derivatives = np.zeros((3, 3)) if start_derivatives is None else np.asarray(start_derivatives, dtype=float).reshape(3, 3)
         self.end_derivatives = np.zeros((3, 3)) if end_derivatives is None else np.asarray(end_derivatives, dtype=float).reshape(3, 3)
+        if not (np.all(np.isfinite(self.start_derivatives)) and np.all(np.isfinite(self.end_derivatives))):
+            raise ValueError("boundary derivatives must be finite")
         self.t0 = float(t0)
 
         n_seg = len(self.waypoints) - 1
@@ -163,8 +187,8 @@ class MinSnapTrajectory:
             self.scale_to_limits()
         else:
             T = np.asarray(durations, dtype=float).reshape(-1)
-            if T.shape != (n_seg,) or np.any(T <= 0.0):
-                raise ValueError(f"durations must be {n_seg} positive values")
+            if T.shape != (n_seg,) or not np.all(np.isfinite(T) & (T > 0.0)):
+                raise ValueError(f"durations must be {n_seg} positive finite values")
             self._solve(T)
 
     # -- construction ---------------------------------------------------------
@@ -308,6 +332,8 @@ class MinSnapTrajectory:
     def evaluate(self, t, derivative: int = 0) -> np.ndarray:
         """The ``derivative``-th time derivative at ``t`` (scalar or array); clamped to the ends."""
         t_arr = np.atleast_1d(np.asarray(t, dtype=float))
+        if not np.all(np.isfinite(t_arr)):
+            raise ValueError("trajectory query time t must be finite")
         t_c = np.clip(t_arr, self.times[0], self.times[-1])
         seg = np.clip(np.searchsorted(self.times, t_c, side="right") - 1, 0, len(self.durations) - 1)
         T = self.durations[seg]
@@ -347,6 +373,8 @@ class MinSnapTrajectory:
                 yaw_val = self._held_yaw(t)
         elif yaw is not None:
             yaw_val = float(yaw)
+            if not math.isfinite(yaw_val):
+                raise ValueError("yaw must be finite")
         return FlatReference(position=p, velocity=v, acceleration=a, jerk=j, yaw=yaw_val, yaw_rate=yaw_rate)
 
     def _held_yaw(self, t: float) -> float | None:
@@ -371,6 +399,8 @@ def thin_waypoints(points: np.ndarray, min_spacing: float = 3.0, max_turn_deg: f
     return a point every cell; a minimum-snap fit through all of them is many
     tiny segments that each have to start and end their curvature."""
     P = np.asarray(points, dtype=float).reshape(-1, 3)
+    if not np.all(np.isfinite(P)):
+        raise ValueError("waypoints must be finite")
     if len(P) <= 2:
         return P
     kept = [P[0]]

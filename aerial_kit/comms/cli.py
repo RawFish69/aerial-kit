@@ -814,14 +814,14 @@ def _radio(args: argparse.Namespace) -> int:
                     return 0
             raise TimeoutError("no RC_CHANNELS_PACKED frame arrived")
         elif args.radio_action == "monitor":
-            report = monitor_link(transport, duration=args.duration)
+            monitor_report = monitor_link(transport, duration=args.duration)
             if args.json:
-                _write_json(args.json, report.to_dict())
+                _write_json(args.json, monitor_report.to_dict())
             if args.json != "-":
-                _print_monitor(report)
-            return 0 if report.passed else 1
+                _print_monitor(monitor_report)
+            return 0 if monitor_report.passed else 1
         elif args.radio_action == "drive":
-            report = drive_link(
+            drive_report = drive_link(
                 transport,
                 hz=args.hz,
                 duration=args.duration,
@@ -832,30 +832,30 @@ def _radio(args: argparse.Namespace) -> int:
                 sticks=requested_sticks,
             )
             if args.json:
-                _write_json(args.json, report.to_dict())
+                _write_json(args.json, drive_report.to_dict())
             if args.json != "-":
-                _print_drive(report)
-            return 0 if report.passed else 1
+                _print_drive(drive_report)
+            return 0 if drive_report.passed else 1
         elif args.radio_action == "capture":
-            report = capture_link(transport, duration=args.duration)
+            capture_report = capture_link(transport, duration=args.duration)
             if args.json:
-                _write_json(args.json, report.to_dict())
+                _write_json(args.json, capture_report.to_dict())
             if args.json != "-":
-                _print_capture(report)
-            return 0 if report.passed else 1
+                _print_capture(capture_report)
+            return 0 if capture_report.passed else 1
         elif args.radio_action == "inject":
             if not args.file:
                 raise ValueError("radio inject requires --file")
-            frames = load_crsf_frames_file(args.file)
-            report = inject_frames(transport, frames, allow_write=True)
+            raw_frames = load_crsf_frames_file(args.file)
+            inject_report = inject_frames(transport, raw_frames, allow_write=True)
             if args.json:
-                _write_json(args.json, report.to_dict())
+                _write_json(args.json, inject_report.to_dict())
             if args.json != "-":
                 print(
-                    f"injected={report.frames} duration={report.duration_sec:.3f}s "
-                    f"types={','.join(f'0x{value:02x}' for value in report.frame_types)}"
+                    f"injected={inject_report.frames} duration={inject_report.duration_sec:.3f}s "
+                    f"types={','.join(f'0x{value:02x}' for value in inject_report.frame_types)}"
                 )
-            return 0 if report.passed else 1
+            return 0 if inject_report.passed else 1
     finally:
         link.close()
     return 0
@@ -887,12 +887,22 @@ def _connect_fc(args: argparse.Namespace) -> _FcSession:
             SerialTransport(args.radio, baudrate=CRSF_BAUD, timeout=args.timeout)
         )
         client = AkClient(CrsfAkpTunnel(link), timeout=args.timeout)
-        return _FcSession("akp", client, link.transport, client.hello())
+        try:
+            hello = client.hello()
+        except BaseException:
+            link.transport.close()
+            raise
+        return _FcSession("akp", client, link.transport, hello)
 
     transport = _transport_from_args(args)
     if requested == "akp":
         client = AkClient(transport, timeout=args.timeout)
-        return _FcSession("akp", client, transport, client.hello())
+        try:
+            hello = client.hello()
+        except BaseException:
+            transport.close()
+            raise
+        return _FcSession("akp", client, transport, hello)
 
     msp_client = MspClient(
         transport.read,
@@ -900,7 +910,12 @@ def _connect_fc(args: argparse.Namespace) -> _FcSession:
         timeout=args.timeout,
     )
     if requested == "betaflight":
-        return _FcSession("betaflight", msp_client, transport, identify_msp(msp_client))
+        try:
+            identity = identify_msp(msp_client)
+        except BaseException:
+            transport.close()
+            raise
+        return _FcSession("betaflight", msp_client, transport, identity)
 
     akp_client = AkClient(transport, timeout=args.timeout)
     try:
@@ -1121,8 +1136,8 @@ def _fc(session: _FcSession, args: argparse.Namespace) -> int:
             for name in names
         ]
         if args.json != "-":
-            for item in settings:
-                print(item["setting"])
+            for setting_item in settings:
+                print(setting_item["setting"])
         if args.json:
             _write_json(
                 args.json,
@@ -1144,27 +1159,27 @@ def _fc(session: _FcSession, args: argparse.Namespace) -> int:
         else:
             assert isinstance(session.client, MspClient)
             name = _fc_msp_setting_name(args)
-            value = session.client.setting(name)
+            setting_text = session.client.setting(name)
             if args.json != "-":
-                print(value)
+                print(setting_text)
             if args.json:
                 _write_json(
                     args.json,
-                    {"protocol": "betaflight", "name": name, "setting": value},
+                    {"protocol": "betaflight", "name": name, "setting": setting_text},
                 )
         return 0
 
     if action == "set":
         _require_write(args)
-        value = _fc_argument_value(args)
-        if value is None:
+        raw_value = _fc_argument_value(args)
+        if raw_value is None:
             raise ValueError("fc set requires a value")
         _require_fc_disarmed(session)
         if session.protocol == "akp":
             assert isinstance(session.client, AkClient)
             result = session.client.set_parameter(
                 _fc_index(args, session.client),
-                str(value),
+                str(raw_value),
                 allow_write=True,
             )
             if args.json != "-":
@@ -1178,7 +1193,7 @@ def _fc(session: _FcSession, args: argparse.Namespace) -> int:
             assert isinstance(session.client, MspClient)
             value_text = session.client.set_setting(
                 _fc_msp_setting_name(args),
-                value,
+                raw_value,
                 allow_write=True,
             )
             if args.json != "-":
@@ -1225,9 +1240,10 @@ def _fc(session: _FcSession, args: argparse.Namespace) -> int:
         return 0
 
     if action in {"telemetry", "monitor"}:
-        samples = 1 if action == "telemetry" else max(
-            1, int(round(args.duration * args.hz))
-        )
+        product = args.duration * args.hz
+        if not math.isfinite(product):
+            raise ValueError("duration * hz must be finite")
+        samples = 1 if action == "telemetry" else max(1, int(round(product)))
         interval = 0.0 if action == "telemetry" else 1.0 / max(1.0, args.hz)
         rows: list[dict[str, object]] = []
         for number in range(samples):
@@ -1281,10 +1297,11 @@ def _fc(session: _FcSession, args: argparse.Namespace) -> int:
         return 0
 
     if action == "preflight":
+        preflight_output: dict[str, object]
         if session.protocol == "akp":
             assert isinstance(session.client, AkClient)
             lines = session.client.preflight()
-            output = {
+            preflight_output = {
                 "protocol": "akp",
                 "lines": [
                     {
@@ -1299,7 +1316,7 @@ def _fc(session: _FcSession, args: argparse.Namespace) -> int:
                 for line in lines:
                     print(f"{line.name} verdict={line.verdict} {line.detail}")
             if args.json:
-                _write_json(args.json, output)
+                _write_json(args.json, preflight_output)
             return 1 if any(line.verdict == 0 for line in lines) else 0
         else:
             state = _fc_state(session)
@@ -1319,7 +1336,7 @@ def _fc(session: _FcSession, args: argparse.Namespace) -> int:
                     verdict = "blocked"
                 else:
                     verdict = "pass"
-            output = {
+            preflight_output = {
                 "protocol": "betaflight",
                 "verdict": verdict,
                 "armed": armed,
@@ -1339,7 +1356,7 @@ def _fc(session: _FcSession, args: argparse.Namespace) -> int:
                     "observe=fresh-ak-fc-rc"
                 )
             if args.json:
-                _write_json(args.json, output)
+                _write_json(args.json, preflight_output)
             return 0 if verdict == "pass" else 1
 
     if action == "logs":
@@ -1643,6 +1660,11 @@ def _check_numbers(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
         # radio keeps a second positional in `value`, which is still text here.
         if isinstance(number, float) and not math.isfinite(number):
             parser.error(f"--{name.replace('_', '-')} must be a finite number")
+    reboot_wait = getattr(args, "reboot_wait", None)
+    if reboot_wait is not None and reboot_wait < 0:
+        parser.error("--reboot-wait must be non-negative")
+    if args.command == "radio" and args.radio_action == "diag" and args.duration <= 0:
+        parser.error("--duration must be a positive number of seconds")
 
 
 def main(argv: list[str] | None = None, *, prog: str = "aerial-kit-link") -> int:

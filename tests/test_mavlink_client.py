@@ -614,3 +614,20 @@ def test_mavlink_rejects_negative_or_non_finite_timeouts(bad_timeout: float) -> 
         with pytest.raises(ValueError, match="timeout"):
             call()
     assert transport.drain_tx() == b""
+
+
+def test_mavlink_request_rejects_non_finite_hz_and_missing_vehicle_address() -> None:
+    from aerial_kit.comms.mavlink import MavlinkTimeout
+
+    transport = MemoryTransport(timeout=0.0)
+    vehicle = MavlinkVehicle(transport, allow_write=True, timeout=0.0)
+    vehicle.mav.vehicle = (1, 1)
+    with pytest.raises(ValueError, match="hz"):
+        vehicle.request("ATTITUDE", float("nan"))
+    with pytest.raises(ValueError, match="hz"):
+        vehicle.request("ATTITUDE", float("inf"))
+
+    vehicle.mav.vehicle = None
+    vehicle.identify = lambda: None  # type: ignore[method-assign,return-value]
+    with pytest.raises(MavlinkTimeout, match="heartbeat"):
+        vehicle.send_command_long(400, param1=1.0)
