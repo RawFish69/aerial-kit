@@ -368,6 +368,7 @@ class NMPCGains:
     q_yaw: float = 2.0
     r_thrust: float = 0.05
     r_rate: float = 0.3
+    r_yaw_rate: float = 1.0
     max_tilt_deg: float | None = 45.0
     thrust_max: float | None = None  # m/s^2; default: 2 g
     rate_max_xy: float = 4.0
@@ -412,7 +413,8 @@ class NMPCController(Controller):
     def _build(self, g: NMPCGains) -> QuadrotorNMPC:
         return QuadrotorNMPC(
             dt=g.dt, horizon=g.horizon, q_pos=g.q_pos, q_vel=g.q_vel, q_tilt=g.q_tilt,
-            q_yaw=g.q_yaw, r_thrust=g.r_thrust, r_rate=g.r_rate, max_tilt_deg=g.max_tilt_deg,
+            q_yaw=g.q_yaw, r_thrust=g.r_thrust, r_rate=g.r_rate, r_yaw_rate=g.r_yaw_rate,
+            max_tilt_deg=g.max_tilt_deg,
             thrust_max=2.0 * G if g.thrust_max is None else g.thrust_max,
             rate_tau=1.0 / g.k_rate,
             rate_max_xy=g.rate_max_xy, rate_max_z=g.rate_max_z, max_iter=g.max_iter,
