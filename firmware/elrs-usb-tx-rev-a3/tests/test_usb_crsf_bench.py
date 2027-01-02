@@ -144,6 +144,41 @@ class PortOpenTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             bench.main(["/dev/null", "--led-permutation", "0xEC"])
 
+    def test_negative_and_nonfinite_args_rejected(self) -> None:
+        for bad_args in (
+            ["/dev/null", "--rate", "-1"],
+            ["/dev/null", "--rate", "0", "--duration", "0"],
+            ["/dev/null", "--rate", "0", "--duration", "nan"],
+            ["/dev/null", "--rate", "0", "--settle", "-0.5"],
+        ):
+            with self.assertRaises(SystemExit):
+                bench.main(bad_args)
+
+    def test_build_summary_extracts_ak_lines(self) -> None:
+        summary = bench.build_summary(
+            port="/dev/ttyACM0",
+            baud=400000,
+            rate=150.0,
+            duration=5.0,
+            rc_sent=750,
+            write_stalls=0,
+            first_stall=None,
+            worst_write_ms=1.2,
+            rx_bytes=128,
+            first_rx_s=0.1,
+            bad_crc=0,
+            frame_counts={"DEVICE_INFO": 1},
+            device_info=[],
+            text_lines=[
+                "AK-BOOT role=tx slot=tx_0 gpio4=high expect_gpio4=high",
+                "AK-RF role=tx conn=3 usb_rc=150",
+                "AK-FAULT test",
+            ],
+        )
+        self.assertEqual(len(summary["ak_boot"]), 1)
+        self.assertEqual(len(summary["ak_rf"]), 1)
+        self.assertEqual(len(summary["ak_faults"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

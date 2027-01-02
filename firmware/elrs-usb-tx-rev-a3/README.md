@@ -140,8 +140,9 @@ Bench probe (TX: 150 Hz RC, a valid `C8 04 28 00 EA 54` ping each second,
 concurrent reader, timed writes):
 
 ```sh
-python3 tools/usb_crsf_bench.py /dev/ttyACM0 --duration 10
-python3 tools/usb_crsf_bench.py /dev/ttyACM0 --rate 0 --telemetry   # RX
+python3 tools/usb_crsf_bench.py /dev/ttyACM0 --duration 10 --write --json tx-bench.json
+python3 tools/usb_crsf_bench.py /dev/ttyACM0 --rate 0 --telemetry --write   # RX
+python3 tools/parse_bench_log.py captured.log --expected-role tx --json report.json
 ```
 
 ## Build

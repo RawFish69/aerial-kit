@@ -17,6 +17,9 @@ from __future__ import annotations
 import argparse
 import collections
 import dataclasses
+import json
+import math
+from pathlib import Path
 import sys
 import threading
 import time
@@ -209,6 +212,8 @@ def run(args: argparse.Namespace) -> int:
     first_rx: float | None = None
     start = time.monotonic()
 
+    text_lines: list[str] = []
+
     def reader() -> None:
         nonlocal received_bytes, first_rx
         while not stop.is_set():
@@ -229,7 +234,9 @@ def run(args: argparse.Namespace) -> int:
                 if args.verbose:
                     print(f"[{time.monotonic() - start:7.3f}] {frame.name} {frame.raw.hex(' ')}")
             while parser.lines:
-                print(f"[{time.monotonic() - start:7.3f}] text: {parser.lines.pop(0)}")
+                line = parser.lines.pop(0)
+                text_lines.append(line)
+                print(f"[{time.monotonic() - start:7.3f}] text: {line}")
 
     thread = threading.Thread(target=reader, daemon=True)
     thread.start()
@@ -282,15 +289,77 @@ def run(args: argparse.Namespace) -> int:
     thread.join(timeout=1)
     handle.close()
 
-    print("--- summary ---")
-    print(f"rc_sent={sent} write_stalls={stalls} first_stall={first_stall} "
-          f"worst_write_ms={worst_write * 1000:.1f}")
-    print(f"rx_bytes={received_bytes} first_rx_s={first_rx} bad_crc={parser.bad_crc}")
-    for name, count in sorted(counts.items()):
-        print(f"  {name}: {count}")
-    for info in infos[:3]:
-        print(f"  device_info: {info}")
+    summary = build_summary(
+        port=args.port,
+        baud=args.baud,
+        rate=args.rate,
+        duration=args.duration,
+        rc_sent=sent,
+        write_stalls=stalls,
+        first_stall=first_stall,
+        worst_write_ms=round(worst_write * 1000.0, 3),
+        rx_bytes=received_bytes,
+        first_rx_s=None if first_rx is None else round(first_rx, 3),
+        bad_crc=parser.bad_crc,
+        frame_counts=dict(sorted(counts.items())),
+        device_info=infos[:3],
+        text_lines=text_lines,
+    )
+    if args.json_out == "-":
+        sys.stdout.write(json.dumps(summary, indent=2, sort_keys=True) + "\n")
+    else:
+        if args.json_out:
+            Path(args.json_out).write_text(
+                json.dumps(summary, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+        print("--- summary ---")
+        print(f"rc_sent={sent} write_stalls={stalls} first_stall={first_stall} "
+              f"worst_write_ms={worst_write * 1000:.1f}")
+        print(f"rx_bytes={received_bytes} first_rx_s={first_rx} bad_crc={parser.bad_crc}")
+        for name, count in sorted(counts.items()):
+            print(f"  {name}: {count}")
+        for info in infos[:3]:
+            print(f"  device_info: {info}")
     return 0 if stalls == 0 else 1
+
+
+def build_summary(
+    *,
+    port: str,
+    baud: int,
+    rate: float,
+    duration: float,
+    rc_sent: int,
+    write_stalls: int,
+    first_stall: float | None,
+    worst_write_ms: float,
+    rx_bytes: int,
+    first_rx_s: float | None,
+    bad_crc: int,
+    frame_counts: dict[str, int],
+    device_info: list[dict[str, object]],
+    text_lines: list[str],
+) -> dict[str, object]:
+    return {
+        "port": port,
+        "baud": baud,
+        "rate": rate,
+        "duration": duration,
+        "rc_sent": rc_sent,
+        "write_stalls": write_stalls,
+        "first_stall": first_stall,
+        "worst_write_ms": worst_write_ms,
+        "rx_bytes": rx_bytes,
+        "first_rx_s": first_rx_s,
+        "bad_crc": bad_crc,
+        "frame_counts": dict(sorted(frame_counts.items())),
+        "device_info": list(device_info),
+        "text_lines": list(text_lines),
+        "ak_faults": [line for line in text_lines if line.startswith("AK-FAULT")],
+        "ak_boot": [line for line in text_lines if line.startswith("AK-BOOT ")],
+        "ak_rf": [line for line in text_lines if line.startswith("AK-RF ")],
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -308,10 +377,20 @@ def main(argv: list[str] | None = None) -> int:
                         help="send the LED self-test to 0xEE (TX) or 0xEC (RX) first")
     parser.add_argument("--led-permutation", type=lambda v: int(v, 0), metavar="ADDR",
                         help="test all six LED wire orders on 0xEE (TX) or 0xEC (RX)")
+    parser.add_argument("--json", dest="json_out", metavar="PATH",
+                        help="write sorted JSON summary to PATH or '-' for stdout")
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--write", action="store_true",
                         help="allow RC, telemetry, self-test or reset writes")
     args = parser.parse_args(argv)
+    for name, value, allow_zero in (
+        ("--rate", args.rate, True),
+        ("--duration", args.duration, False),
+        ("--settle", args.settle, True),
+        ("--ping-interval", args.ping_interval, True),
+    ):
+        if not math.isfinite(value) or (value < 0 if allow_zero else value <= 0):
+            parser.error(f"{name} must be finite and {'>= 0' if allow_zero else '> 0'}")
     if (args.rate > 0 or args.telemetry or args.reset or
             args.led_selftest is not None or
             args.led_permutation is not None) and not args.write:

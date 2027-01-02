@@ -121,6 +121,14 @@ Omit `--write --confirm` for a read-only UID comparison. With both flags, the
 helper writes the same phrase to RX and TX sequentially, waits for each reboot,
 requires exact readback from both, and only then starts the two-board drive.
 
+To evaluate captured diagnostic or `AK-BOOT`/`AK-RF` serial logs offline into a
+PASS/FAIL JSON report:
+
+```bash
+python3 firmware/elrs-usb-tx-rev-a3/tools/parse_bench_log.py \
+  captured.log --expected-role tx --json bench-log-report.json
+```
+
 ## Evidence rules
 
 `radio drive` establishes only that valid RC frames were written and that the

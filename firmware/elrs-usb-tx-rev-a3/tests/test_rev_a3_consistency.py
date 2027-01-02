@@ -474,6 +474,7 @@ class DocsAndToolCliTests(unittest.TestCase):
         help_cmds = (
             [sys.executable, str(HW_ROOT / "tools" / "check_overlays.py"), "--help"],
             [sys.executable, str(FW_ROOT / "tools" / "usb_crsf_bench.py"), "--help"],
+            [sys.executable, str(FW_ROOT / "tools" / "parse_bench_log.py"), "--help"],
             [sys.executable, str(FW_ROOT / "tools" / "assemble_dual_role.py"), "--help"],
             [sys.executable, str(FW_ROOT / "tools" / "apply_targets.py"), "--help"],
             [sys.executable, str(FW_ROOT / "tools" / "apply_rf_defaults.py"), "--help"],
@@ -506,7 +507,7 @@ class DocsAndToolCliTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp:
             missing = Path(temp) / "missing"
-            for tool in ("apply_targets.py", "apply_rf_defaults.py", "apply_rf_probe.py", "apply_usb_rx_probe.py"):
+            for tool in ("apply_targets.py", "apply_rf_defaults.py", "apply_rf_probe.py", "apply_usb_rx_probe.py", "parse_bench_log.py"):
                 result = subprocess.run(
                     [sys.executable, str(FW_ROOT / "tools" / tool), str(missing)],
                     capture_output=True,
