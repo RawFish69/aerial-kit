@@ -69,6 +69,9 @@ class AkLoraHostTests(unittest.TestCase):
     def test_ak_sx1280_drv_host_program(self) -> None:
         self._run_native_test("test_ak_sx1280_drv.cpp", "test_ak_sx1280_drv")
 
+    def test_ak_lora_e2e_host_program(self) -> None:
+        self._run_native_test("test_ak_lora_e2e.cpp", "test_ak_lora_e2e")
+
     def test_ak_lora_rev_a3_pins_match_hardware_pin_map(self) -> None:
         net_pins: dict[str, int] = {}
         with PIN_MAP.open(encoding="utf-8-sig", newline="") as handle:
