@@ -1,5 +1,6 @@
 #include "ak_nav.h"
 
+#include <float.h>
 #include <string.h>
 
 #include "ak_math.h"
@@ -751,7 +752,7 @@ static void quad_step(ak_nav_t *nav, const ak_nav_input_t *in,
      * was aiming at.
      */
     int32_t measured_alt = in->alt_mm;
-    if (nav->landing && in->agl_valid) {
+    if (nav->landing && in->agl_valid && in->agl_mm >= 0) {
         measured_alt = nav->home_alt_mm + in->agl_mm;
     }
 
@@ -1039,7 +1040,7 @@ static void hold_step(ak_nav_t *nav, const ak_nav_input_t *in,
             nav->no_fix_ms += (uint32_t)(in->dt_s * 1000.0f + 0.5f);
         }
         if (!nav->hold_landing && nav->hold_land_s > 0u && in->range_fitted &&
-            nav->no_fix_ms >= nav->hold_land_s * 1000u) {
+            nav->no_fix_ms / 1000u >= nav->hold_land_s) {
             nav->hold_landing = 1;
         }
         if (nav->hold_landing) {
@@ -1048,7 +1049,7 @@ static void hold_step(ak_nav_t *nav, const ak_nav_input_t *in,
              * measuring it is the part, so the error is "however far the
              * ground still is" whatever the terrain does underneath. */
             target_alt = nav->home_alt_mm;
-            if (in->agl_valid) {
+            if (in->agl_valid && in->agl_mm >= 0) {
                 measured_alt = nav->home_alt_mm + in->agl_mm;
             }
         }
@@ -1101,7 +1102,7 @@ static void hold_step(ak_nav_t *nav, const ak_nav_input_t *in,
  */
 static float nav_dt(ak_nav_t *nav, float dt_s)
 {
-    if (!(dt_s > 0.0f)) {
+    if (!(dt_s > 0.0f && dt_s <= FLT_MAX)) {
         return 0.0f;
     }
     if (nav->steps == 0u) {
@@ -1118,6 +1119,13 @@ static float nav_dt(ak_nav_t *nav, float dt_s)
 void ak_nav_velocity_set(ak_nav_t *nav,
                          const ak_nav_velocity_setpoint_t *setpoint)
 {
+    if (!(setpoint->north_mps >= -FLT_MAX && setpoint->north_mps <= FLT_MAX) ||
+        !(setpoint->east_mps >= -FLT_MAX && setpoint->east_mps <= FLT_MAX) ||
+        !(setpoint->climb_mps >= -FLT_MAX && setpoint->climb_mps <= FLT_MAX) ||
+        !(setpoint->yaw_rate_rps >= -FLT_MAX &&
+          setpoint->yaw_rate_rps <= FLT_MAX)) {
+        return;
+    }
     if (!nav->velocity_active) {
         nav->rate_next = 0;
         nav->rate_count = 0;
@@ -1175,7 +1183,10 @@ int ak_nav_velocity_step(ak_nav_t *nav, const ak_nav_input_t *in,
     out->velocity_mode = 0; /* guidance produces attitude commands */
     out->arm_request = 0;
 
-    if (!in->velocity_valid) {
+    int vel_ok = in->velocity_valid &&
+                 (in->north_m_s >= -FLT_MAX && in->north_m_s <= FLT_MAX) &&
+                 (in->east_m_s >= -FLT_MAX && in->east_m_s <= FLT_MAX);
+    if (!vel_ok) {
         if (!in->gps_valid) {
             /*
              * Stay level at the configured hover rather than releasing

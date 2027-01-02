@@ -270,6 +270,52 @@ static void test_gps_timeout_and_bad_dt(void)
            ak_altitude_height_m(&alt) == held_h && alt.offset_m == held_off);
 }
 
+static void test_nonfinite_and_baro_lost_before_gps(void)
+{
+    ak_altitude_t alt;
+    float p50 = (float)((double)SEA_LEVEL_PA *
+                        pow(1.0 - 50.0 / 44330.0, 5.25500));
+
+    expect("ak_baro_altitude_m returns 0 for NaN/+Inf inputs",
+           ak_baro_altitude_m((float)NAN, SEA_LEVEL_PA) == 0.0f &&
+               ak_baro_altitude_m((float)INFINITY, SEA_LEVEL_PA) == 0.0f &&
+               ak_baro_altitude_m(SEA_LEVEL_PA, (float)NAN) == 0.0f &&
+               ak_baro_altitude_m(SEA_LEVEL_PA, (float)INFINITY) == 0.0f);
+
+    ak_altitude_init(&alt);
+    ak_altitude_set_baro_reference(&alt, (float)NAN);
+    ak_altitude_set_baro_reference(&alt, (float)INFINITY);
+    ak_altitude_set_gps_reference(&alt, (float)NAN);
+    ak_altitude_set_gps_reference(&alt, -(float)INFINITY);
+    expect("non-finite references are rejected",
+           !alt.have_baro_reference && !alt.have_gps_reference);
+
+    ak_altitude_set_baro_reference(&alt, SEA_LEVEL_PA);
+    ak_altitude_set_gps_reference(&alt, HOME_ALT_MSL_M);
+    ak_altitude_baro(&alt, p50);
+
+    /* Barometer lost after GPS ground reference was captured, before any
+     * airborne GPS altitude sample arrived: hold last baro height rather than
+     * snapping to 0 m. */
+    ak_altitude_baro_lost(&alt);
+    expect("baro loss before any gps sample keeps last baro height",
+           fabsf(ak_altitude_height_m(&alt) - 50.0f) < 0.5f);
+    ak_altitude_baro(&alt, p50);
+    expect("baro recovery before any gps sample does not snap to 0 m",
+           fabsf(ak_altitude_height_m(&alt) - 50.0f) < 0.5f && !alt.baro_lost);
+
+    /* Non-finite sensor updates must not poison state. */
+    float held_h = ak_altitude_height_m(&alt);
+    float held_off = alt.offset_m;
+    ak_altitude_baro(&alt, (float)NAN);
+    ak_altitude_baro(&alt, (float)INFINITY);
+    ak_altitude_gps(&alt, (float)NAN, 0.2f);
+    ak_altitude_gps(&alt, (float)INFINITY, 0.2f);
+    expect("non-finite baro/gps samples leave altitude unpoisoned",
+           ak_altitude_height_m(&alt) == held_h && alt.offset_m == held_off &&
+               alt.have_gps == 0);
+}
+
 void test_altitude(void)
 {
     test_fusion_beats_both();
@@ -277,4 +323,5 @@ void test_altitude(void)
     test_the_reference();
     test_the_barometer_stops_answering();
     test_gps_timeout_and_bad_dt();
+    test_nonfinite_and_baro_lost_before_gps();
 }

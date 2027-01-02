@@ -1,5 +1,7 @@
 #include "ak_baro.h"
 
+#include <float.h>
+
 /*
  * The part of a barometer that is the same for every part.
  *
@@ -132,7 +134,8 @@ int ak_baro_read(ak_baro_t *baro, ak_baro_sample_t *sample)
  */
 float ak_baro_altitude_m(float pressure_pa, float reference_pa)
 {
-    if (pressure_pa <= 0.0f || reference_pa <= 0.0f) {
+    if (!(pressure_pa > 0.0f && pressure_pa <= FLT_MAX) ||
+        !(reference_pa > 0.0f && reference_pa <= FLT_MAX)) {
         return 0.0f;
     }
 

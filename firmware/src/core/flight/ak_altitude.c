@@ -1,5 +1,7 @@
 #include "ak_altitude.h"
 
+#include <float.h>
+
 #include "ak_baro.h"
 #include "ak_math.h"
 
@@ -57,7 +59,8 @@ void ak_altitude_init(ak_altitude_t *alt)
 
 void ak_altitude_set_baro_reference(ak_altitude_t *alt, float pressure_pa)
 {
-    if (alt->have_baro_reference || pressure_pa <= 0.0f) {
+    if (alt->have_baro_reference ||
+        !(pressure_pa > 0.0f && pressure_pa <= FLT_MAX)) {
         return;
     }
     alt->reference_pa = pressure_pa;
@@ -68,7 +71,8 @@ void ak_altitude_set_baro_reference(ak_altitude_t *alt, float pressure_pa)
 
 void ak_altitude_set_gps_reference(ak_altitude_t *alt, float gps_msl_m)
 {
-    if (alt->have_gps_reference) {
+    if (alt->have_gps_reference ||
+        !(gps_msl_m >= -FLT_MAX && gps_msl_m <= FLT_MAX)) {
         return;
     }
     alt->reference_msl_m = gps_msl_m;
@@ -85,7 +89,7 @@ int ak_altitude_have_reference(const ak_altitude_t *alt)
 
 void ak_altitude_baro(ak_altitude_t *alt, float pressure_pa)
 {
-    if (pressure_pa <= 0.0f) {
+    if (!(pressure_pa > 0.0f && pressure_pa <= FLT_MAX)) {
         return;
     }
     alt->baro_samples++;
@@ -109,10 +113,12 @@ void ak_altitude_baro(ak_altitude_t *alt, float pressure_pa)
      * measured: measured in the host test, a return to 20 m of pressure came
      * back as -60 m. Re-seat the offset instead, so the height the GPS has
      * been carrying is where the barometer picks up, and the barometer's own
-     * movement takes over from there without a jump.
+     * movement takes over from there without a jump. Require `have_gps` too so
+     * a ground reference captured before any altitude sample cannot snap an
+     * airborne recovery back to zero.
      */
     if (alt->baro_lost) {
-        if (alt->have_gps_reference) {
+        if (alt->have_gps_reference && alt->have_gps) {
             alt->offset_m = alt->gps_height_m - baro_height_m;
         }
         alt->baro_lost = 0;
@@ -126,6 +132,9 @@ void ak_altitude_baro(ak_altitude_t *alt, float pressure_pa)
 
 void ak_altitude_gps(ak_altitude_t *alt, float gps_msl_m, float dt_s)
 {
+    if (!(gps_msl_m >= -FLT_MAX && gps_msl_m <= FLT_MAX)) {
+        return;
+    }
     alt->gps_samples++;
     alt->have_gps = 1;
 
@@ -177,7 +186,7 @@ float ak_altitude_height_m(const ak_altitude_t *alt)
      * landing rule in main.c, which refuses to decide on a height that is not
      * being measured).
      */
-    if (alt->baro_lost && alt->have_gps_reference) {
+    if (alt->baro_lost && alt->have_gps_reference && alt->have_gps) {
         return alt->gps_height_m;
     }
     return alt->height_m;

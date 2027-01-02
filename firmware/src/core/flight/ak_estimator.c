@@ -253,7 +253,7 @@ float ak_estimator_innovation_deg(const ak_estimator_t *est, const float accel[3
     est_body_up(est->q, &ux, &uy, &uz);
     n = ak_sqrtf(accel[0] * accel[0] + accel[1] * accel[1] +
                  accel[2] * accel[2]);
-    if (n < 1.0e-6f) {
+    if (!(n >= 1.0e-6f && n <= FLT_MAX)) {
         return 180.0f;
     }
     d = (ux * accel[0] + uy * accel[1] + uz * accel[2]) / n;
@@ -365,7 +365,8 @@ static void est_learn_bias(ak_estimator_t *est, const float *e, float ki,
 static float est_wing_speed(const ak_estimator_t *est)
 {
     if (est->speed_age_s < AK_SPEED_STALE_S &&
-        est->speed_m_s >= AK_TRACK_MIN_SPEED) {
+        est->speed_m_s >= AK_TRACK_MIN_SPEED &&
+        est->speed_m_s <= FLT_MAX) {
         return est->speed_m_s;
     }
     /* The parameter table refuses these; a caller writing the field directly
@@ -490,7 +491,9 @@ void ak_estimator_aid_heading(ak_estimator_t *est, float course_rad,
     float error;
     float alpha;
 
-    if (dt <= 0.0f) {
+    if (!(dt > 0.0f && dt <= FLT_MAX) ||
+        !(course_rad >= -FLT_MAX && course_rad <= FLT_MAX) ||
+        !(speed_m_s >= -FLT_MAX && speed_m_s <= FLT_MAX)) {
         return;
     }
     est->speed_m_s = speed_m_s;
@@ -580,8 +583,14 @@ void ak_estimator_update(ak_estimator_t *est, const ak_imu_sample_t *imu, float 
     float ax, ay, az, magnitude;
     float rate[3], level[3];
 
-    if (!imu->valid || dt <= 0.0f) {
+    if (!imu->valid || !(dt > 0.0f && dt <= FLT_MAX)) {
         return;
+    }
+    for (int i = 0; i < 3; i++) {
+        if (!(imu->accel[i] >= -FLT_MAX && imu->accel[i] <= FLT_MAX) ||
+            !(imu->gyro[i] >= -FLT_MAX && imu->gyro[i] <= FLT_MAX)) {
+            return;
+        }
     }
 
     /* Anything a caller wrote to est->roll / est->pitch / est->yaw since the

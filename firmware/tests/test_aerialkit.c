@@ -382,6 +382,54 @@ static void test_estimator(void)
                    fabsf(course - 1.5707963f) < 0.01f);
     }
 
+    /* Non-finite IMU samples, dt, and heading aid must not poison attitude,
+     * low-pass gates, yaw, or fixed-wing turn compensation. */
+    {
+        ak_estimator_t guard;
+        ak_imu_sample_t bad_imu = imu;
+        float bad_acc[3] = { nanf(""), 0.0f, 1.0f };
+        float inf_acc[3] = { 0.0f, INFINITY, 1.0f };
+
+        ak_estimator_init(&guard, 0.5f);
+        guard.fixed_wing = 1;
+        guard.in_flight = 1;
+        bad_imu.accel[0] = 0.0f;
+        bad_imu.accel[1] = 0.0f;
+        bad_imu.accel[2] = 1.0f;
+        bad_imu.gyro[0] = 0.0f;
+        bad_imu.gyro[1] = 0.0f;
+        bad_imu.gyro[2] = 0.2f;
+        ak_estimator_update(&guard, &bad_imu, 0.01f);
+        float yaw_before = guard.yaw;
+        float lp_before = guard.accel_lp[2];
+
+        bad_imu.accel[0] = nanf("");
+        ak_estimator_update(&guard, &bad_imu, 0.01f);
+        bad_imu.accel[0] = 0.0f;
+        bad_imu.gyro[2] = INFINITY;
+        ak_estimator_update(&guard, &bad_imu, 0.01f);
+        bad_imu.gyro[2] = 0.2f;
+        ak_estimator_update(&guard, &bad_imu, nanf(""));
+        ak_estimator_update(&guard, &bad_imu, INFINITY);
+        expect("estimator ignores NaN/Inf IMU samples and dt",
+               guard.yaw == yaw_before && guard.accel_lp[2] == lp_before &&
+                   isfinite(guard.roll) && isfinite(guard.pitch));
+
+        ak_estimator_aid_heading(&guard, nanf(""), 10.0f, 0.01f);
+        ak_estimator_aid_heading(&guard, 1.0f, INFINITY, 0.01f);
+        ak_estimator_aid_heading(&guard, 1.0f, 10.0f, nanf(""));
+        ak_estimator_aid_heading(&guard, 1.0f, 10.0f, INFINITY);
+        ak_estimator_update(&guard, &bad_imu, 0.01f);
+        expect("heading aid ignores NaN/Inf course, speed, and dt on wing",
+               fabsf(guard.yaw - yaw_before) < 0.01f &&
+                   isfinite(guard.accel_lp[1]) &&
+                   guard.speed_m_s != INFINITY);
+
+        expect("innovation_deg returns 180 on NaN/Inf accel",
+               ak_estimator_innovation_deg(&guard, bad_acc) == 180.0f &&
+                   ak_estimator_innovation_deg(&guard, inf_acc) == 180.0f);
+    }
+
     /*
      * Yaw is the one published angle with nothing bounding it, and it has to
      * survive being carried a long way from zero.

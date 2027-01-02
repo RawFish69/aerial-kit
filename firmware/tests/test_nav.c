@@ -2052,6 +2052,105 @@ static void test_rc_failsafe_and_recovery_edges(void)
     }
 }
 
+static void test_degraded_sensors_and_overflow_guards(void)
+{
+    ak_nav_t nav;
+    ak_nav_input_t in;
+    ak_rc_command_t out;
+    ak_nav_velocity_setpoint_t sp;
+
+    /* 1. +Inf dt_s does not overflow dt_clipped_ms or poison outputs. */
+    ak_nav_init(&nav);
+    ak_nav_set_profile(&nav, AK_NAV_PROFILE_WING);
+    ak_nav_set_home(&nav, 521000000, 40000000, 0);
+    (void)ak_nav_engage(&nav, 100000);
+    memset(&in, 0, sizeof in);
+    in.lat_e7 = 520000000;
+    in.lon_e7 = 40000000;
+    in.alt_mm = 90000;
+    in.gps_valid = 1;
+    in.dt_s = 0.02f;
+    (void)ak_nav_step(&nav, &in, &out);
+    in.dt_s = INFINITY;
+    (void)ak_nav_step(&nav, &in, &out);
+    expect("nav ignores +Inf dt_s without clipping overflow or NaN",
+           nav.dt_clipped_ms == 0u && isfinite(out.pitch) &&
+               isfinite(out.roll) && isfinite(nav.alt_i));
+
+    /* 2. hold_land_s = UINT32_MAX must not wrap *1000 and trigger early land. */
+    ak_nav_init(&nav);
+    ak_nav_set_profile(&nav, AK_NAV_PROFILE_QUAD);
+    ak_nav_set_home(&nav, 521000000, 40000000, 20000);
+    (void)ak_nav_engage(&nav, 40000);
+    nav.hold_land_s = UINT32_MAX;
+    memset(&in, 0, sizeof in);
+    in.alt_mm = 40000;
+    in.gps_valid = 0;
+    in.range_fitted = 1;
+    in.dt_s = 0.02f;
+    for (int i = 0; i < 100; i++) {
+        (void)ak_nav_step(&nav, &in, &out);
+    }
+    expect("large hold_land_s does not overflow and trigger hold_landing",
+           nav.hold_landing == 0);
+
+    /* 3. Negative agl_mm (AK_RANGE_NONE) with agl_valid=1 is ignored. */
+    nav.hold_land_s = 1u;
+    for (int i = 0; i < 60; i++) {
+        (void)ak_nav_step(&nav, &in, &out);
+    }
+    in.agl_valid = 1;
+    in.agl_mm = -1;
+    float neg_thr;
+    (void)ak_nav_step(&nav, &in, &out);
+    neg_thr = out.throttle;
+    in.agl_valid = 0;
+    (void)ak_nav_step(&nav, &in, &out);
+    expect("negative agl_mm is ignored during hold landing",
+           fabsf(neg_thr - out.throttle) < 0.01f);
+
+    /* 4. Non-finite velocity setpoint and velocity input are rejected/guarded. */
+    ak_nav_init(&nav);
+    ak_nav_set_profile(&nav, AK_NAV_PROFILE_QUAD);
+    memset(&sp, 0, sizeof sp);
+    sp.north_mps = nanf("");
+    ak_nav_velocity_set(&nav, &sp);
+    expect("velocity_set rejects NaN setpoint when inactive",
+           nav.velocity_active == 0);
+
+    sp.north_mps = 1.0f;
+    sp.east_mps = 0.0f;
+    sp.climb_mps = 0.0f;
+    sp.yaw_rate_rps = 0.0f;
+    ak_nav_velocity_set(&nav, &sp);
+    memset(&in, 0, sizeof in);
+    in.gps_valid = 0;
+    in.velocity_valid = 1;
+    in.north_m_s = nanf("");
+    in.east_m_s = 0.0f;
+    in.yaw_aligned = 1;
+    in.max_tilt_rad = 0.5f;
+    in.dt_s = 0.02f;
+    expect("velocity_step falls back to level hover on NaN velocity with no GPS",
+           ak_nav_velocity_step(&nav, &in, &out) == 1 &&
+               out.roll == 0.0f && out.pitch == 0.0f &&
+               out.throttle == nav.cruise);
+
+    /* 5. Simultaneous GPS loss holds cleanly across both quad and elevon wing. */
+    ak_nav_init(&nav);
+    ak_nav_set_profile(&nav, AK_NAV_PROFILE_WING);
+    ak_nav_set_home(&nav, 521000000, 40000000, 0);
+    (void)ak_nav_engage(&nav, 80000);
+    memset(&in, 0, sizeof in);
+    in.gps_valid = 0;
+    in.alt_mm = 80000;
+    in.dt_s = 0.02f;
+    (void)ak_nav_step(&nav, &in, &out);
+    expect("wing holds level wings and cruise throttle on GPS loss",
+           nav.active == 1 && out.roll == 0.0f && out.throttle == nav.cruise &&
+               nav.hold_landing == 0);
+}
+
 void test_navigation(void)
 {
     test_distance_and_bearing();
@@ -2077,4 +2176,5 @@ void test_navigation(void)
     test_disarmed_is_not_a_failsafe();
     test_stopping_an_idle_velocity_hold();
     test_rc_failsafe_and_recovery_edges();
+    test_degraded_sensors_and_overflow_guards();
 }
