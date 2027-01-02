@@ -137,8 +137,8 @@ def test_all_command_families_are_typed_and_reachable() -> None:
         codec.PARAM_SET: b"\0ok\0",
         codec.PARAM_SAVE: b"\0saved\0",
         codec.PARAM_DEFAULT: b"\0reset\0",
-        codec.LOG_INFO: b"\0" + (3).to_bytes(2, "little"),
-        codec.LOG_GET: b"\0" + bytes(87),
+        codec.LOG_INFO: (3).to_bytes(2, "little"),
+        codec.LOG_GET: b"\0" + bytes(codec.LOG_RECORD_BYTES),
         codec.LOG_SOURCE: b"\0\x00" + (4).to_bytes(2, "little"),
         codec.PARAM_INFO: b"\0\x00\x01" + parameter_entry(),
         codec.PARAM_HELP: b"\0\x00\x00\x00\x05\x00\x05help!",
@@ -231,3 +231,128 @@ def test_configurator_capture_is_consumed_by_the_typed_client() -> None:
     assert client.hello().product == "aerialkit-f405"
     assert client.status().flight_state == 1
     assert client.get_parameter(0).value == "0.250"
+
+
+def test_log_info_uses_two_byte_wire_reply_and_rejects_wrong_length() -> None:
+    for count in (0, 3, 5040):
+        client = AkClient(
+            RoutingTransport({codec.LOG_INFO: count.to_bytes(2, "little")})
+        )
+        assert client.log_info().count == count
+    for bad in (b"", b"\x00", b"\x00\x03\x00"):
+        client = AkClient(RoutingTransport({codec.LOG_INFO: bad}))
+        with pytest.raises(AkProtocolError):
+            client.log_info()
+
+
+def test_set_parameter_omits_trailing_nul_for_max_length_text() -> None:
+    value = "a" * 63
+    transport = RoutingTransport({codec.PARAM_SET: b"\0ok\0"})
+    client = AkClient(transport)
+    assert client.set_parameter(2, value, allow_write=True).ok
+    assert transport.requests == [(codec.PARAM_SET, bytes((2,)) + value.encode("ascii"))]
+
+
+def test_status_and_telemetry_expose_arm_flags_and_legacy_absence() -> None:
+    flags = (1 << 5) | (1 << 7) | (1 << 10)
+    full_status = status_payload() + struct.pack("<IBBh", flags, 1, 42, 31)
+    telemetry = struct.pack("<i", 2500) + full_status
+    transport = RoutingTransport({codec.STATUS: full_status})
+    status = AkClient(transport).status()
+    assert status.arm_flags == flags
+    assert status.arm_requested is True
+    assert status.arm_throttle_pct == 42
+    assert status.arm_tilt_deg == 31
+    assert status.arm_reasons == ("throttle", "not level", "controller")
+
+    telemetry_transport = ReplyTransport(
+        {codec.TELEMETRY: b"\x0a"},
+        extra_after_write=[build(codec.TELEMETRY, telemetry)],
+    )
+    telemetry_client = AkClient(telemetry_transport)
+    assert telemetry_client.telemetry_subscribe(10) == 10
+    frame = telemetry_client.telemetry_next()
+    assert frame.status.arm_flags == flags
+    assert frame.status.arm_reasons == ("throttle", "not level", "controller")
+
+    legacy = AkClient(RoutingTransport({codec.STATUS: status_payload()})).status()
+    assert legacy.arm_flags is None
+    assert legacy.arm_requested is None
+    assert legacy.arm_throttle_pct is None
+    assert legacy.arm_tilt_deg is None
+    assert legacy.arm_reasons is None
+
+    for short in (status_payload()[:-1], status_payload() + b"\x00\x00\x00\x00"):
+        with pytest.raises(AkProtocolError):
+            AkClient(RoutingTransport({codec.STATUS: short})).status()
+
+
+def test_log_record_decodes_v5_and_marks_v4_tail_absent() -> None:
+    record = bytearray(codec.LOG_RECORD_BYTES)
+    record[87] = 2 | (5 << 2)
+    record[88:91] = struct.pack("<bbb", -128, 127, -21)
+    client = AkClient(RoutingTransport({codec.LOG_GET: b"\0" + bytes(record)}))
+    v5 = client.log_record(0).values
+    assert len(v5) == len(codec.LOG_FIELDS)
+    assert v5[-5:] == (2, 5, -128, 127, -21)
+
+    v4_client = AkClient(
+        RoutingTransport({codec.LOG_GET: b"\0" + bytes(record[:codec.LOG_RECORD_V4_BYTES])})
+    )
+    v4 = v4_client.log_record(0).values
+    assert len(v4) == len(codec.LOG_FIELDS)
+    assert v4[-5:] == ("", "", "", "", "")
+
+
+def test_output_info_supports_600us_servo_trim() -> None:
+    motor = struct.pack("<BBBhH", codec.OUTPUT_MOTOR, 0, 0, 0, 0)
+    servo = struct.pack("<BBBhH", codec.OUTPUT_SERVO, 0, 1, -600, 300)
+    reply = bytes((codec.OUTPUT_INFO_OK, 2, 1, 1, 15)) + motor + servo
+    info = AkClient(RoutingTransport({codec.OUTPUT_INFO: reply})).output_info()
+    assert info.outputs[0]["trim_us"] is None
+    assert info.outputs[0]["travel_us"] is None
+    assert info.outputs[1]["reversed"] is True
+    assert info.outputs[1]["trim_us"] == -600
+    assert info.outputs[1]["travel_us"] == 300
+
+
+def test_codec_cli_log_defaults_to_streaming_and_pull_uses_round_trips(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def fake_stream(_client, write, source=0):
+        calls.append(f"stream:{source}")
+        write("stream\n")
+        return (1, 0)
+
+    def fake_pull(_client, write, source=0):
+        calls.append(f"pull:{source}")
+        write("pull\n")
+        return 1
+
+    monkeypatch.setattr(codec, "open_client", lambda _args: object())
+    monkeypatch.setattr(codec, "fetch_log_streamed", fake_stream)
+    monkeypatch.setattr(codec, "fetch_log", fake_pull)
+
+    monkeypatch.setattr("sys.argv", ["akproto", "log"])
+    assert codec.main() == 0
+    monkeypatch.setattr("sys.argv", ["akproto", "log", "--pull"])
+    assert codec.main() == 0
+    assert calls == ["stream:0", "pull:0"]
+
+
+def test_configurator_pull_log_handles_absent_columns_from_v4_records() -> None:
+    from aerial_kit.comms.akp.config_cli import Configurator
+
+    record = bytes(codec.LOG_RECORD_V4_BYTES)
+    transport = RoutingTransport({
+        codec.LOG_SOURCE: b"\0\x00" + (1).to_bytes(2, "little"),
+        codec.LOG_GET: b"\0" + record,
+    })
+    ak = AkClient(transport)
+    rows = Configurator(ak._client).pull_log(0)
+    assert rows is not None
+    assert len(rows) == 1
+    assert len(rows[0]) == len(codec.LOG_FIELDS)
+    assert rows[0][-5:] == [None, None, None, None, None]

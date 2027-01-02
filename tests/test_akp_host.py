@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from aerial_kit.comms.akp import AkClient, AkWriteRefused
+from aerial_kit.comms.akp import AkClient, AkWriteRefused, codec
 from aerial_kit.comms.transport import TransportClosed, TransportError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -92,6 +92,11 @@ def test_typed_client_against_real_ak_proto_c(akp_host: Path) -> None:
         assert parameter.name == "rate_kp"
         assert float(parameter.value) == pytest.approx(0.25)
         assert client.log_source(0).count == 2
+        assert client.log_info().count == 2
+        record = client.log_record(0)
+        assert len(record.values) == len(codec.LOG_FIELDS)
+        assert record.values[0] == 0
+        assert client.set_parameter(2, "a" * 31, allow_write=True).ok
         outputs = client.output_info()
         assert outputs.count == 2
         assert outputs.motors == 1 and outputs.servos == 1

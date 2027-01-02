@@ -45,7 +45,41 @@ class AkStatus:
     latitude: float
     longitude: float
     motors: tuple[int, ...]
+    arm_flags: int | None = None
+    arm_requested: bool | None = None
+    arm_throttle_pct: int | None = None
+    arm_tilt_deg: int | None = None
     raw: dict[str, Any] = field(default_factory=dict, compare=False)
+
+    @property
+    def arm_reasons(self) -> tuple[str, ...] | None:
+        if self.arm_flags is None:
+            return None
+        return tuple(codec.arm_reasons(self.arm_flags))
+
+
+def _status_from_dict(data: dict[str, Any]) -> AkStatus:
+    arm_flags_raw = data.get("arm_flags")
+    arm_requested_raw = data.get("arm_requested")
+    arm_throttle_raw = data.get("arm_throttle_pct")
+    arm_tilt_raw = data.get("arm_tilt_deg")
+    return AkStatus(
+        flight_state=int(data["flight_state"]),
+        link_live=int(data["link_live"]),
+        gps_fix_type=int(data["gps_fix_type"]),
+        gps_satellites=int(data["gps_satellites"]),
+        roll_deg=float(data["roll_deg"]),
+        pitch_deg=float(data["pitch_deg"]),
+        yaw_deg=float(data["yaw_deg"]),
+        latitude=float(data["lat"]),
+        longitude=float(data["lon"]),
+        motors=tuple(int(motor) for motor in data["motors"]),
+        arm_flags=None if arm_flags_raw is None else int(arm_flags_raw),
+        arm_requested=None if arm_requested_raw is None else bool(arm_requested_raw),
+        arm_throttle_pct=None if arm_throttle_raw is None else int(arm_throttle_raw),
+        arm_tilt_deg=None if arm_tilt_raw is None else int(arm_tilt_raw),
+        raw=data,
+    )
 
 
 @dataclass(frozen=True)
@@ -269,20 +303,11 @@ class AkClient:
         )
 
     def status(self) -> AkStatus:
-        data = codec.parse_status(self._request(codec.STATUS))
-        return AkStatus(
-            flight_state=data["flight_state"],
-            link_live=data["link_live"],
-            gps_fix_type=data["gps_fix_type"],
-            gps_satellites=data["gps_satellites"],
-            roll_deg=data["roll_deg"],
-            pitch_deg=data["pitch_deg"],
-            yaw_deg=data["yaw_deg"],
-            latitude=data["lat"],
-            longitude=data["lon"],
-            motors=tuple(data["motors"]),
-            raw=data,
-        )
+        try:
+            data = codec.parse_status(self._request(codec.STATUS))
+        except (IOError, OSError, struct.error, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid status reply: {exc}") from exc
+        return _status_from_dict(data)
 
     def get_parameter(self, index: int) -> AkParameterValue:
         payload = self._request(codec.PARAM_GET, bytes((index,)))
@@ -307,7 +332,7 @@ class AkClient:
             raise AkWriteRefused("AKP parameter writes require allow_write=True")
         payload = self._request(
             codec.PARAM_SET,
-            bytes((index,)) + value.encode("ascii") + b"\0",
+            bytes((index,)) + value.encode("ascii"),
         )
         status, message = codec.set_reply(payload)
         if status != 0:
@@ -342,9 +367,11 @@ class AkClient:
 
     def log_info(self) -> AkLogInfo:
         payload = self._request(codec.LOG_INFO)
-        if payload[0] != 0 or len(payload) < 3:
-            raise AkProtocolError("log info refused or truncated")
-        return AkLogInfo(count=int.from_bytes(payload[1:3], "little"))
+        if len(payload) != 2:
+            raise AkProtocolError(
+                f"log info reply must be 2 bytes, got {len(payload)}"
+            )
+        return AkLogInfo(count=int.from_bytes(payload[0:2], "little"))
 
     def log_record(self, index: int) -> AkLogRecord:
         payload = self._request(codec.LOG_GET, struct.pack("<H", index))
@@ -364,21 +391,14 @@ class AkClient:
         return int(codec.subscribe(self._client, hz))
 
     def telemetry_next(self) -> AkTelemetry:
-        data = codec.next_telemetry(self._client)
-        status = AkStatus(
-            flight_state=data["flight_state"],
-            link_live=data["link_live"],
-            gps_fix_type=data["gps_fix_type"],
-            gps_satellites=data["gps_satellites"],
-            roll_deg=data["roll_deg"],
-            pitch_deg=data["pitch_deg"],
-            yaw_deg=data["yaw_deg"],
-            latitude=data["lat"],
-            longitude=data["lon"],
-            motors=tuple(data["motors"]),
-            raw=data,
+        try:
+            data = codec.next_telemetry(self._client)
+        except (IOError, OSError, struct.error, IndexError, ValueError) as exc:
+            raise AkProtocolError(f"invalid telemetry frame: {exc}") from exc
+        return AkTelemetry(
+            uptime_ms=int(data["uptime_ms"]),
+            status=_status_from_dict(data),
         )
-        return AkTelemetry(uptime_ms=int(data["uptime_ms"]), status=status)
 
     def parameter_info(self, first: int = 0, limit: int | None = None) -> tuple[AkParamInfo, ...]:
         entries = codec.fetch_param_info(self._client, first, limit)

@@ -250,7 +250,10 @@ class Configurator:
                 continue
             if line.split(",") == LOG_FIELDS:
                 continue  # the CSV's own header row, which names the columns
-            rows.append([float(value) for value in line.split(",")])
+            rows.append([
+                float(value) if value != "" else None
+                for value in line.split(",")
+            ])
         return rows
 
     def start_stream(self, hz):

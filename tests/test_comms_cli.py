@@ -901,3 +901,57 @@ def test_fc_betaflight_rejects_writes_while_armed(
     ) == 1
     assert "is armed" in capsys.readouterr().err
     assert transport.setting_writes == []
+
+
+def test_fc_akp_status_reports_arm_reasons(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from aerial_kit.comms.akp import build, codec
+
+    flags = (1 << 5) | (1 << 7) | (1 << 10)
+    hello = (
+        bytes((1,))
+        + b"aerialkit-ghf435\0"
+        + (46).to_bytes(2, "little")
+        + b"0\0"
+        + (1 << 14).to_bytes(4, "little")
+        + (0x12345678).to_bytes(4, "little")
+    )
+    status = (
+        bytes((0, 1, 0, 0))
+        + struct.pack("<hhh", 0, 0, 0)
+        + struct.pack("<ii", 0, 0)
+        + bytes((0, 0, 0, 0))
+        + struct.pack("<IBBh", flags, 1, 35, 22)
+    )
+
+    class _AkpTransport(MemoryTransport):
+        def _write(self, data: bytes) -> int:
+            command = data[3]
+            payload = hello if command == codec.HELLO else status
+            self.feed(build(command | 0x80, payload))
+            return len(data)
+
+    monkeypatch.setattr(
+        "aerial_kit.comms.cli._transport_from_args",
+        lambda _args: _AkpTransport(timeout=0.0),
+    )
+    assert main(
+        ["fc", "status", "--port", "/dev/fake", "--protocol", "akp", "--json", "-"]
+    ) == 0
+    output = json.loads(capsys.readouterr().out)
+    assert output["state"]["arm_flags"] == flags
+    assert output["state"]["arm_reasons"] == ["throttle", "not level", "controller"]
+    assert output["state"]["arm_requested"] is True
+    assert output["state"]["arm_throttle_pct"] == 35
+    assert output["state"]["arm_tilt_deg"] == 22
+
+    monkeypatch.setattr(
+        "aerial_kit.comms.cli._transport_from_args",
+        lambda _args: _AkpTransport(timeout=0.0),
+    )
+    assert main(
+        ["fc", "status", "--port", "/dev/fake", "--protocol", "akp"]
+    ) == 0
+    assert "arm_blocked=throttle,not level,controller" in capsys.readouterr().out

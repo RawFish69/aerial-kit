@@ -274,6 +274,15 @@ def arm_reasons(flags):
 
 
 def parse_status(payload):
+    if len(payload) < 22:
+        raise IOError(
+            "status: reply must be at least 22 bytes, got %u" % len(payload)
+        )
+    if 22 < len(payload) < 30:
+        raise IOError(
+            "status: arming tail is 8 bytes together, and the reply carried "
+            "%u after the 22-byte body" % (len(payload) - 22)
+        )
     state, link, fix, sats = payload[0:4]
     roll, pitch, yaw = struct.unpack_from("<hhh", payload, 4)
     lat, lon = struct.unpack_from("<ii", payload, 10)
@@ -310,6 +319,11 @@ def parse_telemetry(payload):
     has no response bit set, which is how it is told apart from the reply to the
     subscribe that started the stream.
     """
+    if len(payload) < 26:
+        raise IOError(
+            "telemetry: frame payload must be at least 26 bytes, got %u"
+            % len(payload)
+        )
     uptime_ms = struct.unpack_from("<i", payload, 0)[0]
     status = parse_status(payload[4:])
     status["uptime_ms"] = uptime_ms
@@ -2348,7 +2362,7 @@ def main():
         source = LOG_SOURCES[args.source]
         try:
             pull = (lambda write: fetch_log_streamed(client, write, source))
-            if not args.pull:
+            if args.pull:
                 pull = lambda write: (fetch_log(client, write, source), 0)
             if args.args:
                 with open(args.args[0], "w") as handle:

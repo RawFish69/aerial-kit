@@ -942,6 +942,7 @@ def _fc_state(session: _FcSession) -> dict[str, object]:
     if session.protocol == "akp":
         assert isinstance(session.client, AkClient)
         status = session.client.status()
+        reasons = status.arm_reasons
         return {
             "armed": int(status.flight_state),
             "link_live": status.link_live,
@@ -953,6 +954,11 @@ def _fc_state(session: _FcSession) -> dict[str, object]:
             "latitude": status.latitude,
             "longitude": status.longitude,
             "motors": list(status.motors),
+            "arm_flags": status.arm_flags,
+            "arm_reasons": None if reasons is None else list(reasons),
+            "arm_requested": status.arm_requested,
+            "arm_throttle_pct": status.arm_throttle_pct,
+            "arm_tilt_deg": status.arm_tilt_deg,
         }
     assert isinstance(session.client, MspClient)
     state = dict(msp_state(session.client))
@@ -983,6 +989,9 @@ def _print_fc_state(state: dict[str, object]) -> None:
     if state.get("gps_fix_type") is not None:
         fields.append(f"gps_fix={state['gps_fix_type']}")
         fields.append(f"sats={state.get('gps_satellites')}")
+    arm_reasons = state.get("arm_reasons")
+    if isinstance(arm_reasons, list) and arm_reasons:
+        fields.append("arm_blocked=" + ",".join(str(r) for r in arm_reasons))
     print(" ".join(fields))
 
 
