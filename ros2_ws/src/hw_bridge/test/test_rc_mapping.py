@@ -83,3 +83,15 @@ def test_vertical_feedback_settles_a_thrust_plant_on_the_demand():
 
     assert climb(feedback=False) > 4.0  # the SITL runaway
     assert abs(climb(feedback=True) - 0.8) < 0.1
+
+
+def test_non_finite_velocity_demand_or_measurement_is_rejected():
+    import math
+    import pytest
+
+    with pytest.raises(ValueError, match="finite"):
+        velocity_to_rc(p(), vx=math.nan, vy=0.0, vz=0.0, wz=0.0)
+    with pytest.raises(ValueError, match="finite"):
+        velocity_to_rc(p(), vx=0.0, vy=0.0, vz=0.0, wz=math.inf)
+    with pytest.raises(ValueError, match="finite"):
+        velocity_to_rc(p(), vx=0.0, vy=0.0, vz=0.0, wz=0.0, measured_vz=math.nan)

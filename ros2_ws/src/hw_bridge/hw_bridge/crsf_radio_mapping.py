@@ -19,7 +19,10 @@ from hw_bridge.rc_mapping import RcMapParams
 
 
 def _clamp(value: float, low: float, high: float) -> float:
-    return max(low, min(high, float(value)))
+    vf = float(value)
+    if not math.isfinite(vf):
+        raise ValueError(f"control value must be finite, got {value!r}")
+    return max(low, min(high, vf))
 
 
 def rotate_world_velocity_to_body(vx: float, vy: float, yaw_rad: float) -> tuple[float, float]:
@@ -73,6 +76,9 @@ class ReceiverArmingGate:
             return False
         if self.armed:
             return True
+        if not (math.isfinite(throttle) and math.isfinite(now)):
+            self.hold_started = None
+            return False
         if throttle > self.throttle_low:
             self.hold_started = None
             return False

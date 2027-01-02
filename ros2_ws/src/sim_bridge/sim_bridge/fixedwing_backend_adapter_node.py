@@ -42,195 +42,26 @@ from aerial_kit.airframes.single_wing_airframe import SingleWingAirframe
 from aerial_kit.dynamics.single_wing import SingleWingDynamics
 
 
-def state_for_control(estimator, estimated_state, truth_state):
-    """Choose the state guidance sees without freezing the truth-backed path."""
-    return estimated_state if estimator is not None else truth_state
-
-
-def validate_estimator_mode(value):
-    mode = str(value).lower()
-    if mode not in ('truth', 'ekf'):
-        raise ValueError(
-            f"estimator_mode must be 'truth' or 'ekf', got {value!r}")
-    return mode
-
-
-BACKENDS = ('analytic', 'mujoco')
-AIRFRAMES = ('twin_wing', 'single_wing')
-
-
-def single_wing_manual_command(msg, spec):
-    """[thrust, elevon_L, elevon_R] for the single-motor wing from ActuatorCommand.
-
-    The single wing has one motor: its thrust is thrust_left_n +
-    thrust_right_n (a twin-wing teleop sends half on each side). Elevons
-    keep the message's physical left/right. Clamped to the spec's limits;
-    ValueError for a non-finite value.
-    """
-    raw = np.array([msg.thrust_left_n + msg.thrust_right_n,
-                    msg.elevon_left_rad, msg.elevon_right_rad], dtype=float)
-    if not np.all(np.isfinite(raw)):
-        raise ValueError('actuator command contains a non-finite value')
-    out = raw.copy()
-    out[0] = float(np.clip(out[0], 0.0, spec.max_thrust_n))
-    out[1:] = np.clip(out[1:], -spec.max_elevon_rad, spec.max_elevon_rad)
-    return out, bool(np.any(out != raw))
-
-SOURCE_MANUAL = 'manual'
-SOURCE_NAV = 'airspeed_nav'
-SOURCE_FALLBACK = 'fallback'
-
-
-def manual_actuator_from_msg(msg, spec, max_thrust_n):
-    """Validate and clamp an ActuatorCommand into the backend's actuator order.
-
-    Returns ``(command, clipped)``; raises ``ValueError`` for a non-finite
-    value. Order and signs are physical and identical to the backend's
-    ``[thrust_L, thrust_R, elevon_L, elevon_R]`` (TE-up positive).
-    """
-    raw = np.array([
-        msg.thrust_left_n, msg.thrust_right_n,
-        msg.elevon_left_rad, msg.elevon_right_rad,
-    ], dtype=float)
-    return spec.clamp_actuator_command(raw, max_thrust_n)
-
-
-def select_control_source(now, *, enabled, manual_active, manual_time,
-                          manual_timeout_s, nav_valid, nav_time,
-                          nav_timeout_s):
-    """Precedence: fresh active manual > fresh valid AirspeedNav > fallback.
-
-    Freshness uses the adapter's receive time (monotonic), so a stalled or
-    killed teleop expires after ``manual_timeout_s`` no matter what its
-    header stamp claims.
-    """
-    if (enabled and manual_active and manual_time is not None
-            and 0.0 <= now - manual_time <= manual_timeout_s):
-        return SOURCE_MANUAL
-    if (enabled and nav_valid and nav_time is not None
-            and 0.0 <= now - nav_time <= nav_timeout_s):
-        return SOURCE_NAV
-    return SOURCE_FALLBACK
-
-_TRUE = ('true', '1', 'yes', 'on')
-_FALSE = ('false', '0', 'no', 'off', '')
-
-
-def _as_bool(name, value):
-    if isinstance(value, bool):
-        return value
-    text = str(value).strip().lower()
-    if text in _TRUE:
-        return True
-    if text in _FALSE:
-        return False
-    raise ValueError(f'{name} must be a boolean, got {value!r}')
-
-
-def _finite(name, value, *, positive=False, non_negative=False):
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        raise ValueError(f'{name} must be a number, got {value!r}') from None
-    if not math.isfinite(number):
-        raise ValueError(f'{name} must be finite, got {value!r}')
-    if positive and number <= 0.0:
-        raise ValueError(f'{name} must be positive, got {value!r}')
-    if non_negative and number < 0.0:
-        raise ValueError(f'{name} must be non-negative, got {value!r}')
-    return number
-
-
-def validate_launch_parameters(values):
-    """Check every launch-facing parameter; raise before anything is built.
-
-    Runs before the plant, the estimator or any viewer/OpenGL context exists,
-    so a typo such as ``estimator_mode:=ek`` or ``backend:=mujuco`` fails
-    with a clear message instead of after a window has opened.
-    """
-    out = dict(values)
-    backend = str(values.get('backend', 'analytic')).strip().lower()
-    if backend not in BACKENDS:
-        raise ValueError(
-            f"backend must be 'analytic' or 'mujoco', got {values.get('backend')!r}")
-    out['backend'] = backend
-    airframe = str(values.get('airframe', 'twin_wing')).strip().lower()
-    if airframe not in AIRFRAMES:
-        raise ValueError(
-            f"airframe must be 'twin_wing' or 'single_wing', got {values.get('airframe')!r}")
-    out['airframe'] = airframe
-    out['estimator_mode'] = validate_estimator_mode(
-        values.get('estimator_mode', 'truth'))
-    out['mujoco_viewer'] = _as_bool(
-        'mujoco_viewer', values.get('mujoco_viewer', False))
-    for name in ('sim_rate_hz', 'nav_timeout_sec', 'manual_timeout_sec',
-                 'max_thrust_n',
-                 'cruise_airspeed_mps', 'mujoco_timestep'):
-        if name in values:
-            out[name] = _finite(name, values[name], positive=True)
-    for name in ('mujoco_thrust_tau_s',):
-        if name in values:
-            out[name] = _finite(name, values[name], non_negative=True)
-    for name in ('wind_x_mps', 'wind_y_mps', 'wind_z_mps', 'start_x_m',
-                 'start_y_m', 'start_z_m', 'start_speed_mps',
-                 'start_heading_rad'):
-        if name in values:
-            out[name] = _finite(name, values[name])
-    if 'estimator_seed' in values:
-        try:
-            out['estimator_seed'] = int(values['estimator_seed'])
-        except (TypeError, ValueError):
-            raise ValueError(
-                f"estimator_seed must be an integer, got {values['estimator_seed']!r}"
-            ) from None
-    model_path = str(values.get('mujoco_model_path', '') or '')
-    if model_path and not Path(model_path).expanduser().is_file():
-        raise ValueError(f'mujoco_model_path does not exist: {model_path}')
-    spec_path = str(values.get('airframe_spec', '') or '')
-    if spec_path and not Path(spec_path).expanduser().is_file():
-        raise ValueError(f'airframe_spec does not exist: {spec_path}')
-    return out
-
-
-_VIEWER_PROBE = r"""
-import sys
-import glfw
-if not glfw.init():
-    sys.exit(2)
-glfw.window_hint(glfw.VISIBLE, glfw.FALSE)
-window = glfw.create_window(64, 64, 'aerial-kit-probe', None, None)
-if window is None:
-    sys.exit(3)
-glfw.make_context_current(window)
-glfw.destroy_window(window)
-glfw.terminate()
-"""
-
-
-def viewer_unavailable_reason(env=None, timeout_s=15.0, runner=subprocess.run):
-    """Return None when a GLFW window can be opened, else a reason string.
-
-    The probe runs in a child process: a broken X/GLX/driver stack can abort
-    the process that touches it, and that must never be the simulation.
-    """
-    env = dict(os.environ if env is None else env)
-    if sys.platform.startswith('linux') and not (
-            env.get('DISPLAY') or env.get('WAYLAND_DISPLAY')):
-        return 'no DISPLAY or WAYLAND_DISPLAY is set'
-    if env.get('MUJOCO_GL', '').lower() in ('egl', 'osmesa'):
-        return f"MUJOCO_GL={env['MUJOCO_GL']} is headless-only"
-    try:
-        result = runner(
-            [sys.executable, '-c', _VIEWER_PROBE], env=env,
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
-            timeout=timeout_s, check=False)
-    except Exception as exc:  # timeout, missing interpreter, ...
-        return f'OpenGL probe failed: {exc}'
-    if result.returncode != 0:
-        detail = (result.stderr or b'').decode(errors='replace').strip()
-        tail = detail.splitlines()[-1] if detail else ''
-        return f'OpenGL probe exited with {result.returncode} {tail}'.strip()
-    return None
+from sim_bridge.adapter_common import (
+    AIRFRAMES,
+    BACKENDS,
+    ONBOARD_CAMERAS,
+    SOURCE_FALLBACK,
+    SOURCE_MANUAL,
+    SOURCE_NAV,
+    VIEWER_CAMERA_TOPIC,
+    VIEWS,
+    _as_bool,
+    _finite,
+    manual_actuator_from_msg,
+    next_view,
+    select_control_source,
+    single_wing_manual_command,
+    state_for_control,
+    validate_estimator_mode,
+    validate_launch_parameters,
+    viewer_unavailable_reason,
+)
 
 
 def open_mujoco_viewer(model, data, logger, distance=2.6):
@@ -262,11 +93,6 @@ def open_mujoco_viewer(model, data, logger, distance=2.6):
 
 
 _VIEWER_THREADS = {}
-
-VIEWER_CAMERA_TOPIC = '/uav/sim/viewer_camera'
-#: On-board cameras, by preference: FPV nose/front camera, else a payload camera.
-ONBOARD_CAMERAS = ('fpv', 'payload_cam', 'nav_cam')
-VIEWS = ('chase', 'onboard')
 
 
 def onboard_camera_id(model):
@@ -300,16 +126,6 @@ def set_viewer_view(viewer, model, view, distance=2.6):
         viewer.cam.azimuth = 200.0
         viewer.cam.elevation = -15.0
     return 'chase'
-
-
-def next_view(current, request):
-    """'next' toggles chase <-> onboard; 'chase' / 'onboard' select directly."""
-    request = str(request).strip().lower()
-    if request == 'next':
-        return VIEWS[(VIEWS.index(current) + 1) % len(VIEWS)] if current in VIEWS else 'chase'
-    if request in VIEWS:
-        return request
-    raise ValueError(f"viewer camera request must be 'next', 'chase' or 'onboard', got {request!r}")
 
 
 class ViewerCameraSwitch:

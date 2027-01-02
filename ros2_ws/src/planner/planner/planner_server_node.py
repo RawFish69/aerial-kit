@@ -13,6 +13,16 @@ from uav_algorithms import (
     terrain_obstacles_from_markers,
     validate_trajectory_segments,
 )
+from planner.planner_policy import (
+    apply_path_z_policy,
+    effective_collision_inflation,
+    marker_split,
+    normalize_request_altitudes,
+    planner_options_for,
+    select_obstacles,
+    validate_endpoints,
+    validate_obstacle_source,
+)
 
 
 class PlannerServerNode(Node):
@@ -90,9 +100,7 @@ class PlannerServerNode(Node):
         # once anything has arrived on it and generates until then.
         self.declare_parameter('obstacle_source', 'auto')
         self.declare_parameter('obstacle_topic', '/terrain/obstacles')
-        self.obstacle_source = str(self.get_parameter('obstacle_source').value).strip().lower()
-        if self.obstacle_source not in ('auto', 'generated', 'topic'):
-            raise ValueError(f"obstacle_source must be auto, generated or topic, got {self.obstacle_source!r}")
+        self.obstacle_source = validate_obstacle_source(self.get_parameter('obstacle_source').value)
         self._published_obstacles = None
         if self.obstacle_source != 'generated':
             self.create_subscription(
@@ -117,20 +125,22 @@ class PlannerServerNode(Node):
 
     def _obstacles_for_request(self):
         """The published obstacles, or None to have the planner generate them."""
-        if self.obstacle_source == 'generated':
-            return None
-        if self._published_obstacles is None:
-            if self.obstacle_source == 'topic':
-                raise RuntimeError('obstacle_source is "topic" but nothing has arrived on the obstacle topic yet')
-            return None
-        return self._published_obstacles
+        return select_obstacles(self.obstacle_source, self._published_obstacles)
 
     def _handle_plan_path(self, request: PlanPath.Request, response: PlanPath.Response) -> PlanPath.Response:
         planner_type = request.planner_type or self.default_planner_type
         terrain_profile = request.terrain_profile or self.default_terrain_profile
-        collision_inflation_m = self._effective_collision_inflation(request)
-        start = [request.start.position.x, request.start.position.y, request.start.position.z]
-        goal = [request.goal.position.x, request.goal.position.y, request.goal.position.z]
+        try:
+            collision_inflation_m = self._effective_collision_inflation(request)
+            start, goal = validate_endpoints(
+                [request.start.position.x, request.start.position.y, request.start.position.z],
+                [request.goal.position.x, request.goal.position.y, request.goal.position.z],
+            )
+        except ValueError as exc:
+            response.success = False
+            response.message = f'invalid plan request: {exc}'
+            self.get_logger().error(response.message)
+            return response
         orig_start = list(start)
         orig_goal = list(goal)
         start, goal = self._normalize_request_altitudes(start, goal)
@@ -219,34 +229,29 @@ class PlannerServerNode(Node):
         return response
 
     def _effective_collision_inflation(self, request: PlanPath.Request) -> float:
-        requested = float(request.collision_inflation_m)
-        if requested > 0.0:
-            return requested
-        return max(0.0, self.default_collision_inflation_m)
+        return effective_collision_inflation(
+            request.collision_inflation_m, self.default_collision_inflation_m
+        )
 
     def _planner_options_for(self, planner_type: str) -> dict:
-        planner_key = str(planner_type).lower().strip()
-        options: dict[str, float | int] = {
-            'terrain_clearance': self.default_terrain_clearance_m,
-        }
-        if planner_key == 'astar':
-            options['grid_resolution'] = self.astar_grid_resolution_m
-        if planner_key in {'rrt', 'rrt*', 'rrtstar', 'rrt_star'}:
-            options['rrt_step_size'] = self.rrt_step_size_m
-            options['goal_tolerance'] = self.rrt_goal_tolerance_m
-            options['rrt_max_iterations'] = self.rrt_max_iterations
-        if planner_key in {'rrt*', 'rrtstar', 'rrt_star'}:
-            options['rrt_goal_sample_rate'] = self.rrt_goal_sample_rate
-            if self.rrt_star_rewire_radius_m > 0.0:
-                options['rrt_star_rewire_radius'] = self.rrt_star_rewire_radius_m
-        return options
+        return planner_options_for(
+            planner_type,
+            terrain_clearance_m=self.default_terrain_clearance_m,
+            astar_grid_resolution_m=self.astar_grid_resolution_m,
+            rrt_step_size_m=self.rrt_step_size_m,
+            rrt_goal_tolerance_m=self.rrt_goal_tolerance_m,
+            rrt_max_iterations=self.rrt_max_iterations,
+            rrt_goal_sample_rate=self.rrt_goal_sample_rate,
+            rrt_star_rewire_radius_m=self.rrt_star_rewire_radius_m,
+        )
 
     def _normalize_request_altitudes(self, start: list[float], goal: list[float]) -> tuple[list[float], list[float]]:
-        mode = self.path_z_mode
-        if mode != 'low_corridor':
-            return start, goal
-        corridor_z = float(self.low_corridor_altitude_m)
-        return [start[0], start[1], corridor_z], [goal[0], goal[1], corridor_z]
+        return normalize_request_altitudes(
+            start,
+            goal,
+            path_z_mode=self.path_z_mode,
+            low_corridor_altitude_m=self.low_corridor_altitude_m,
+        )
 
     def _apply_path_z_policy(
         self,
@@ -254,40 +259,22 @@ class PlannerServerNode(Node):
         start_xyz: list[float],
         goal_xyz: list[float],
     ):
-        mode = self.path_z_mode
-        if mode == 'goal_altitude':
-            return points
-
-        if mode == 'low_corridor':
-            if not points:
-                return points
-            corridor_z = float(self.low_corridor_altitude_m)
-            z_cap = max(corridor_z, float(self.max_path_altitude_m))
-            adjusted = []
-            last_index = len(points) - 1
-            for i, p in enumerate(points):
-                p_list = [float(p[0]), float(p[1]), float(p[2])]
-                if self.low_corridor_blend_start_goal and i == 0:
-                    p_list[2] = float(start_xyz[2])
-                elif self.low_corridor_blend_start_goal and i == last_index:
-                    p_list[2] = float(goal_xyz[2])
-                else:
-                    p_list[2] = corridor_z
-                p_list[2] = max(0.0, min(z_cap, p_list[2]))
-                adjusted.append(p_list)
-            return adjusted
-
-        if mode == 'terrain_relative':
+        if self.path_z_mode == 'terrain_relative' and not self._logged_terrain_relative_passthrough:
             # sim_py planners already emit terrain-aware waypoint altitudes; preserve them here.
-            if not self._logged_terrain_relative_passthrough:
-                self.get_logger().info(
-                    'path_z_mode=terrain_relative: preserving planner-computed waypoint altitudes '
-                    '(terrain-aware Z from sim_py planner)'
-                )
-                self._logged_terrain_relative_passthrough = True
-            return [[float(p[0]), float(p[1]), float(p[2])] for p in points]
-
-        return points
+            self.get_logger().info(
+                'path_z_mode=terrain_relative: preserving planner-computed waypoint altitudes '
+                '(terrain-aware Z from sim_py planner)'
+            )
+            self._logged_terrain_relative_passthrough = True
+        return apply_path_z_policy(
+            points,
+            start_xyz,
+            goal_xyz,
+            path_z_mode=self.path_z_mode,
+            low_corridor_altitude_m=self.low_corridor_altitude_m,
+            max_path_altitude_m=self.max_path_altitude_m,
+            low_corridor_blend_start_goal=self.low_corridor_blend_start_goal,
+        )
 
     def _republish_path_markers(self) -> None:
         """Periodically re-publish the last path so late-joining subscribers receive it."""
@@ -340,10 +327,9 @@ class PlannerServerNode(Node):
             return
 
         n = len(points)
-        if complete:
-            active_idx = n
-        else:
-            active_idx = max(0, min(int(active_waypoint_index), n - 1))
+        active_idx, completed_end, remaining_start = marker_split(
+            n, active_waypoint_index, complete
+        )
 
         ros_points: list[Point] = []
         for p in points:
@@ -367,8 +353,8 @@ class PlannerServerNode(Node):
             m.points = pts
             return m
 
-        completed_pts = ros_points[: max(0, min(active_idx + 1, n))]
-        remaining_pts = ros_points[max(0, min(active_idx, n - 1)) :] if n >= 2 else ros_points
+        completed_pts = ros_points[:completed_end]
+        remaining_pts = ros_points[remaining_start:] if n >= 2 else ros_points
 
         if len(completed_pts) >= 2:
             marker_array.markers.append(

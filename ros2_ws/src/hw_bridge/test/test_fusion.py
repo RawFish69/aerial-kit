@@ -157,3 +157,37 @@ def test_ekf_fusion_without_gps_altitude_still_holds_altitude_from_baro():
             f.on_gps(t, 0.0, 0.0, None)
     pos, _ = f.state_at(10.0)
     assert pos[2] == pytest.approx(3.0, abs=0.3)
+
+
+def test_filters_reject_bad_params_and_ignore_non_finite_samples():
+    with pytest.raises(ValueError):
+        AltitudeFilter(alpha=math.nan)
+    with pytest.raises(ValueError):
+        AltitudeFilter(alpha=1.2)
+    with pytest.raises(ValueError):
+        BaroVerticalFilter(hz=math.nan)
+    with pytest.raises(ValueError):
+        GpsVelocity(smoothing=math.nan)
+    with pytest.raises(ValueError):
+        GpsVelocity(max_gap_s=0.0)
+
+    af = AltitudeFilter()
+    assert af.update(baro_alt=2.0, vz=0.0, dt=0.0) == 2.0
+    assert af.update(baro_alt=math.nan, vz=0.0, dt=0.1) == 2.0
+    assert af.update(baro_alt=2.0, vz=0.0, dt=0.1, gps_alt=math.inf) == pytest.approx(2.0)
+
+    bf = BaroVerticalFilter(hz=1.0)
+    assert bf.update(baro_alt=1.0, dt=0.0) == (1.0, 0.0)
+    assert bf.update(baro_alt=math.nan, dt=0.05) == (1.0, 0.0)
+
+    gv = GpsVelocity(smoothing=0.0)
+    assert gv.update(0.0, 0.0, 0.0) == (0.0, 0.0)
+    assert gv.update(math.nan, 1.0, 0.1) == (0.0, 0.0)
+    assert gv.update(1.0, 0.0, 0.5) == (pytest.approx(2.0), 0.0)
+
+    ef = _fusion("none")
+    ef.capture_home(0.0, gps_alt=math.nan, baro=100.0)
+    assert ef.home_gps_alt is None
+    assert ef.on_gps(0.2, math.nan, 0.0, 100.0) is False
+    assert ef.on_baro(0.2, math.inf) is False
+    assert ef.on_gps(0.2, 0.1, 0.1, math.nan) is True

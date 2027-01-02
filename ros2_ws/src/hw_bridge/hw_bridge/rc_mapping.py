@@ -69,7 +69,10 @@ def params_from_airframe(
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
-    return max(lo, min(hi, v))
+    vf = float(v)
+    if not math.isfinite(vf):
+        raise ValueError(f"control value must be finite, got {v!r}")
+    return max(lo, min(hi, vf))
 
 
 def velocity_to_rc(

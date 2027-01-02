@@ -13,6 +13,10 @@ class AltitudeFilter:
     """
 
     def __init__(self, alpha: float = 0.98, gps_alt_gain: float = 0.01) -> None:
+        if not (math.isfinite(alpha) and 0.0 <= alpha <= 1.0):
+            raise ValueError("alpha must be finite and in [0, 1]")
+        if not (math.isfinite(gps_alt_gain) and 0.0 <= gps_alt_gain <= 1.0):
+            raise ValueError("gps_alt_gain must be finite and in [0, 1]")
         self.alpha = float(alpha)
         self.gps_alt_gain = float(gps_alt_gain)
         self._z: Optional[float] = None
@@ -21,12 +25,17 @@ class AltitudeFilter:
         self._z = None
 
     def update(self, baro_alt: float, vz: float, dt: float, gps_alt: Optional[float] = None) -> float:
+        baro_f = float(baro_alt)
+        vz_f = float(vz)
+        dt_f = float(dt)
+        if not (math.isfinite(baro_f) and math.isfinite(vz_f) and math.isfinite(dt_f)):
+            return 0.0 if self._z is None else self._z
         if self._z is None:
-            self._z = float(baro_alt)
+            self._z = baro_f
             return self._z
-        predicted = self._z + float(vz) * float(dt)
-        self._z = self.alpha * predicted + (1.0 - self.alpha) * float(baro_alt)
-        if gps_alt is not None:
+        predicted = self._z + vz_f * max(dt_f, 0.0)
+        self._z = self.alpha * predicted + (1.0 - self.alpha) * baro_f
+        if gps_alt is not None and math.isfinite(float(gps_alt)):
             self._z += self.gps_alt_gain * (float(gps_alt) - self._z)
         return self._z
 
@@ -57,8 +66,12 @@ class BaroVerticalFilter:
     """
 
     def __init__(self, hz: float = 1.0, zeta: float = 1.0, gps_alt_gain: float = 0.01) -> None:
-        if hz <= 0.0:
+        if not (math.isfinite(hz) and hz > 0.0):
             raise ValueError("hz must be positive")
+        if not (math.isfinite(zeta) and zeta >= 0.0):
+            raise ValueError("zeta must be finite and non-negative")
+        if not (math.isfinite(gps_alt_gain) and 0.0 <= gps_alt_gain <= 1.0):
+            raise ValueError("gps_alt_gain must be finite and in [0, 1]")
         self.omega = 2.0 * math.pi * float(hz)
         self.zeta = float(zeta)
         self.gps_alt_gain = float(gps_alt_gain)
@@ -71,19 +84,23 @@ class BaroVerticalFilter:
 
     def update(self, baro_alt: float, dt: float, gps_alt: Optional[float] = None) -> tuple[float, float]:
         """Fold in one baro sample; returns ``(z, vz)``."""
+        baro_f = float(baro_alt)
+        dt_f = float(dt)
+        if not (math.isfinite(baro_f) and math.isfinite(dt_f)):
+            return (0.0 if self._z is None else self._z), self._vz
         if self._z is None:
-            self._z = float(baro_alt)
+            self._z = baro_f
             self._vz = 0.0
             return self._z, self._vz
-        dt = max(float(dt), 0.0)
+        dt_f = max(dt_f, 0.0)
         # Keep the discrete loop stable even if a caller's dt jumps.
-        k1 = min(2.0 * self.zeta * self.omega * dt, 1.0)
-        k2 = (self.omega ** 2) * dt
-        predicted = self._z + self._vz * dt
-        err = float(baro_alt) - predicted
+        k1 = min(2.0 * self.zeta * self.omega * dt_f, 1.0)
+        k2 = (self.omega ** 2) * dt_f
+        predicted = self._z + self._vz * dt_f
+        err = baro_f - predicted
         self._z = predicted + k1 * err
         self._vz += k2 * err
-        if gps_alt is not None:
+        if gps_alt is not None and math.isfinite(float(gps_alt)):
             self._z += self.gps_alt_gain * (float(gps_alt) - self._z)
         return self._z, self._vz
 
@@ -106,8 +123,10 @@ class GpsVelocity:
     """
 
     def __init__(self, smoothing: float = 0.5, max_gap_s: float = 1.0) -> None:
-        if not 0.0 <= smoothing < 1.0:
+        if not (math.isfinite(smoothing) and 0.0 <= smoothing < 1.0):
             raise ValueError("smoothing must be in [0, 1)")
+        if not (math.isfinite(max_gap_s) and max_gap_s > 0.0):
+            raise ValueError("max_gap_s must be finite and positive")
         self.smoothing = float(smoothing)
         self.max_gap_s = float(max_gap_s)
         self.reset()
@@ -119,18 +138,21 @@ class GpsVelocity:
 
     def update(self, east: float, north: float, t: float) -> tuple[float, float]:
         """Fold in a fix at time ``t`` [s]; a repeat of the last ``t`` is ignored."""
+        e_f, n_f, t_f = float(east), float(north), float(t)
+        if not (math.isfinite(e_f) and math.isfinite(n_f) and math.isfinite(t_f)):
+            return self.vx, self.vy
         if self._last is not None:
             e0, n0, t0 = self._last
-            dt = float(t) - t0
+            dt = t_f - t0
             if dt <= 0.0:
                 return self.vx, self.vy  # same fix again
             if dt <= self.max_gap_s:
                 a = self.smoothing
-                self.vx = a * self.vx + (1.0 - a) * (float(east) - e0) / dt
-                self.vy = a * self.vy + (1.0 - a) * (float(north) - n0) / dt
+                self.vx = a * self.vx + (1.0 - a) * (e_f - e0) / dt
+                self.vy = a * self.vy + (1.0 - a) * (n_f - n0) / dt
             else:  # after a dropout, a difference across the gap is meaningless
                 self.vx = self.vy = 0.0
-        self._last = (float(east), float(north), float(t))
+        self._last = (e_f, n_f, t_f)
         return self.vx, self.vy
 
 
@@ -158,8 +180,8 @@ class EkfFusion:
         # without GPS altitude their split is not observable later, and a
         # loose prior on either would decide it.
         self.ekf.reset(position=[0.0, 0.0, 0.0], t=t, position_sigma=0.1, baro_bias_sigma=0.1)
-        self.home_gps_alt = gps_alt
-        self.home_baro = baro
+        self.home_gps_alt = float(gps_alt) if gps_alt is not None and math.isfinite(float(gps_alt)) else None
+        self.home_baro = float(baro) if baro is not None and math.isfinite(float(baro)) else None
         self.home = True
 
     def on_imu(self, t: float, accel, attitude_quat) -> None:
@@ -169,14 +191,18 @@ class EkfFusion:
     def on_gps(self, t: float, east: float, north: float, altitude: Optional[float]) -> bool:
         if not self.home:
             return False
+        if not (math.isfinite(float(t)) and math.isfinite(float(east)) and math.isfinite(float(north))):
+            return False
         self.ekf.predict(t)
-        if altitude is None or self.home_gps_alt is None:
+        if altitude is None or self.home_gps_alt is None or not math.isfinite(float(altitude)):
             return self.ekf.update_gps([east, north, 0.0], use_altitude=False).accepted
         up = float(altitude) - self.home_gps_alt
         return self.ekf.update_gps([east, north, up]).accepted
 
     def on_baro(self, t: float, baro: float) -> bool:
         if not self.home or self.home_baro is None:
+            return False
+        if not (math.isfinite(float(t)) and math.isfinite(float(baro))):
             return False
         self.ekf.predict(t)
         return self.ekf.update_baro(float(baro) - self.home_baro).accepted

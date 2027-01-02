@@ -52,6 +52,20 @@ from aerial_kit.types import ControlTarget, SimState  # noqa: E402
 from sim_py.backends.mujoco_guard import SimulationDiverged  # noqa: E402
 from sim_py.backends.mujoco_multirotor_backend import MujocoMultirotorBackend  # noqa: E402
 
+from sim_bridge.adapter_common import (  # noqa: E402
+    IDLE_BELOW_AGL_M,
+    LAND_RATE_MPS,
+    MODE_NAMES,
+    SOURCE_HOLD,
+    SOURCE_IDLE,
+    SOURCE_LAND,
+    SOURCE_MANUAL,
+    SOURCE_TWIST,
+    manual_from_msg,
+    select_source,
+    validate_multirotor_parameters,
+    yaw_quat,
+)
 from sim_bridge.fixedwing_backend_adapter_node import (  # noqa: E402
     VIEWER_CAMERA_TOPIC,
     ViewerCameraSwitch,
@@ -60,84 +74,6 @@ from sim_bridge.fixedwing_backend_adapter_node import (  # noqa: E402
     close_mujoco_viewer,
     open_mujoco_viewer,
 )
-
-SOURCE_MANUAL = 'manual'
-SOURCE_TWIST = 'cmd_twist'
-SOURCE_HOLD = 'hold'
-SOURCE_LAND = 'auto_land'
-SOURCE_IDLE = 'idle'
-
-#: Below this height above the resting pose a disarmed aircraft cuts its
-#: motors and settles; above it, it lands first. A real FC would simply stop
-#: the motors on disarm; the simulator refuses to drop an aircraft from height.
-IDLE_BELOW_AGL_M = 0.5
-LAND_RATE_MPS = 0.7
-
-MODE_NAMES = {
-    MultirotorManualCommand.MODE_VELOCITY: 'velocity',
-    MultirotorManualCommand.MODE_ANGLE: 'angle',
-    MultirotorManualCommand.MODE_ACRO: 'acro',
-}
-
-
-def validate_multirotor_parameters(values):
-    """Check launch-facing parameters before any plant or viewer exists."""
-    out = dict(values)
-    airframe = str(values.get('airframe', 'fpv_quad_5in'))
-    if not (airframe in available_airframes() or Path(airframe).expanduser().is_file()):
-        raise ValueError(
-            f"airframe must be one of {', '.join(available_airframes())} or a YAML path, "
-            f'got {airframe!r}')
-    out['airframe'] = airframe
-    out['viewer'] = _as_bool('viewer', values.get('viewer', False))
-    fc = str(values.get('flight_controller', 'sim')).strip().lower()
-    if fc not in ('sim', 'firmware'):
-        raise ValueError(f"flight_controller must be 'sim' or 'firmware', got {values.get('flight_controller')!r}")
-    out['flight_controller'] = fc
-    for name in ('sim_rate_hz', 'cmd_timeout_sec', 'manual_timeout_sec', 'mujoco_timestep'):
-        if name in values:
-            out[name] = _finite(name, values[name], positive=True)
-    for name in ('start_x_m', 'start_y_m', 'start_z_m', 'start_yaw_rad', 'wind_x_mps', 'wind_y_mps'):
-        if name in values:
-            out[name] = _finite(name, values[name])
-    if out.get('start_z_m', 0.0) < 0.0:
-        raise ValueError('start_z_m must be >= 0 (the ground is z = 0)')
-    return out
-
-
-def manual_from_msg(msg):
-    """(mode name, StickInput) from a manual message; ValueError if unusable."""
-    mode = MODE_NAMES.get(int(msg.mode))
-    if mode is None:
-        raise ValueError(f'unknown manual mode {msg.mode}')
-    sticks = StickInput(float(msg.roll), float(msg.pitch), float(msg.yaw), float(msg.throttle))
-    return mode, sticks.clipped()
-
-
-def select_source(now, *, enabled, manual_active, manual_time, manual_timeout_s,
-                  twist_time, twist_timeout_s, on_ground, height_agl_m):
-    """Precedence and fallback.
-
-    1. enabled + fresh active manual            -> manual
-    2. enabled + fresh cmd_twist                -> cmd_twist
-    3. enabled, but every command stale         -> hold (link loss: brake and hover)
-    4. disabled, resting or below 0.5 m AGL     -> idle (motors off)
-    5. disabled higher up                       -> auto_land, then idle
-    """
-    if (enabled and manual_active and manual_time is not None
-            and 0.0 <= now - manual_time <= manual_timeout_s):
-        return SOURCE_MANUAL
-    if enabled and twist_time is not None and 0.0 <= now - twist_time <= twist_timeout_s:
-        return SOURCE_TWIST
-    if enabled:
-        return SOURCE_HOLD
-    if on_ground or height_agl_m < IDLE_BELOW_AGL_M:
-        return SOURCE_IDLE
-    return SOURCE_LAND
-
-
-def yaw_quat(yaw):
-    return np.array([math.cos(0.5 * yaw), 0.0, 0.0, math.sin(0.5 * yaw)])
 
 
 class MultirotorBackendAdapterNode(Node):

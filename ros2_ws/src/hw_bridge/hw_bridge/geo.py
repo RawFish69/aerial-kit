@@ -29,6 +29,11 @@ def lla_to_enu(origin: GeoOrigin, lat: float, lon: float) -> tuple[float, float]
 def enu_to_lla(origin: GeoOrigin, east: float, north: float) -> tuple[float, float]:
     """Inverse of lla_to_enu. Return (lat, lon) in degrees."""
     lat0 = math.radians(origin.lat)
+    cos_lat0 = math.cos(lat0)
+    if not (math.isfinite(lat0) and math.isfinite(origin.lon) and math.isfinite(east) and math.isfinite(north)):
+        raise ValueError("enu_to_lla inputs must be finite")
+    if abs(cos_lat0) < 1e-12:
+        raise ValueError("enu_to_lla is undefined at the poles")
     lat = origin.lat + math.degrees(north / _EARTH_RADIUS_M)
-    lon = origin.lon + math.degrees(east / (_EARTH_RADIUS_M * math.cos(lat0)))
+    lon = origin.lon + math.degrees(east / (_EARTH_RADIUS_M * cos_lat0))
     return lat, lon

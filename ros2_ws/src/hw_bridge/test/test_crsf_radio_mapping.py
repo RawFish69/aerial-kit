@@ -247,3 +247,20 @@ def test_barometer_telemetry_reaches_the_estimator_topic():
     finally:
         node.destroy_node()
         rclpy.shutdown()
+
+
+def test_receiver_arming_gate_and_manual_sticks_reject_non_finite_values():
+    import math
+
+    gate = ReceiverArmingGate(arm_hold_sec=0.5, throttle_low=0.05)
+    assert not gate.update(True, math.nan, 0.0)
+    assert not gate.update(True, math.nan, 1.0)
+    assert not gate.update(True, 0.0, math.nan)
+    assert not gate.update(True, 0.0, 0.0)
+    assert gate.update(True, 0.0, 0.5)
+
+    with pytest.raises(ValueError, match="finite"):
+        velocity_to_manual_sticks(
+            math.nan, 0.0, 0.0, 0.0,
+            max_speed_mps=8.0, max_climb_mps=3.0, max_yaw_rate_rps=1.5,
+        )

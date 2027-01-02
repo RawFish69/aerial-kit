@@ -18,6 +18,12 @@ from aerial_kit.comms.mavlink.transforms import (
     ned_to_enu_velocity,
 )
 from aerial_kit.comms.mavlink import MavlinkVehicle
+from mavlink_bridge.bridge_logic import (
+    airspeed_nav_to_body_frd,
+    can_disarm_safely,
+    is_fresh,
+    twist_to_body_frd,
+)
 
 
 class _ConnectionTransport:
@@ -162,7 +168,7 @@ class MavlinkBridgeNode(Node):
 
         now = time.monotonic()
         if self._last_heartbeat_time is not None:
-            self._link_alive = (now - self._last_heartbeat_time) <= self.heartbeat_timeout_sec
+            self._link_alive = is_fresh(self._last_heartbeat_time, now, self.heartbeat_timeout_sec)
         if not self._link_alive:
             return
 
@@ -172,34 +178,25 @@ class MavlinkBridgeNode(Node):
         if not self._enabled:
             return
 
-        if self.flight_stack == 'ardupilot' and self._last_airspeed_nav_time is not None:
-            if (now - self._last_airspeed_nav_time) <= self.command_timeout_sec:
-                self._send_airspeed_nav(self._last_cmd_airspeed_nav)
-                return
+        if self.flight_stack == 'ardupilot' and is_fresh(
+            self._last_airspeed_nav_time, now, self.command_timeout_sec
+        ):
+            self._send_airspeed_nav(self._last_cmd_airspeed_nav)
+            return
 
         twist = self._last_cmd_twist
-        stale = (
-            self._last_cmd_time is None
-            or (now - self._last_cmd_time) > self.command_timeout_sec
+        stale = not is_fresh(self._last_cmd_time, now, self.command_timeout_sec)
+        vx_mav, vy_mav, vz_mav, yaw_rate = twist_to_body_frd(
+            twist.linear.x,
+            twist.linear.y,
+            twist.linear.z,
+            twist.angular.z,
+            stale=stale,
+            yaw_rate_sign=self.yaw_rate_sign,
+            max_airspeed_mps=self.max_airspeed_mps,
+            max_climb_rate_mps=self.max_climb_rate_mps,
+            max_yaw_rate_rps=self.max_yaw_rate_rps,
         )
-        if stale:
-            vx_mav, vy_mav, vz_mav, yaw_rate = 0.0, 0.0, 0.0, 0.0
-        else:
-            # Body convention (mission_executor_node): +Y = nose/forward, +X = right.
-            # MAVLink body FRD: x = forward, y = right, z = down.
-            vx_mav = twist.linear.y
-            vy_mav = twist.linear.x
-            vz_mav = -twist.linear.z
-            yaw_rate = self.yaw_rate_sign * twist.angular.z
-
-        # Clamp to the selected airframe's capability envelope.
-        horizontal_speed = math.sqrt(vx_mav * vx_mav + vy_mav * vy_mav)
-        if horizontal_speed > self.max_airspeed_mps:
-            scale = self.max_airspeed_mps / max(horizontal_speed, 1e-6)
-            vx_mav *= scale
-            vy_mav *= scale
-        vz_mav = max(-self.max_climb_rate_mps, min(self.max_climb_rate_mps, vz_mav))
-        yaw_rate = max(-self.max_yaw_rate_rps, min(self.max_yaw_rate_rps, yaw_rate))
 
         self.vehicle.set_velocity_target(
             vx_mav,
@@ -210,23 +207,25 @@ class MavlinkBridgeNode(Node):
         )
 
     def _send_airspeed_nav(self, msg):
-        if not msg.valid:
+        target = airspeed_nav_to_body_frd(
+            valid=bool(msg.valid),
+            airspeed_mps=msg.airspeed_mps,
+            bank_rad=msg.bank_rad,
+            climb_rate_mps=msg.climb_rate_mps,
+            max_airspeed_mps=self.max_airspeed_mps,
+            max_climb_rate_mps=self.max_climb_rate_mps,
+            max_yaw_rate_rps=self.max_yaw_rate_rps,
+        )
+        if target is None:
             return
-
-        airspeed = max(0.0, float(msg.airspeed_mps))
-        bank = float(msg.bank_rad)
-        climb = float(msg.climb_rate_mps)
-
-        # Coordinated-turn yaw-rate estimate, then clamp to the airframe envelope.
-        yaw_rate = 9.81 * math.tan(bank) / max(airspeed, 1.0)
-        yaw_rate = max(-self.max_yaw_rate_rps, min(self.max_yaw_rate_rps, yaw_rate))
+        airspeed, vy_mav, vz_mav, yaw_rate = target
 
         # ArduPlane GUIDED body-frame velocity setpoint. Position/accel ignored;
         # forward airspeed and vertical climb are kept, plus bank-derived yaw rate.
         self.vehicle.set_velocity_target(
             airspeed,
-            0.0,
-            -climb,
+            vy_mav,
+            vz_mav,
             yaw_rate,
             coordinate_frame=mavutil.mavlink.MAV_FRAME_BODY_NED,
         )
@@ -245,29 +244,32 @@ class MavlinkBridgeNode(Node):
         self.get_logger().info(f'Sent {"arm" if arm else "disarm"} command')
 
     def _try_disarm_if_safe(self):
-        if not self._fc_armed:
+        safe, reason = can_disarm_safely(
+            fc_armed=self._fc_armed,
+            local_pos=self._last_local_pos,
+            max_speed_mps=self.disarm_max_speed_mps,
+            max_altitude_m=self.disarm_max_altitude_m,
+        )
+        if reason == "already_disarmed":
             self._disarm_pending = False
             return
-
-        if self._last_local_pos is None:
+        if safe:
+            self._send_arm(False)
+            self._disarm_pending = False
+            return
+        if reason in ("no_position_telemetry", "non_finite_telemetry"):
             self.get_logger().warning(
-                'Disarm requested but no position telemetry yet; withholding disarm.',
+                f'Disarm requested but {reason}; withholding disarm.',
                 throttle_duration_sec=2.0)
             return
-
         _, _, z_ned, vx, vy, vz = self._last_local_pos
         altitude = -z_ned
         speed = math.sqrt(vx * vx + vy * vy + vz * vz)
-
-        if speed <= self.disarm_max_speed_mps and altitude <= self.disarm_max_altitude_m:
-            self._send_arm(False)
-            self._disarm_pending = False
-        else:
-            self.get_logger().warning(
-                f'Disarm deferred: altitude={altitude:.2f}m speed={speed:.2f}m/s '
-                f'still above threshold (alt<{self.disarm_max_altitude_m}, '
-                f'speed<{self.disarm_max_speed_mps})',
-                throttle_duration_sec=2.0)
+        self.get_logger().warning(
+            f'Disarm deferred: altitude={altitude:.2f}m speed={speed:.2f}m/s '
+            f'still above threshold (alt<{self.disarm_max_altitude_m}, '
+            f'speed<{self.disarm_max_speed_mps})',
+            throttle_duration_sec=2.0)
 
     # -- inbound MAVLink -------------------------------------------------
 

@@ -2,6 +2,8 @@ import math
 
 import numpy as np
 import pytest
+
+pytest.importorskip('rclpy')
 from geometry_msgs.msg import Twist
 from std_msgs.msg import Bool
 from uav_msgs.msg import MultirotorManualCommand

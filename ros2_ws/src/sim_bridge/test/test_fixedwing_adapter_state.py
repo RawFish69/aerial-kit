@@ -2,6 +2,7 @@ import sys
 
 import pytest
 
+pytest.importorskip('rclpy')
 from sim_bridge.fixedwing_backend_adapter_node import (
     state_for_control,
     validate_estimator_mode,
