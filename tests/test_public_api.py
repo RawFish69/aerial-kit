@@ -57,6 +57,51 @@ def test_public_interfaces_and_registry_work_together() -> None:
     assert target.accel_cmd.shape == (3,)
 
 
+def test_registry_exposes_all_builtins_and_nmpc_r_yaw_rate() -> None:
+    from aerial_kit.registry import AIRFRAMES, CONTROLLERS
+
+    register_builtin_components()
+    expected_controllers = {
+        "pid",
+        "lqr",
+        "mpc",
+        "mppi",
+        "constrained_mpc",
+        "warm_mppi",
+        "geometric",
+        "nmpc",
+        "cascade",
+        "l1_tecs",
+        "single_wing_l1_tecs",
+    }
+    expected_airframes = {"quad", "hex", "octo", "twin_wing", "single_wing"}
+    assert expected_controllers <= set(CONTROLLERS)
+    assert expected_airframes <= set(AIRFRAMES)
+
+    ctrl = create_controller("nmpc")
+    assert isinstance(ctrl, Controller)
+    cfg = {
+        "controller": {
+            "nmpc": {"mass_kg": 1.0, "horizon": 4, "max_iter": 2, "r_yaw_rate": 0.05}
+        }
+    }
+    target = ctrl.compute(
+        SimState(
+            position=np.array([0.0, 0.0, 2.0]),
+            velocity=np.zeros(3),
+            attitude_quat=np.array([1.0, 0.0, 0.0, 0.0]),
+            body_rates=np.zeros(3),
+        ),
+        Waypoint(position=np.array([0.0, 0.0, 2.0])),
+        cfg,
+    )
+    assert target.wrench is not None
+    assert np.all(np.isfinite(target.wrench.force_body))
+    assert np.all(np.isfinite(target.wrench.moment_body))
+    assert ctrl.planner is not None
+    assert ctrl.planner.R[3, 3] == pytest.approx(0.05)
+
+
 def test_readme_quickstart_runs() -> None:
     readme = Path(__file__).resolve().parents[1] / "aerial_kit" / "README.md"
     text = readme.read_text(encoding="utf-8")

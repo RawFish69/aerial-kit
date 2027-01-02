@@ -23,14 +23,14 @@ import numpy as np
 from .airframes.fixed_wing import TwinWingAirframe
 from .airframes.multirotor import MultirotorAirframe
 from .airframes.single_wing_airframe import SingleWingAirframe
-from .dynamics.actuator_loop import zup_state_of
+from .dynamics.actuator_loop import NED_TO_ENU, zup_state_of
 from .dynamics.fixed_wing import FixedWingDynamics, FixedWingParams, level_attitude_quat
 from .dynamics.multirotor_actuator import ActuatorPlant
 from .dynamics.pointmass import PointMassDynamics
 from .dynamics.quad_x_seam import motor_commands
 from .dynamics.single_wing import SingleWingDynamics
 from .registry import create_controller, register_builtin_components
-from .types import CommandKind, SimState, Waypoint
+from .types import SimState, Waypoint
 
 ACCEL_CONTROLLERS = ("pid", "lqr", "mpc", "mppi", "constrained_mpc", "warm_mppi")
 WRENCH_CONTROLLERS = ("cascade", "geometric", "nmpc")
@@ -105,6 +105,7 @@ def _controller_config(name: str) -> dict[str, object]:
             "inertia_kgm2": inertia,
             "horizon": 12,
             "max_iter": 5,
+            "r_yaw_rate": 1.0,
         },
         "l1_tecs": {},
         "single_wing_l1_tecs": {},
@@ -192,8 +193,8 @@ def _run_wrench(name: str, scenario: Scenario, dt: float = 0.01) -> BenchmarkRes
                 raise ValueError(f"{name} produced no wrench")
             motors = motor_commands(airframe, target.wrench, plant)
             plant.set_motors(motors)
-            wind_ned = scenario.wind_mps(t)
-            plant.params.wind_ned_mps = (-wind_ned[1], -wind_ned[0], -wind_ned[2])
+            wind_ned = NED_TO_ENU @ np.asarray(scenario.wind_mps(t), dtype=float)
+            plant.params.wind_ned_mps = (float(wind_ned[0]), float(wind_ned[1]), float(wind_ned[2]))
             plant.step(dt)
             errors.append(float(np.linalg.norm(zup_state_of(plant).position - reference)))
             efforts.append(float(np.mean(np.abs(motors))))
@@ -201,7 +202,7 @@ def _run_wrench(name: str, scenario: Scenario, dt: float = 0.01) -> BenchmarkRes
     return _summarize(name, "wrench", scenario, errors, efforts, finite)
 
 
-def _wing_dynamics(name: str, scenario: Scenario) -> FixedWingDynamics | SingleWingDynamics:
+def _wing_dynamics(name: str) -> FixedWingDynamics | SingleWingDynamics:
     if name == "single_wing_l1_tecs":
         dynamics: FixedWingDynamics | SingleWingDynamics = SingleWingDynamics()
     else:
@@ -226,7 +227,7 @@ def _wing_reference(scenario: Scenario, t: float) -> np.ndarray:
 
 
 def _run_wing(name: str, scenario: Scenario, dt: float = 0.01) -> BenchmarkResult:
-    dynamics = _wing_dynamics(name, scenario)
+    dynamics = _wing_dynamics(name)
     airframe = SingleWingAirframe() if name == "single_wing_l1_tecs" else TwinWingAirframe()
     controller = create_controller(name)
     cfg = _controller_config(name)
@@ -236,6 +237,7 @@ def _run_wing(name: str, scenario: Scenario, dt: float = 0.01) -> BenchmarkResul
         for step in range(int(scenario.duration_s / dt) + 1):
             t = step * dt
             reference = _wing_reference(scenario, t)
+            dynamics.wind_mps[:] = scenario.wind_mps(t)
             state = _state_of(dynamics)
             state.t = t
             target = controller.compute(state, Waypoint(reference), cfg)
@@ -243,7 +245,6 @@ def _run_wing(name: str, scenario: Scenario, dt: float = 0.01) -> BenchmarkResul
                 raise ValueError(f"{name} produced no wrench")
             actuators = airframe.allocate(target.wrench, state)
             dynamics.step(actuators, dt)
-            dynamics.wind_mps[:] = scenario.wind_mps(t)
             errors.append(float(np.linalg.norm(_state_of(dynamics).position - reference)))
             efforts.append(float(np.mean(np.abs(actuators))))
     finite = bool(np.all(np.isfinite(dynamics.position)) and np.all(np.isfinite(dynamics.velocity)))
