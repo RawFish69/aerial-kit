@@ -18,6 +18,9 @@ application. Moving SW2 and rebooting changes roles without reflashing.
 | `tx` | Optional role-only development image | RFX2401C controlled by ELRS |
 | `rx` | Optional role-only development image | RFX2401C controlled by ELRS |
 
+A host-tested native AerialKit LoRa/AKP protocol foundation (`AK-Link 2.4`,
+not yet flashed on hardware) also lives under [`ak-lora/`](ak-lora/README.md).
+
 The TX and RX applications remain separate ExpressLRS builds. The flash has
 two update slots per role:
 
