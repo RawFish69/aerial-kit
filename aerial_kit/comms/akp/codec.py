@@ -1138,6 +1138,10 @@ def next_log_frame(client):
                 int.from_bytes(payload[2:4], "little"), record)
 
 
+class LogStreamUnsupported(IOError):
+    """Raised when a device refuses log streaming before any record is written."""
+
+
 def fetch_log_streamed(client, write, source=0, chunk=256, hz=LOG_STREAM_MAX_HZ):
     """Pulls a whole log by asking the device to push it, rather than asking for
     one record at a time.
@@ -1153,22 +1157,31 @@ def fetch_log_streamed(client, write, source=0, chunk=256, hz=LOG_STREAM_MAX_HZ)
         raise IOError("this device has no %s log"
                       % LOG_SOURCE_NAMES.get(source, "source %u" % source))
     name = LOG_SOURCE_NAMES.get(source, "source %u" % source)
-    write("# aerialkit blackbox (%s), pushed over the config protocol\n"
-          % name
-          + LOG_UNITS + ",".join(LOG_FIELDS) + "\n")
+    header = ("# aerialkit blackbox (%s), pushed over the config protocol\n"
+              % name
+              + LOG_UNITS + ",".join(LOG_FIELDS) + "\n")
+    if total == 0:
+        write(header)
+        return 0, 0
 
+    header_written = False
     got = 0
     holes = 0
     for first in range(0, total, chunk):
         count = min(chunk, total - first)
         answer = start_log_stream(client, source, first, count, hz)
         if answer is None:
-            raise IOError("the device refused to stream its %s log" % name)
+            exc_cls = LogStreamUnsupported if not header_written else IOError
+            raise exc_cls("the device refused to stream its %s log" % name)
         _, _, sent, rate = answer
         if rate == 0 or sent == 0:
-            raise IOError("the device accepted no stream for the %s log "
+            exc_cls = LogStreamUnsupported if not header_written else IOError
+            raise exc_cls("the device accepted no stream for the %s log "
                           "(asked for %u records at %u Hz)"
                           % (name, count, hz))
+        if not header_written:
+            write(header)
+            header_written = True
         while True:
             status, _, index, record = next_log_frame(client)
             if status == LOG_STREAM_DONE:
@@ -2361,9 +2374,13 @@ def main():
     elif args.command == "log":
         source = LOG_SOURCES[args.source]
         try:
-            pull = (lambda write: fetch_log_streamed(client, write, source))
-            if args.pull:
-                pull = lambda write: (fetch_log(client, write, source), 0)
+            def pull(write):
+                if args.pull:
+                    return (fetch_log(client, write, source), 0)
+                try:
+                    return fetch_log_streamed(client, write, source)
+                except LogStreamUnsupported:
+                    return (fetch_log(client, write, source), 0)
             if args.args:
                 with open(args.args[0], "w") as handle:
                     count, holes = pull(handle.write)

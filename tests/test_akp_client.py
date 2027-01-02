@@ -342,6 +342,29 @@ def test_codec_cli_log_defaults_to_streaming_and_pull_uses_round_trips(
     assert calls == ["stream:0", "pull:0"]
 
 
+def test_codec_cli_log_falls_back_to_pull_when_streaming_is_unsupported(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+
+    def fake_stream(_client, _write, source=0):
+        calls.append(f"stream:{source}")
+        raise codec.LogStreamUnsupported("no stream on serial console")
+
+    def fake_pull(_client, write, source=0):
+        calls.append(f"pull:{source}")
+        write("pull\n")
+        return 1
+
+    monkeypatch.setattr(codec, "open_client", lambda _args: object())
+    monkeypatch.setattr(codec, "fetch_log_streamed", fake_stream)
+    monkeypatch.setattr(codec, "fetch_log", fake_pull)
+
+    monkeypatch.setattr("sys.argv", ["akproto", "log"])
+    assert codec.main() == 0
+    assert calls == ["stream:0", "pull:0"]
+
+
 def test_configurator_pull_log_handles_absent_columns_from_v4_records() -> None:
     from aerial_kit.comms.akp.config_cli import Configurator
 
