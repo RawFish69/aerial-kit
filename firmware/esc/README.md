@@ -3,10 +3,10 @@
 Six-step sensorless firmware core for a brushless ESC, in C11.
 
 **This is simulated only. It has never driven a motor and has no board
-target.** No microcontroller or power stage has been chosen, there is no
-register code, and nothing here can be flashed. Passing tests say the logic
-behaves against the model in `tests/rig.c`, not that it is safe on hardware or
-ready to fly.
+target.** No power stage or pinout has been chosen, and nothing here can be
+flashed. Passing tests say the logic and register sequences behave against the
+host models in `tests/rig.c` and `tests/test_stm32_regs.c`, not that it is safe
+on hardware or ready to fly.
 
 ```sh
 make -C firmware/esc test            # host tests, warnings are errors
@@ -28,12 +28,19 @@ make -C firmware/esc insn-count      # instructions per entry point, under QEMU
   `include/ak_esc_port_g071.h`, `src/ak_esc_port.c`: freestanding, CMSIS-free
   target port contracts and NVIC/timer/ADC/PWM profiles for `STM32G431` and
   `STM32G071`.
+- `include/ak_esc_stm32_regs.h`, `include/ak_esc_stm32.h`,
+  `src/ak_esc_stm32.c`: freestanding, CMSIS-free register-level HAL scaffolding
+  for `TIM1` (complementary PWM, dead-time, `BKIN`/`BKIN2` `MOE` shutdown,
+  `TRGO2` ADC trigger, `OC5` blanking), `TIM2` (1 MHz one-shot), `COMP`
+  (mux/blanking/polarity), `ADC1` (external `TIM1_TRGO2` trigger + DMA), and
+  `TIM3`+`DMA1`+`DMAMUX1` DShot capture/reply wired to `ak_esc_mailbox`.
 - `src/ak_esc.c`: arming, alignment, start, sensorless commutation, duty ramps,
   current limiting, desync and stall handling, protections.
 - `src/ak_esc_dshot.c`: DShot150/300/600 decoding and bidirectional replies
   (eRPM and extended telemetry), checked against the flight controller's own
   decoder in `../src/core/flight/`.
-- `tests/`: a three-phase motor and inverter model that runs the real core.
+- `tests/`: a three-phase motor and inverter model (`rig.c`) plus memory-mapped
+  `STM32G431`/`STM32G071` register mock tests (`test_stm32_regs.c`).
 - [`docs/design.md`](docs/design.md): state machine, timing, safety behaviour,
   MCU requirements and what comes later.
 
