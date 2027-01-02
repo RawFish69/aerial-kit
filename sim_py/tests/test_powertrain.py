@@ -171,18 +171,19 @@ def _hold(b, thrusts, steps, dt=0.01):
 @unittest.skipUnless(HAVE_MUJOCO, "needs mujoco")
 class TestInMujoco(unittest.TestCase):
     def test_default_trajectory_is_unchanged(self) -> None:
-        # Recorded from main at 5265f5a, before the powertrain option existed.
+        # Recorded after aligning fpv_quad_5in.yaml to the AK Q5 Mk1 CAD manifest
+        # (powertrain disabled by default).
         b = _backend()
         h = b.spec.hover_thrusts()
         for k in range(100):
             _hold(b, h * np.array([1.6, 1.62, 1.6, 1.58]) if k < 50 else h, 1)
         s, r = b.state(), b.rotor_state()
-        np.testing.assert_allclose(s.position, [0.017101243448, 0.852087491869, 4.860248365618], atol=1e-6)
-        np.testing.assert_allclose(s.velocity, [0.086429496844, 2.837827758292, 1.868424338261], atol=1e-6)
+        np.testing.assert_allclose(s.position, [0.032412126894, 1.302440257859, 4.659640381303], atol=1e-6)
+        np.testing.assert_allclose(s.velocity, [0.161342288076, 4.187554281289, 0.899024774913], atol=1e-6)
         np.testing.assert_allclose(
-            s.attitude_quat, [0.926283036365, -0.37551619654, 0.007245789532, -0.030574846061], atol=1e-6)
-        self.assertAlmostEqual(r["battery_v"], 25.09726458556903, places=6)
-        self.assertAlmostEqual(r["battery_soc"], 0.9985457759305574, places=9)
+            s.attitude_quat, [0.818764778593, -0.572673943777, 0.013513826116, -0.038550848998], atol=1e-6)
+        self.assertAlmostEqual(r["battery_v"], 25.099366000874344, places=6)
+        self.assertAlmostEqual(r["battery_soc"], 0.998783759317895, places=9)
         self.assertIsNone(b.powertrain)
         self.assertNotIn("motor_rpm", r)
 

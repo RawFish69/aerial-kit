@@ -1,6 +1,6 @@
-# 5-inch FPV freestyle quad -- single source of truth.
+# 5-inch FPV quad (AK Q5 Mk1) -- single source of truth.
 # Frame: body FLU (x forward, y left, z up), origin at the composite CG.
-# Research defaults for a typical 6S 5" build; nothing here is measured.
+# Mass, inertia, rotor hubs, prop diameter, and camera pose from AK Q5 Mk1 CAD manifest.
 
 schema_version: 1
 name: fpv_quad_5in
@@ -8,16 +8,16 @@ role: fpv
 style: fpv_x
 
 mass_properties:
-  total_mass_kg: 0.65          # with a 6S 1100 mAh pack
-  inertia_kg_m2: [0.0024, 0.0028, 0.0046]
+  total_mass_kg: 0.6432        # CAD-derived with a 6S 1300 mAh pack
+  inertia_kg_m2: [0.002161, 0.002083, 0.003795]
   cg_m: [0.0, 0.0, 0.0]
 
 # Firmware / Betaflight quad-X order and "props-in" spin (seen from above).
 rotors:
-  - {name: rear_right,  position_m: [-0.088, -0.080, 0.012], spin: cw}
-  - {name: front_right, position_m: [ 0.088, -0.080, 0.012], spin: ccw}
-  - {name: rear_left,   position_m: [-0.088,  0.080, 0.012], spin: ccw}
-  - {name: front_left,  position_m: [ 0.088,  0.080, 0.012], spin: cw}
+  - {name: rear_right,  position_m: [-0.07313, -0.086, 0.00269], spin: cw}
+  - {name: front_right, position_m: [ 0.06887, -0.112, 0.00269], spin: ccw}
+  - {name: rear_left,   position_m: [-0.07313,  0.086, 0.00269], spin: ccw}
+  - {name: front_left,  position_m: [ 0.06887,  0.112, 0.00269], spin: cw}
 
 propulsion:
   max_thrust_n: 14.0           # ~1.4 kgf per motor (2207-class on 6S); TWR ~8.8
@@ -31,7 +31,7 @@ propulsion:
   ground_effect: true          # Cheeseman-Bennett, by rotor hub height
 
 prop:
-  diameter_m: 0.130            # 5.1"
+  diameter_m: 0.12954          # 5.1"
   blades: 3
   root_pitch_deg: 32.0
   tip_pitch_deg: 14.0
@@ -78,16 +78,16 @@ geometry:
 
 camera:
   name: fpv
-  position_m: [0.062, 0.0, 0.020]
-  uptilt_deg: 30.0
-  fovy_deg: 110.0
+  position_m: [0.09687, 0.0, -0.00581]
+  uptilt_deg: 25.0
+  fovy_deg: 90.0
 
 battery:
-  # 6S 1100 mAh LiPo. Research defaults: linear OCV between cell_empty_v and
+  # 6S 1300 mAh LiPo. Research defaults: linear OCV between cell_empty_v and
   # cell_full_v, lumped internal resistance, momentum-theory rotor power.
   # max_thrust_n above is the thrust at full-charge open-circuit voltage.
   cells: 6
-  capacity_mah: 1100
+  capacity_mah: 1300
   internal_resistance_ohm: 0.025
   cell_full_v: 4.2
   cell_empty_v: 3.5

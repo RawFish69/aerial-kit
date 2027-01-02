@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
-  "name": "dc5",
-  "description": "5-inch Deadcat FPV quadrotor frame (split interlocking 5mm carbon arms, CNC gunmetal O4 Pro camera cage, burnt-orange TPU tail pod & skids, 2207 motors, 5.1\" tri-blade props, 6S 1300mAh LiPo).",
+  "name": "ak_q5_mk1",
+  "description": "AK Q5 Mk1 5-inch FPV quadrotor frame (split 5mm carbon arms, CNC gunmetal O4 Pro camera cage, burnt-orange support-free TPU tail pod, nose bow & skids, 2207 motors, 5.1\" tri-blade props, 6S 1300mAh LiPo).",
   "frame_convention": "FLU (+X forward, +Y left, +Z up), metres, origin at composite CG",
   "mesh_frame": "vehicle_cg_flu_m",
   "mass_properties": {
-    "total_mass_kg": 0.652,
+    "total_mass_kg": 0.6432,
     "inertia_kg_m2": [
-      0.002002,
-      0.001809,
-      0.003393
+      0.002161,
+      0.002083,
+      0.003795
     ],
     "cg_m": [
       0.0,
@@ -17,45 +17,45 @@
       0.0
     ],
     "cg_cad_mm": [
-      -4.491,
+      -4.873,
       0.0,
-      27.942
+      27.814
     ]
   },
   "rotors": [
     {
       "name": "rear_right",
       "position_m": [
-        -0.07351,
+        -0.07313,
         -0.086,
-        0.00256
+        0.00269
       ],
       "spin": "cw"
     },
     {
       "name": "front_right",
       "position_m": [
-        0.06849,
+        0.06887,
         -0.112,
-        0.00256
+        0.00269
       ],
       "spin": "ccw"
     },
     {
       "name": "rear_left",
       "position_m": [
-        -0.07351,
+        -0.07313,
         0.086,
-        0.00256
+        0.00269
       ],
       "spin": "ccw"
     },
     {
       "name": "front_left",
       "position_m": [
-        0.06849,
+        0.06887,
         0.112,
-        0.00256
+        0.00269
       ],
       "spin": "cw"
     }
@@ -69,9 +69,9 @@
   "camera": {
     "name": "fpv",
     "position_m": [
-      0.09649,
+      0.09687,
       0.0,
-      -0.00844
+      -0.00581
     ],
     "uptilt_deg": 25.0,
     "fov_h_deg": 132.0,
@@ -79,19 +79,19 @@
   },
   "bounding_box_m": {
     "min": [
-      -0.13738,
+      -0.13265,
       -0.15082,
-      -0.03074
+      -0.03061
     ],
     "max": [
-      0.12386,
+      0.12425,
       0.15082,
-      0.03841
+      0.05043
     ],
     "size": [
-      0.26124,
+      0.2569,
       0.30164,
-      0.06915
+      0.08104
     ]
   },
   "clearances": {
@@ -99,16 +99,21 @@
     "tip_gap_front_lat_mm": 94.46,
     "tip_gap_rear_lat_mm": 42.46,
     "tip_gap_front_rear_mm": 14.82,
-    "max_cg_to_tip_reach_mm": 196.05,
+    "max_cg_to_tip_reach_mm": 196.25,
+    "min_prop_to_battery_xy_mm": 13.13,
+    "prop_to_top_plate_z_mm": -2.5,
+    "prop_to_battery_z_mm": 0.5,
+    "min_prop_to_standoff_xy_mm": 6.46,
+    "min_prop_to_vtx_xy_mm": 5.74,
     "fpv_props_in_view_points": 0,
-    "fpv_min_prop_horiz_angle_deg": 68.25
+    "fpv_min_prop_horiz_angle_deg": 68.86
   },
   "parts": [
     {
       "name": "carbon_matte",
       "body": "body",
       "material": "carbon_matte",
-      "faces": 6868
+      "faces": 9260
     },
     {
       "name": "copper_coil",
@@ -126,7 +131,7 @@
       "name": "gunmetal_cnc",
       "body": "body",
       "material": "gunmetal_cnc",
-      "faces": 2328
+      "faces": 4272
     },
     {
       "name": "lens_glass",
@@ -150,25 +155,25 @@
       "name": "steel_hardware",
       "body": "body",
       "material": "steel_hardware",
-      "faces": 1572
+      "faces": 2652
     },
     {
-      "name": "strap_orange",
+      "name": "strap_black",
       "body": "body",
-      "material": "strap_orange",
+      "material": "strap_black",
       "faces": 384
     },
     {
       "name": "tpu_dark",
       "body": "body",
       "material": "tpu_dark",
-      "faces": 608
+      "faces": 1760
     },
     {
       "name": "tpu_orange",
       "body": "body",
       "material": "tpu_orange",
-      "faces": 4252
+      "faces": 19858
     },
     {
       "name": "vtx_silver",
@@ -186,7 +191,7 @@
       "name": "front_left_rotor_gunmetal_cnc",
       "body": "front_left_rotor",
       "material": "gunmetal_cnc",
-      "faces": 1340
+      "faces": 1524
     },
     {
       "name": "front_left_rotor_prop_smoke",
@@ -207,16 +212,10 @@
       "faces": 96
     },
     {
-      "name": "front_left_rotor_tpu_orange",
-      "body": "front_left_rotor",
-      "material": "tpu_orange",
-      "faces": 184
-    },
-    {
       "name": "front_right_rotor_gunmetal_cnc",
       "body": "front_right_rotor",
       "material": "gunmetal_cnc",
-      "faces": 1366
+      "faces": 1550
     },
     {
       "name": "front_right_rotor_prop_smoke",
@@ -237,16 +236,10 @@
       "faces": 96
     },
     {
-      "name": "front_right_rotor_tpu_orange",
-      "body": "front_right_rotor",
-      "material": "tpu_orange",
-      "faces": 184
-    },
-    {
       "name": "rear_left_rotor_gunmetal_cnc",
       "body": "rear_left_rotor",
       "material": "gunmetal_cnc",
-      "faces": 1384
+      "faces": 1568
     },
     {
       "name": "rear_left_rotor_prop_smoke",
@@ -267,16 +260,10 @@
       "faces": 96
     },
     {
-      "name": "rear_left_rotor_tpu_orange",
-      "body": "rear_left_rotor",
-      "material": "tpu_orange",
-      "faces": 184
-    },
-    {
       "name": "rear_right_rotor_gunmetal_cnc",
       "body": "rear_right_rotor",
       "material": "gunmetal_cnc",
-      "faces": 1344
+      "faces": 1528
     },
     {
       "name": "rear_right_rotor_prop_smoke",
@@ -295,12 +282,6 @@
       "body": "rear_right_rotor",
       "material": "rotor_disc",
       "faces": 96
-    },
-    {
-      "name": "rear_right_rotor_tpu_orange",
-      "body": "rear_right_rotor",
-      "material": "tpu_orange",
-      "faces": 184
     }
   ],
   "materials": {
@@ -388,10 +369,10 @@
     },
     "prop_tip": {
       "rgba": [
-        0.98,
-        0.36,
-        0.1,
-        0.96
+        0.49,
+        0.52,
+        0.56,
+        0.92
       ],
       "specular": 0.6,
       "shininess": 0.65
@@ -416,7 +397,7 @@
       "specular": 0.85,
       "shininess": 0.85
     },
-    "strap_orange": {
+    "strap_black": {
       "rgba": [
         1.0,
         1.0,
@@ -474,8 +455,8 @@
     "strap_weave"
   ],
   "obj_bundle": {
-    "obj": "dc5_flu.obj",
-    "mtl": "dc5_flu.mtl"
+    "obj": "ak_q5_mk1_flu.obj",
+    "mtl": "ak_q5_mk1_flu.mtl"
   },
-  "license": "Simulation meshes, textures, and manifest approved for AerialKit integration under the user's AerialKit license. Raw CAD sources (.sc/.step/printable STLs) remain private in /media/data/CAD/SC_Projects/Multirotors/dc5/."
+  "license": "Simulation meshes, textures, and manifest approved for AerialKit integration under the user's AerialKit license. Raw CAD sources (.sc/.step/printable STLs) remain private in /media/data/CAD/SC_Projects/Multirotors/ak_q5_mk1/."
 }

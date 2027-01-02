@@ -38,7 +38,7 @@ from aerial_kit.airframes.twin_wing.geometry import Mesh
 REPO = Path(__file__).resolve().parents[2]
 
 QUAD_REPO_BUNDLE = REPO / "assets" / "meshes" / "dc5"
-QUAD_CAD_BUNDLE = Path("/media/data/CAD/SC_Projects/Multirotors/dc5/sim_export")
+QUAD_CAD_BUNDLE = Path("/media/data/CAD/SC_Projects/Multirotors/ak_q5_mk1/sim_export")
 
 
 def resolve_cad_bundle(override: Path | str | None = None) -> Path | None:
@@ -150,10 +150,13 @@ def _load_from_manifest(folder: Path, airframe: str = "fpv_quad_5in") -> tuple[l
         'contype="0" conaffinity="0" group="1"/>'
         for pname, pmat in geoms.get("body", [])
     )
+    mp = manifest.get("mass_properties", {})
+    body_mass = float(mp.get("total_mass_kg", spec.total_mass_kg))
+    body_inertia = mp.get("inertia_kg_m2", spec.inertia_diag)
     body_xml = (
         '  <body name="body">\n'
         '    <freejoint name="root"/>\n'
-        '    <inertial pos="0 0 0" mass="0.65" diaginertia="0.0024 0.0028 0.0046"/>\n'
+        f'    <inertial pos="0 0 0" mass="{body_mass:.6g}" diaginertia="{_f(body_inertia)}"/>\n'
         f'    {fixed}\n'
         + "\n".join(children)
         + "\n  </body>"
@@ -346,7 +349,7 @@ def _build_sculpted_quad(airframe: str = "fpv_quad_5in") -> tuple[list[str], str
     body_xml = (
         '  <body name="body">\n'
         '    <freejoint name="root"/>\n'
-        '    <inertial pos="0 0 0" mass="0.65" diaginertia="0.0024 0.0028 0.0046"/>\n'
+        f'    <inertial pos="0 0 0" mass="{spec.total_mass_kg:.6g}" diaginertia="{_f(spec.inertia_diag)}"/>\n'
         f'    {fixed}\n'
         + "\n".join(children)
         + "\n  </body>"

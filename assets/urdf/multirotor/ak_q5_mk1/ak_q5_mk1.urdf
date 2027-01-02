@@ -4,8 +4,8 @@
     AK Q5 Mk1 — 5-inch deadcat FPV quadrotor (AerialKit).
     Frame: ROS REP-103 body FLU (+X forward, +Y left, +Z up), metres.
     Composite CG is at the base_link origin (0, 0, 0):
-      total mass: 0.652 kg
-      inertia diag (kg*m^2): [0.002002 0.001809 0.003393]
+      total mass: 0.6432 kg
+      inertia diag (kg*m^2): [0.002161 0.002083 0.003795]
     Geometry, composite mass/inertia, deadcat rotor hubs, and 25 deg FPV
     camera come from assets/meshes/dc5/manifest.json; rotor mass (0.012 kg),
     physical rotor inertia (8e-6 kg*m^2), and bearing damping come from
@@ -17,9 +17,9 @@
 
   <link name="base_link">
     <inertial>
-      <origin xyz="0.000199 0 -0.000203" rpy="0 0 0"/>
-      <mass value="0.604"/>
-      <inertia ixx="0.0015070964" ixy="0" ixz="-3.329397e-07" iyy="0.001550362" iyz="0" izz="0.0026401456"/>
+      <origin xyz="0.000172 0 -0.000217" rpy="0 0 0"/>
+      <mass value="0.5952"/>
+      <inertia ixx="0.0016660607" ixy="0" ixz="-2.9720508e-07" iyy="0.0018244173" iyz="0" izz="0.0030422367"/>
     </inertial>
     <visual name="base_link_visual">
       <origin xyz="0 0 0" rpy="0 0 0"/>
@@ -127,7 +127,7 @@
   <joint name="rear_right_rotor_joint" type="continuous">
     <parent link="base_link"/>
     <child link="rear_right_rotor"/>
-    <origin xyz="-0.07351 -0.086 0.00256" rpy="0 0 0"/>
+    <origin xyz="-0.07313 -0.086 0.00269" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
     <dynamics damping="1e-07" friction="0"/>
   </joint>
@@ -135,7 +135,7 @@
   <joint name="front_right_rotor_joint" type="continuous">
     <parent link="base_link"/>
     <child link="front_right_rotor"/>
-    <origin xyz="0.06849 -0.112 0.00256" rpy="0 0 0"/>
+    <origin xyz="0.06887 -0.112 0.00269" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
     <dynamics damping="1e-07" friction="0"/>
   </joint>
@@ -143,7 +143,7 @@
   <joint name="rear_left_rotor_joint" type="continuous">
     <parent link="base_link"/>
     <child link="rear_left_rotor"/>
-    <origin xyz="-0.07351 0.086 0.00256" rpy="0 0 0"/>
+    <origin xyz="-0.07313 0.086 0.00269" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
     <dynamics damping="1e-07" friction="0"/>
   </joint>
@@ -151,7 +151,7 @@
   <joint name="front_left_rotor_joint" type="continuous">
     <parent link="base_link"/>
     <child link="front_left_rotor"/>
-    <origin xyz="0.06849 0.112 0.00256" rpy="0 0 0"/>
+    <origin xyz="0.06887 0.112 0.00269" rpy="0 0 0"/>
     <axis xyz="0 0 1"/>
     <dynamics damping="1e-07" friction="0"/>
   </joint>
@@ -159,6 +159,6 @@
   <joint name="camera_joint" type="fixed">
     <parent link="base_link"/>
     <child link="camera_link"/>
-    <origin xyz="0.09649 0 -0.00844" rpy="0 -0.436332 0"/>
+    <origin xyz="0.09687 0 -0.00581" rpy="0 -0.436332 0"/>
   </joint>
 </robot>
