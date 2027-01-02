@@ -161,6 +161,48 @@ describe('AttitudeView HUD and theme palettes', () => {
       expect(btn).toHaveAttribute('title', 'Disarm the board first');
     }
   });
+
+  it('updates horizon, readouts, viewport tools, and heading lock controls from live attitude', async () => {
+    const user = userEvent.setup();
+    const { container, rerender } = render(
+      <AttitudeView live={makeLive({ status: null })} airframe={0} onWatch={vi.fn()} />,
+    );
+
+    expect(screen.getByRole('img', { name: /3D view of the airframe/ })).toBeInTheDocument();
+    expect(container.querySelector('.viewport-hint')).toHaveTextContent('Drag to rotate');
+    expect(screen.getByRole('button', { name: 'Zero heading' })).toBeDisabled();
+    expect(screen.getByRole('figure', { name: 'Horizon: roll 0 degrees, pitch 0 degrees, heading 0' })).toBeInTheDocument();
+    expect(container.querySelector('.att-trace canvas')).not.toBeNull();
+
+    rerender(
+      <AttitudeView
+        live={makeLive({ status: makeStatus({ rollDeg: 15.2, pitchDeg: -6.8, yawDeg: 120 }) })}
+        airframe={0}
+        onWatch={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole('figure', { name: 'Horizon: roll 15 degrees, pitch -7 degrees, heading 120' })).toBeInTheDocument();
+    expect(screen.getByText('15.2')).toBeInTheDocument();
+    expect(screen.getByText('-6.8')).toBeInTheDocument();
+    expect(screen.getByText('120.0')).toBeInTheDocument();
+
+    const zeroBtn = screen.getByRole('button', { name: 'Zero heading' });
+    expect(zeroBtn).toBeEnabled();
+    await user.click(zeroBtn);
+    expect(screen.getByText('0.0')).toBeInTheDocument();
+    expect(screen.getByRole('figure', { name: 'Horizon: roll 15 degrees, pitch -7 degrees, heading 0' })).toBeInTheDocument();
+
+    const hideBtn = screen.getByRole('button', { name: 'Hide heading' });
+    expect(hideBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(hideBtn);
+    expect(screen.getByRole('button', { name: 'Showing roll and pitch only' })).toHaveAttribute('aria-pressed', 'true');
+
+    const spinBtn = screen.getByRole('button', { name: 'Spin props' });
+    expect(spinBtn).toHaveAttribute('aria-pressed', 'false');
+    await user.click(spinBtn);
+    expect(spinBtn).toHaveAttribute('aria-pressed', 'true');
+  });
 });
 
 describe('Demo airframe preview switcher isolation and consistency', () => {
@@ -243,6 +285,28 @@ describe('Demo airframe preview switcher isolation and consistency', () => {
       expect(document.querySelector('.viewport-model')).toHaveTextContent('Quad X');
     });
     expect(screen.getByRole('button', { name: 'AK Q5 Mk1' })).toHaveAttribute('aria-pressed', 'true');
+  }, 20000);
+
+  it('locks the Demo airframe switcher while the Demo board is armed', async () => {
+    const user = userEvent.setup();
+    const board = makeBoard();
+    const transport = new LinkTransport(new BoardLink(board));
+    render(<App simulation={{ demo: () => transport }} />);
+
+    await user.click(screen.getByRole('button', { name: 'Open demo' }));
+    const switcher = await screen.findByRole('group', { name: 'Demo airframe preview' });
+    await waitFor(() => {
+      expect(within(switcher).getByRole('button', { name: 'AK Q5 Mk1' })).not.toBeDisabled();
+    });
+
+    board.setArmed(true);
+    await waitFor(() => {
+      expect(within(switcher).getByRole('button', { name: 'AK W2 Mk1' })).toBeDisabled();
+    }, { timeout: 5000 });
+    expect(within(switcher).getByRole('button', { name: 'AK Q5 Mk1' })).toHaveAttribute('aria-pressed', 'true');
+    expect(within(switcher).getByRole('button', { name: 'AK W1 Mk1' })).toBeDisabled();
+    expect(within(switcher).getByRole('button', { name: 'AK W2 Mk1' }).getAttribute('title')).toMatch(/armed/i);
+    expect(document.querySelector('.topbar .armed')).toHaveClass('is-armed');
   }, 20000);
 
   it('hides the Demo airframe switcher on real AerialKit boards', async () => {
