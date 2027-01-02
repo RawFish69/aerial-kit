@@ -490,3 +490,107 @@ def test_bad_min_snap_config_is_rejected():
         TrackerConfig(reference="min_snap", min_snap_accel_mps2=0.0)
     with pytest.raises(ValueError):
         TrackerConfig(reference="min_snap", min_snap_slow_error_m=2.0, min_snap_stop_error_m=1.0)
+
+
+def test_helpers_and_core_guard_non_finite_and_degenerate_inputs():
+    from uav_control.tracking_core import compute_tracker_twist, yaw_from_quat
+
+    with pytest.raises(ValueError):
+        clamp_velocity(np.array([float("nan"), 0.0, 0.0]), 2.0, 1.0)
+    with pytest.raises(ValueError):
+        clamp_velocity(np.array([1.0, 0.0, 0.0]), -1.0, 1.0)
+    with pytest.raises(ValueError):
+        wrap_angle(float("inf"))
+    with pytest.raises(ValueError):
+        heading_for_velocity(float("nan"), 1.0)
+    with pytest.raises(ValueError):
+        world_to_body(np.zeros(3), 0.0, nose_axis="-z", lateral=False)
+    with pytest.raises(ValueError):
+        world_to_body(np.array([float("inf"), 0.0, 0.0]), 0.0)
+
+    assert yaw_from_quat(0.0, 0.0, 0.0, 0.0) is None
+    assert yaw_from_quat(float("nan"), 0.0, 0.0, 1.0) is None
+    assert yaw_from_quat(0.0, 0.0, 0.0, 2.0) == pytest.approx(0.0)
+
+    v, wz = compute_tracker_twist(
+        np.array([float("nan"), 0.0, 0.0]),
+        np.array([1.0, 0.0]),
+        0.0,
+        command_frame="body",
+        nose_axis="+y",
+        body_lateral_enabled=False,
+        heading_control_enabled=True,
+        yaw_kp=1.5,
+        max_yaw_rate_rps=1.2,
+        heading_min_distance_m=0.3,
+        yaw_alignment_min_speed_scale=0.1,
+    )
+    np.testing.assert_array_equal(v, np.zeros(3))
+    assert wz == 0.0
+
+    # Degenerate and non-finite markers are skipped.
+    assert obstacles_from_markers([
+        _marker(3, (float("nan"), 0.0, 1.0), (1.0, 1.0, 2.0)),
+        _marker(3, (1.0, 1.0, 1.0), (0.0, 0.0, 2.0)),
+        _marker(1, (1.0, 1.0, 1.0), (1.0, -1.0, 1.0)),
+        _marker(2, (1.0, 1.0, 1.0), (0.0, 0.0, 0.0)),
+    ]) == []
+
+    with pytest.raises(ValueError, match="finite"):
+        parse_sphere_obstacles([0.0, 0.0, float("nan"), 1.0])
+    with pytest.raises(ValueError, match="positive"):
+        parse_sphere_obstacles([0.0, 0.0, 0.0, 0.0])
+
+    core = TrackingCore(TrackerConfig())
+    with pytest.raises(ValueError):
+        core.load_mission([wp(float("nan"), 0.0, 1.0)], np.zeros(3))
+    with pytest.raises(ValueError):
+        core.load_mission([wp(1.0, 0.0, 1.0)], np.array([float("inf"), 0.0, 0.0]))
+    core.load_mission([wp(5.0, 0.0, 1.0)], np.zeros(3))
+    with pytest.raises(ValueError):
+        core.step(float("nan"), np.zeros(3), np.zeros(3))
+    with pytest.raises(ValueError):
+        core.step(0.1, np.array([1.0, float("inf"), 0.0]), np.zeros(3))
+    with pytest.raises(ValueError):
+        core.nearby_obstacles(np.array([0.0, float("nan"), 0.0]))
+
+
+def test_teleop_controllers_guard_non_finite_inputs():
+    from uav_control.fixed_wing_teleop_node import (
+        KeyRepeatFilter,
+        TeleopController,
+        TeleopOutput,
+        actuator_message,
+        tuning_from_trim,
+    )
+    from uav_control.multirotor_teleop_node import (
+        MultirotorTeleopController,
+        MultirotorTeleopOutput,
+        manual_message,
+    )
+
+    with pytest.raises(ValueError):
+        tuning_from_trim(float("nan"), 0.0)
+    with pytest.raises(ValueError):
+        tuning_from_trim(1.0, 0.0, throttle_range_n=-1.0)
+    with pytest.raises(ValueError):
+        KeyRepeatFilter(lambda d, cb: None, lambda h: None, delay_s=-0.1)
+    fw = TeleopController(tuning_from_trim(1.0, 0.0))
+    with pytest.raises(ValueError):
+        fw.set_focused(False, float("nan"))
+    with pytest.raises(ValueError):
+        fw.update(float("inf"))
+    with pytest.raises(ValueError):
+        actuator_message(NS, TeleopOutput(True, np.array([1.0, float("nan"), 0.0, 0.0]), False, True), 1)
+
+    with pytest.raises(ValueError):
+        MultirotorTeleopController(throttle_step=float("nan"))
+    with pytest.raises(ValueError):
+        MultirotorTeleopController(acro_throttle_step=0.0)
+    with pytest.raises(ValueError):
+        MultirotorTeleopController(unfocused_disarm_sec=-1.0)
+    mr = MultirotorTeleopController()
+    with pytest.raises(ValueError):
+        mr.update(float("nan"))
+    with pytest.raises(ValueError):
+        manual_message(NS, MultirotorTeleopOutput(True, "angle", float("inf"), 0.0, 0.0, 0.5, False, True), 1)

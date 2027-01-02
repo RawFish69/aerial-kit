@@ -252,16 +252,38 @@ def build_controller(cfg: TrackerConfig, obstacles: Sequence = ()):
 
 def clamp_velocity(v: np.ndarray, max_xy: float, max_z: float) -> np.ndarray:
     """Clamp the xy norm and |z| separately (direction in xy is preserved)."""
-    out = np.asarray(v, dtype=float).copy()
+    out = np.asarray(v, dtype=float).reshape(3).copy()
+    if not np.all(np.isfinite(out)):
+        raise ValueError("velocity must be finite")
+    if isinstance(max_xy, bool) or not (math.isfinite(max_xy) and float(max_xy) >= 0.0):
+        raise ValueError(f"max_xy must be finite and non-negative, got {max_xy!r}")
+    if isinstance(max_z, bool) or not (math.isfinite(max_z) and float(max_z) >= 0.0):
+        raise ValueError(f"max_z must be finite and non-negative, got {max_z!r}")
     xy = math.hypot(out[0], out[1])
-    if xy > max_xy:
-        out[:2] *= max_xy / xy
-    out[2] = min(max(out[2], -max_z), max_z)
+    if xy > float(max_xy) and xy > 0.0:
+        out[:2] *= float(max_xy) / xy
+    out[2] = min(max(out[2], -float(max_z)), float(max_z))
     return out
 
 
 def wrap_angle(a: float) -> float:
-    return math.atan2(math.sin(a), math.cos(a))
+    val = float(a)
+    if not math.isfinite(val):
+        raise ValueError(f"angle must be finite, got {a!r}")
+    return math.atan2(math.sin(val), math.cos(val))
+
+
+def yaw_from_quat(x: float, y: float, z: float, w: float) -> Optional[float]:
+    """Extract yaw [rad] from quaternion ``(x, y, z, w)``; ``None`` if invalid."""
+    vals = (float(x), float(y), float(z), float(w))
+    if not all(math.isfinite(v) for v in vals):
+        return None
+    qx, qy, qz, qw = vals
+    norm = math.sqrt(qx * qx + qy * qy + qz * qz + qw * qw)
+    if not math.isfinite(norm) or norm < 1e-6:
+        return None
+    qx, qy, qz, qw = qx / norm, qy / norm, qz / norm, qw / norm
+    return math.atan2(2.0 * (qw * qz + qx * qy), 1.0 - 2.0 * (qy * qy + qz * qz))
 
 
 def heading_for_velocity(vx: float, vy: float, nose_axis: str = "+y") -> float:
@@ -272,10 +294,13 @@ def heading_for_velocity(vx: float, vy: float, nose_axis: str = "+y") -> float:
     ``(-sin psi, cos psi)`` and the yaw that faces ``(vx, vy)`` is
     ``atan2(-vx, vy)``. A conventional body +X nose gives ``atan2(vy, vx)``.
     """
+    vxf, vyf = float(vx), float(vy)
+    if not (math.isfinite(vxf) and math.isfinite(vyf)):
+        raise ValueError("heading_for_velocity inputs must be finite")
     if nose_axis == "+x":
-        return math.atan2(vy, vx)
+        return math.atan2(vyf, vxf)
     if nose_axis == "+y":
-        return math.atan2(-vx, vy)
+        return math.atan2(-vxf, vyf)
     raise ValueError("nose_axis must be '+x' or '+y'")
 
 
@@ -286,15 +311,63 @@ def world_to_body(v: np.ndarray, yaw: float, nose_axis: str = "+y", lateral: boo
     nose-axis component kept - the behaviour ``mission_executor_node`` uses for
     the Gazebo velocity controller, which tracks forward speed and yaw rate.
     """
-    c, s = math.cos(yaw), math.sin(yaw)
-    bx = c * v[0] + s * v[1]  # body +X in world: (cos, sin)
-    by = -s * v[0] + c * v[1]  # body +Y in world: (-sin, cos)
+    if nose_axis not in ("+x", "+y"):
+        raise ValueError("nose_axis must be '+x' or '+y'")
+    vec = np.asarray(v, dtype=float).reshape(3)
+    yaw_f = float(yaw)
+    if not (np.all(np.isfinite(vec)) and math.isfinite(yaw_f)):
+        raise ValueError("world_to_body inputs must be finite")
+    c, s = math.cos(yaw_f), math.sin(yaw_f)
+    bx = c * vec[0] + s * vec[1]  # body +X in world: (cos, sin)
+    by = -s * vec[0] + c * vec[1]  # body +Y in world: (-sin, cos)
     if not lateral:
         if nose_axis == "+y":
             bx = 0.0
         else:
             by = 0.0
-    return np.array([bx, by, float(v[2])])
+    return np.array([bx, by, float(vec[2])])
+
+
+def compute_tracker_twist(
+    velocity_world: np.ndarray,
+    planned_displacement_xy: np.ndarray,
+    yaw: Optional[float],
+    *,
+    command_frame: str,
+    nose_axis: str,
+    body_lateral_enabled: bool,
+    heading_control_enabled: bool,
+    yaw_kp: float,
+    max_yaw_rate_rps: float,
+    heading_min_distance_m: float,
+    yaw_alignment_min_speed_scale: float,
+) -> tuple[np.ndarray, float]:
+    """Convert tracker world velocity & planned displacement to ``(linear, yaw_rate)``.
+
+    Returns zero velocity and zero yaw rate when inputs are non-finite.
+    """
+    v = np.asarray(velocity_world, dtype=float).reshape(3).copy()
+    disp = np.asarray(planned_displacement_xy, dtype=float).reshape(2)
+    yaw_f = None if yaw is None else float(yaw)
+    if not (np.all(np.isfinite(v)) and np.all(np.isfinite(disp))):
+        return np.zeros(3), 0.0
+    if yaw_f is not None and not math.isfinite(yaw_f):
+        yaw_f = None
+    frame = str(command_frame).strip().lower()
+    if nose_axis not in ("+x", "+y"):
+        raise ValueError("nose_axis must be '+x' or '+y'")
+    dx, dy = float(disp[0]), float(disp[1])
+    yaw_rate = 0.0
+    if heading_control_enabled and yaw_f is not None and math.hypot(dx, dy) > heading_min_distance_m:
+        yaw_err = wrap_angle(heading_for_velocity(dx, dy, nose_axis) - yaw_f)
+        max_wz = abs(float(max_yaw_rate_rps))
+        yaw_rate = max(-max_wz, min(max_wz, float(yaw_kp) * yaw_err))
+        if not body_lateral_enabled and frame == "body":
+            align = max(float(yaw_alignment_min_speed_scale), math.cos(min(abs(yaw_err), math.pi / 2.0)))
+            v[:2] *= align
+    if frame == "body" and yaw_f is not None:
+        v = world_to_body(v, yaw_f, nose_axis, lateral=body_lateral_enabled)
+    return v, yaw_rate
 
 
 class TrackingCore:
@@ -342,7 +415,10 @@ class TrackingCore:
             + self.cfg.obstacle_margin_m
             + 1.0
         )
-        p = np.asarray(position, dtype=float).reshape(1, 3)
+        p = np.asarray(position, dtype=float).reshape(3)
+        if not np.all(np.isfinite(p)):
+            raise ValueError("position must be finite")
+        p = p.reshape(1, 3)
         return [o for o in self.obstacles if float(o.sdf(p)[0]) < reach]
 
     def path_blocked_ahead(self) -> tuple[bool, Optional[np.ndarray]]:
@@ -382,15 +458,27 @@ class TrackingCore:
         mission loaded in flight (a replan) then starts its trajectory at the
         aircraft's velocity rather than demanding an instant stop.
         """
-        self.waypoints = [
-            TrackedWaypoint(
-                position=np.asarray(w.position, dtype=float).reshape(3),
-                acceptance_radius_m=max(0.1, float(w.acceptance_radius_m)),
-                hold_time_sec=max(0.0, float(w.hold_time_sec)),
-                desired_speed_mps=float(w.desired_speed_mps),
+        checked_wps: list[TrackedWaypoint] = []
+        for i, w in enumerate(waypoints):
+            pos = np.asarray(w.position, dtype=float).reshape(3)
+            acc = float(w.acceptance_radius_m)
+            hold = float(w.hold_time_sec)
+            desired = float(w.desired_speed_mps)
+            if not (np.all(np.isfinite(pos)) and all(math.isfinite(x) for x in (acc, hold, desired))):
+                raise ValueError(f"waypoint {i} contains non-finite values")
+            checked_wps.append(
+                TrackedWaypoint(
+                    position=pos,
+                    acceptance_radius_m=max(0.1, acc),
+                    hold_time_sec=max(0.0, hold),
+                    desired_speed_mps=desired,
+                )
             )
-            for w in waypoints
-        ]
+        if start_position is not None and not np.all(np.isfinite(np.asarray(start_position, dtype=float).reshape(3))):
+            raise ValueError("start_position must be finite")
+        if start_velocity is not None and not np.all(np.isfinite(np.asarray(start_velocity, dtype=float).reshape(3))):
+            raise ValueError("start_velocity must be finite")
+        self.waypoints = checked_wps
         self._legs = []
         first = 0
         for i, w in enumerate(self.waypoints):
@@ -482,8 +570,11 @@ class TrackingCore:
 
     def step(self, t: float, position: np.ndarray, velocity: np.ndarray) -> TrackerOutput:
         """Advance the mission and compute a world-frame velocity setpoint."""
+        t_f = float(t)
         p = np.asarray(position, dtype=float).reshape(3)
         v = np.asarray(velocity, dtype=float).reshape(3)
+        if not (math.isfinite(t_f) and np.all(np.isfinite(p)) and np.all(np.isfinite(v))):
+            raise ValueError("step received a non-finite timestamp, position, or velocity")
         total = len(self.waypoints)
         if not self.waypoints:
             return self._idle("no mission")
@@ -611,13 +702,22 @@ def obstacles_from_markers(markers) -> list:
             continue
         x, y, z = float(m.pose.position.x), float(m.pose.position.y), float(m.pose.position.z)
         sx, sy, sz = float(m.scale.x), float(m.scale.y), float(m.scale.z)
+        if not all(math.isfinite(v) for v in (x, y, z, sx, sy, sz)):
+            continue
         kind = int(m.type)
         if kind == CYLINDER:
+            if max(sx, sy) <= 0.0 or sz <= 0.0:
+                continue
             out.append(CylinderObstacle((x, y), 0.5 * max(sx, sy), z - 0.5 * sz, z + 0.5 * sz))
         elif kind == CUBE:
+            if sx <= 0.0 or sy <= 0.0 or sz <= 0.0:
+                continue
             out.append(BoxObstacle((x, y, z), (0.5 * sx, 0.5 * sy, 0.5 * sz)))
         elif kind == SPHERE:
-            out.append(SphereObstacle((x, y, z), 0.5 * max(sx, sy, sz)))
+            r = 0.5 * max(sx, sy, sz)
+            if r <= 0.0:
+                continue
+            out.append(SphereObstacle((x, y, z), r))
     return out
 
 
@@ -626,10 +726,15 @@ def parse_sphere_obstacles(flat: Sequence[float]) -> list[SphereObstacle]:
     values = [float(x) for x in flat]
     if len(values) % 4:
         raise ValueError("obstacle_spheres must be a flat list of x, y, z, radius quadruples")
-    return [
-        SphereObstacle((values[i], values[i + 1], values[i + 2]), values[i + 3])
-        for i in range(0, len(values), 4)
-    ]
+    if not all(math.isfinite(v) for v in values):
+        raise ValueError("obstacle_spheres must contain only finite values")
+    out: list[SphereObstacle] = []
+    for i in range(0, len(values), 4):
+        radius = values[i + 3]
+        if radius <= 0.0:
+            raise ValueError(f"obstacle sphere radius must be positive, got {radius!r}")
+        out.append(SphereObstacle((values[i], values[i + 1], values[i + 2]), radius))
+    return out
 
 
 __all__ = [
@@ -644,9 +749,11 @@ __all__ = [
     "TrackingCore",
     "build_controller",
     "clamp_velocity",
+    "compute_tracker_twist",
     "heading_for_velocity",
     "obstacles_from_markers",
     "parse_sphere_obstacles",
     "world_to_body",
     "wrap_angle",
+    "yaw_from_quat",
 ]

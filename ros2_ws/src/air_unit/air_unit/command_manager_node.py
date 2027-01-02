@@ -2,6 +2,12 @@ import math
 from typing import Optional
 
 import rclpy
+from air_unit.control_logic import (
+    compute_hover_twist,
+    elapsed_sec_safe,
+    is_zero_twist,
+    manual_twist_from_sticks,
+)
 from air_unit.rtl import RTL_ARRIVED, RtlParams, resolve_mode_request, rtl_command
 from uav_msgs.msg import Command, Telemetry
 from geometry_msgs.msg import Twist
@@ -131,12 +137,23 @@ class CommandManagerNode(Node):
         )
         self.last_manual_cmd = self._command_to_manual_twist(msg)
         if msg.arm and not was_armed and self.last_raw_telemetry is not None and self._home_xy is None:
-            self._home_xy = (
-                float(self.last_raw_telemetry.pose.position.x),
-                float(self.last_raw_telemetry.pose.position.y),
-            )
+            hx = float(self.last_raw_telemetry.pose.position.x)
+            hy = float(self.last_raw_telemetry.pose.position.y)
+            if math.isfinite(hx) and math.isfinite(hy):
+                self._home_xy = (hx, hy)
 
     def _on_telemetry_raw(self, msg: Telemetry) -> None:
+        vals = (
+            float(msg.pose.position.x),
+            float(msg.pose.position.y),
+            float(msg.pose.position.z),
+            float(msg.twist.linear.x),
+            float(msg.twist.linear.y),
+            float(msg.twist.linear.z),
+        )
+        if not all(math.isfinite(v) for v in vals):
+            self.get_logger().warn('ignoring non-finite raw telemetry')
+            return
         self.last_raw_telemetry = msg
         self._publish_enriched_telemetry(msg)
 
@@ -146,8 +163,8 @@ class CommandManagerNode(Node):
 
     def _tick(self) -> None:
         now = self.get_clock().now()
-        cmd_timeout = (now - self.last_cmd_time).nanoseconds / 1e9
-        mission_timeout = (now - self.last_mission_cmd_time).nanoseconds / 1e9
+        cmd_timeout = elapsed_sec_safe(now.nanoseconds, self.last_cmd_time.nanoseconds)
+        mission_timeout = elapsed_sec_safe(now.nanoseconds, self.last_mission_cmd_time.nanoseconds)
 
         if cmd_timeout > self.command_timeout_sec and self.armed and not self.manual_override:
             if self.mode not in (Command.MODE_HOVER, Command.MODE_LAND):
@@ -199,22 +216,17 @@ class CommandManagerNode(Node):
                 vx = float(self.last_raw_telemetry.twist.linear.x)
                 vy = float(self.last_raw_telemetry.twist.linear.y)
                 vz = float(self.last_raw_telemetry.twist.linear.z)
-                cmd.linear.x = max(
-                    -self.hover_max_xy_speed_mps,
-                    min(self.hover_max_xy_speed_mps, -self.hover_velocity_damping_xy * vx),
-                )
-                cmd.linear.y = max(
-                    -self.hover_max_xy_speed_mps,
-                    min(self.hover_max_xy_speed_mps, -self.hover_velocity_damping_xy * vy),
-                )
-                if altitude is not None and self._hover_target_altitude is not None:
-                    alt_err = float(self._hover_target_altitude) - float(altitude)
-                    z_cmd = self.hover_altitude_kp * alt_err - self.hover_velocity_damping_z * vz
-                else:
-                    z_cmd = -self.hover_velocity_damping_z * vz
-                cmd.linear.z = max(
-                    -self.hover_max_vertical_speed_mps,
-                    min(self.hover_max_vertical_speed_mps, z_cmd),
+                cmd.linear.x, cmd.linear.y, cmd.linear.z = compute_hover_twist(
+                    vx,
+                    vy,
+                    vz,
+                    altitude,
+                    self._hover_target_altitude,
+                    damping_xy=self.hover_velocity_damping_xy,
+                    damping_z=self.hover_velocity_damping_z,
+                    alt_kp=self.hover_altitude_kp,
+                    max_xy_speed=self.hover_max_xy_speed_mps,
+                    max_z_speed=self.hover_max_vertical_speed_mps,
                 )
                 self.status_text = 'hover hold'
             else:
@@ -299,29 +311,41 @@ class CommandManagerNode(Node):
     def _current_altitude(self) -> Optional[float]:
         if self.last_raw_telemetry is None:
             return None
-        return float(self.last_raw_telemetry.pose.position.z)
+        alt = float(self.last_raw_telemetry.pose.position.z)
+        return alt if math.isfinite(alt) else None
 
     def _command_to_manual_twist(self, msg: Command) -> Twist:
         out = Twist()
         vs = msg.velocity_setpoint
         if not self._is_zero_twist(vs):
+            vals = (
+                float(vs.linear.x), float(vs.linear.y), float(vs.linear.z),
+                float(vs.angular.x), float(vs.angular.y), float(vs.angular.z),
+            )
+            if not all(math.isfinite(v) for v in vals):
+                return out
             out = vs
             return out
 
         if msg.manual.active:
-            out.linear.x = float(msg.manual.pitch) * self.manual_scale_xy
-            out.linear.y = float(msg.manual.roll) * self.manual_scale_xy
-            out.linear.z = (float(msg.manual.throttle) - 0.5) * 2.0 * self.manual_scale_z
-            out.angular.z = float(msg.manual.yaw) * self.manual_scale_yaw
+            vx, vy, vz, wz = manual_twist_from_sticks(
+                msg.manual.pitch,
+                msg.manual.roll,
+                msg.manual.throttle,
+                msg.manual.yaw,
+                scale_xy=self.manual_scale_xy,
+                scale_z=self.manual_scale_z,
+                scale_yaw=self.manual_scale_yaw,
+            )
+            out.linear.x, out.linear.y, out.linear.z, out.angular.z = vx, vy, vz, wz
         return out
 
     @staticmethod
     def _is_zero_twist(t: Twist) -> bool:
-        vals = (
+        return is_zero_twist((
             t.linear.x, t.linear.y, t.linear.z,
             t.angular.x, t.angular.y, t.angular.z,
-        )
-        return all(math.isclose(v, 0.0, abs_tol=1e-6) for v in vals)
+        ))
 
 
 def main(args=None) -> None:

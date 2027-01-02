@@ -99,3 +99,36 @@ def test_markers_handle_sphere_and_trailing_deleteall():
         marker(2, (1.0, 2.0, 3.0), (2.0, 2.0, 2.0)),
         marker(0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), action=3),
     ]) == []
+
+
+def test_markers_skip_non_finite_and_non_positive_scales():
+    assert terrain_obstacles_from_markers([
+        marker(3, (float("nan"), 0.0, 2.0), (1.0, 1.0, 4.0)),
+        marker(3, (0.0, 0.0, 2.0), (0.0, 0.0, 4.0)),
+        marker(1, (0.0, 0.0, 2.0), (1.0, -2.0, 1.0)),
+        marker(2, (0.0, 0.0, 2.0), (0.0, 0.0, 0.0)),
+    ]) == []
+
+
+def test_validate_and_plan_reject_bad_shapes_and_non_finite_args():
+    import pytest
+
+    ok, reason = validate_trajectory_segments([[0.0, 0.0]], [])
+    assert not ok and "3 coordinates" in reason
+    ok, reason = validate_trajectory_segments([[0.0, 0.0, 1.0]], [], inflation_m=True)
+    assert not ok and "inflation_m" in reason
+    ok, reason = validate_trajectory_segments([[0.0, 0.0, 1.0]], [], step_m=True)
+    assert not ok and "step_m" in reason
+
+    with pytest.raises(ValueError, match="start_xyz"):
+        plan_trajectory_points_with_obstacles([float("nan"), 0.0, 1.0], [1.0, 0.0, 1.0], obstacles=[])
+    with pytest.raises(ValueError, match="goal_xyz"):
+        plan_trajectory_points_with_obstacles([0.0, 0.0, 1.0], [1.0, 0.0], obstacles=[])
+    with pytest.raises(ValueError, match="collision_inflation_m"):
+        plan_trajectory_points_with_obstacles(
+            [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], collision_inflation_m=-0.1, obstacles=[]
+        )
+    with pytest.raises(ValueError, match="terrain_clearance_m"):
+        plan_trajectory_points_with_obstacles(
+            [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], terrain_clearance_m=float("inf"), obstacles=[]
+        )

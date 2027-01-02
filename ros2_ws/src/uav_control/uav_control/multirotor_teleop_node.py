@@ -87,8 +87,18 @@ class MultirotorTeleopController:
                  unfocused_disarm_sec: float = 3.0, acro_throttle_step: float = 0.06):
         if mode not in MODES:
             raise ValueError(f'mode must be one of {MODES}, got {mode!r}')
-        if not 0.0 < throttle_step <= 0.5:
-            raise ValueError('throttle_step must be in (0, 0.5]')
+        if isinstance(throttle_step, bool) or not (
+            math.isfinite(float(throttle_step)) and 0.0 < float(throttle_step) <= 0.5
+        ):
+            raise ValueError('throttle_step must be finite and in (0, 0.5]')
+        if isinstance(acro_throttle_step, bool) or not (
+            math.isfinite(float(acro_throttle_step)) and 0.0 < float(acro_throttle_step) <= 0.5
+        ):
+            raise ValueError('acro_throttle_step must be finite and in (0, 0.5]')
+        if isinstance(unfocused_disarm_sec, bool) or not (
+            math.isfinite(float(unfocused_disarm_sec)) and float(unfocused_disarm_sec) >= 0.0
+        ):
+            raise ValueError('unfocused_disarm_sec must be finite and non-negative')
         self.mode = mode
         self.throttle_step = float(throttle_step)
         # Acro throttle is the raw collective: on a high-TWR quad even a small
@@ -138,6 +148,8 @@ class MultirotorTeleopController:
         self.exit_requested = True
 
     def set_focused(self, focused, now):
+        if isinstance(now, bool) or not math.isfinite(float(now)):
+            raise ValueError(f'now must be finite, got {now!r}')
         was = self.keys.focused
         self.keys.set_focused(focused)
         if was and not focused:
@@ -148,6 +160,8 @@ class MultirotorTeleopController:
             self._unfocused_since = None
 
     def update(self, now):
+        if isinstance(now, bool) or not math.isfinite(float(now)):
+            raise ValueError(f'now must be finite, got {now!r}')
         if (self.armed and self._unfocused_since is not None
                 and now - self._unfocused_since >= self.unfocused_disarm_sec):
             self.disarm('disarmed: window unfocused too long')
@@ -173,6 +187,9 @@ class MultirotorTeleopController:
 
 
 def manual_message(msg_type, output: MultirotorTeleopOutput, sequence_id: int, stamp=None):
+    vals = (float(output.roll), float(output.pitch), float(output.yaw), float(output.throttle))
+    if not all(math.isfinite(v) for v in vals):
+        raise ValueError('manual output must contain finite roll, pitch, yaw, throttle values')
     msg = msg_type()
     if stamp is not None:
         msg.header.stamp = stamp
@@ -180,8 +197,7 @@ def manual_message(msg_type, output: MultirotorTeleopOutput, sequence_id: int, s
     msg.sequence_id = int(sequence_id) & 0xFFFFFFFF
     msg.mode = {'velocity': msg_type.MODE_VELOCITY, 'angle': msg_type.MODE_ANGLE,
                 'acro': msg_type.MODE_ACRO}[output.mode]
-    msg.roll, msg.pitch, msg.yaw, msg.throttle = (float(output.roll), float(output.pitch),
-                                                  float(output.yaw), float(output.throttle))
+    msg.roll, msg.pitch, msg.yaw, msg.throttle = vals
     msg.active = bool(output.active)
     return msg
 

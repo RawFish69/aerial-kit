@@ -95,6 +95,19 @@ def tuning_from_trim(
     yaw_diff_n: float = 0.6,
 ) -> FixedWingTeleopTuning:
     """Stick tuning centred on the plant's own level-flight trim."""
+    for name, value in (
+        ('trim_thrust_n', trim_thrust_n),
+        ('trim_elevon_rad', trim_elevon_rad),
+    ):
+        if isinstance(value, bool) or not math.isfinite(float(value)):
+            raise ValueError(f'{name} must be finite, got {value!r}')
+    for name, value in (
+        ('throttle_range_n', throttle_range_n),
+        ('elevon_max_rad', elevon_max_rad),
+        ('yaw_diff_n', yaw_diff_n),
+    ):
+        if isinstance(value, bool) or not (math.isfinite(float(value)) and float(value) >= 0.0):
+            raise ValueError(f'{name} must be finite and non-negative, got {value!r}')
     return FixedWingTeleopTuning(
         throttle_trim_n=float(trim_thrust_n),
         throttle_range_n=float(throttle_range_n),
@@ -138,6 +151,12 @@ class TeleopController:
     """Arm state + latched keys -> actuator command. No Tk, no ROS."""
 
     def __init__(self, tuning: FixedWingTeleopTuning, unfocused_disarm_sec: float = 3.0):
+        if isinstance(unfocused_disarm_sec, bool) or not (
+            math.isfinite(float(unfocused_disarm_sec)) and float(unfocused_disarm_sec) >= 0.0
+        ):
+            raise ValueError(
+                f'unfocused_disarm_sec must be finite and non-negative, got {unfocused_disarm_sec!r}'
+            )
         self.tuning = tuning
         self.keys = KeyboardState()
         self.armed = False
@@ -179,6 +198,8 @@ class TeleopController:
         self.exit_requested = True
 
     def set_focused(self, focused: bool, now: float) -> None:
+        if isinstance(now, bool) or not math.isfinite(float(now)):
+            raise ValueError(f'now must be finite, got {now!r}')
         was = self.keys.focused
         self.keys.set_focused(focused)
         if was and not focused:
@@ -190,6 +211,8 @@ class TeleopController:
 
     def update(self, now: float) -> None:
         """Time-based safety: a long focus loss hands control back to the plant."""
+        if isinstance(now, bool) or not math.isfinite(float(now)):
+            raise ValueError(f'now must be finite, got {now!r}')
         if (self.armed and self._unfocused_since is not None
                 and now - self._unfocused_since >= self.unfocused_disarm_sec):
             self.disarm('disarmed: window unfocused too long')
@@ -223,6 +246,8 @@ class KeyRepeatFilter:
     """
 
     def __init__(self, schedule, cancel, delay_s: float = 0.04):
+        if isinstance(delay_s, bool) or not (math.isfinite(float(delay_s)) and float(delay_s) >= 0.0):
+            raise ValueError(f'delay_s must be finite and non-negative, got {delay_s!r}')
         self._schedule = schedule      # (delay_s, callback) -> handle
         self._cancel = cancel          # handle -> None
         self.delay_s = float(delay_s)
@@ -259,15 +284,18 @@ class KeyRepeatFilter:
 
 
 def actuator_message(msg_type, output: TeleopOutput, sequence_id: int, stamp=None):
+    vals = [float(v) for v in output.actuator]
+    if len(vals) != 4 or not all(math.isfinite(v) for v in vals):
+        raise ValueError('actuator output must contain 4 finite values')
     msg = msg_type()
     if stamp is not None:
         msg.header.stamp = stamp
     msg.header.frame_id = 'body_frd'
     msg.sequence_id = int(sequence_id) & 0xFFFFFFFF
-    msg.thrust_left_n = float(output.actuator[0])
-    msg.thrust_right_n = float(output.actuator[1])
-    msg.elevon_left_rad = float(output.actuator[2])
-    msg.elevon_right_rad = float(output.actuator[3])
+    msg.thrust_left_n = vals[0]
+    msg.thrust_right_n = vals[1]
+    msg.elevon_left_rad = vals[2]
+    msg.elevon_right_rad = vals[3]
     msg.active = bool(output.active)
     return msg
 

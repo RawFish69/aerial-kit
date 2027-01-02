@@ -43,11 +43,10 @@ from .tracking_core import (
     TrackedWaypoint,
     TrackerConfig,
     TrackingCore,
-    heading_for_velocity,
+    compute_tracker_twist,
     obstacles_from_markers,
     parse_sphere_obstacles,
-    world_to_body,
-    wrap_angle,
+    yaw_from_quat,
 )
 
 _TRACKER_PARAMS = {
@@ -185,10 +184,15 @@ class MpcTrackerNode(Node):
         self.core.set_obstacles(obstacles_from_markers(msg.markers))
 
     def _on_telemetry(self, msg: Telemetry) -> None:
-        self.position = (msg.pose.position.x, msg.pose.position.y, msg.pose.position.z)
-        self.velocity = (msg.twist.linear.x, msg.twist.linear.y, msg.twist.linear.z)
+        pos = (float(msg.pose.position.x), float(msg.pose.position.y), float(msg.pose.position.z))
+        vel = (float(msg.twist.linear.x), float(msg.twist.linear.y), float(msg.twist.linear.z))
+        if not all(math.isfinite(v) for v in (*pos, *vel)):
+            self.get_logger().warn('ignoring non-finite telemetry')
+            return
+        self.position = pos
+        self.velocity = vel
         q = msg.pose.orientation
-        self.yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        self.yaw = yaw_from_quat(q.x, q.y, q.z, q.w)
 
     def _on_command(self, msg: Command) -> None:
         self.mode = int(msg.mode_request)
@@ -218,19 +222,21 @@ class MpcTrackerNode(Node):
             self._request_replan(out.blocked_reason)
 
         cmd = Twist()
-        v = out.velocity_world.copy()
-        dx, dy = (float(c) for c in out.planned_displacement_xy)
-        if self.heading_control_enabled and self.yaw is not None and math.hypot(dx, dy) > self.heading_min_distance_m:
-            # Face where the plan is going over the horizon (see TrackerOutput).
-            yaw_err = wrap_angle(heading_for_velocity(dx, dy, self.nose_axis) - self.yaw)
-            cmd.angular.z = max(-self.max_yaw_rate_rps, min(self.max_yaw_rate_rps, self.yaw_kp * yaw_err))
-            if not self.body_lateral_enabled and self.command_frame == 'body':
-                # Forward-only vehicles must turn before they translate.
-                align = max(self.yaw_alignment_min_speed_scale, math.cos(min(abs(yaw_err), math.pi / 2.0)))
-                v[:2] *= align
-        if self.command_frame == 'body' and self.yaw is not None:
-            v = world_to_body(v, self.yaw, self.nose_axis, lateral=self.body_lateral_enabled)
+        v, yaw_rate = compute_tracker_twist(
+            out.velocity_world,
+            out.planned_displacement_xy,
+            self.yaw,
+            command_frame=self.command_frame,
+            nose_axis=self.nose_axis,
+            body_lateral_enabled=self.body_lateral_enabled,
+            heading_control_enabled=self.heading_control_enabled,
+            yaw_kp=self.yaw_kp,
+            max_yaw_rate_rps=self.max_yaw_rate_rps,
+            heading_min_distance_m=self.heading_min_distance_m,
+            yaw_alignment_min_speed_scale=self.yaw_alignment_min_speed_scale,
+        )
         cmd.linear.x, cmd.linear.y, cmd.linear.z = (float(x) for x in v)
+        cmd.angular.z = float(yaw_rate)
         self.pub_cmd.publish(cmd)
         self._publish_status(out.state, out.complete, out.active_index, out.total_waypoints, out.status_text)
         self._publish_path(out.predicted_positions)

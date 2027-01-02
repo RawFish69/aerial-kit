@@ -15,11 +15,23 @@ class RtlParams:
     arrival_radius_m: float
     kp: float
 
+    def __post_init__(self) -> None:
+        if not math.isfinite(float(self.altitude_m)):
+            raise ValueError(f"altitude_m must be finite, got {self.altitude_m!r}")
+        if not (math.isfinite(float(self.cruise_speed_mps)) and float(self.cruise_speed_mps) > 0.0):
+            raise ValueError(f"cruise_speed_mps must be positive and finite, got {self.cruise_speed_mps!r}")
+        if not (math.isfinite(float(self.arrival_radius_m)) and float(self.arrival_radius_m) >= 0.0):
+            raise ValueError(f"arrival_radius_m must be non-negative and finite, got {self.arrival_radius_m!r}")
+        if not (math.isfinite(float(self.kp)) and float(self.kp) >= 0.0):
+            raise ValueError(f"kp must be non-negative and finite, got {self.kp!r}")
+
 
 def rtl_command(params: RtlParams, pos, home):
     """Return (vx, vy, vz, phase) in world frame. pos=(x,y,z), home=(x,y)."""
-    x, y, z = pos
-    hx, hy = home
+    x, y, z = float(pos[0]), float(pos[1]), float(pos[2])
+    hx, hy = float(home[0]), float(home[1])
+    if not all(math.isfinite(v) for v in (x, y, z, hx, hy)):
+        raise ValueError("rtl_command position and home must be finite")
     dx, dy = hx - x, hy - y
     dist = math.hypot(dx, dy)
 
@@ -33,7 +45,7 @@ def rtl_command(params: RtlParams, pos, home):
     vx = params.kp * dx
     vy = params.kp * dy
     speed = math.hypot(vx, vy)
-    if speed > params.cruise_speed_mps:
+    if speed > params.cruise_speed_mps and speed > 0.0:
         s = params.cruise_speed_mps / speed
         vx, vy = vx * s, vy * s
     return vx, vy, 0.0, RTL_CRUISE

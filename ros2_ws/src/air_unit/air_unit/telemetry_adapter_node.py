@@ -1,6 +1,7 @@
 import math
 
 import rclpy
+from air_unit.control_logic import battery_percent_remaining, elapsed_sec_safe, linear_speed
 from uav_msgs.msg import Telemetry
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
@@ -18,6 +19,10 @@ class TelemetryAdapterNode(Node):
         self.backend_odom_topic = self.get_parameter('backend_odom_topic').value
         self.backend_telemetry_raw_topic = self.get_parameter('backend_telemetry_raw_topic').value
         self.battery_drain_per_sec = float(self.get_parameter('battery_drain_per_sec').value)
+        if not (math.isfinite(self.battery_drain_per_sec) and self.battery_drain_per_sec >= 0.0):
+            raise ValueError(
+                f'battery_drain_per_sec must be finite and non-negative, got {self.battery_drain_per_sec!r}'
+            )
 
         self.pub_raw = self.create_publisher(Telemetry, self.backend_telemetry_raw_topic, 20)
         self.sub_odom = self.create_subscription(
@@ -38,19 +43,19 @@ class TelemetryAdapterNode(Node):
         out.pose = msg.pose.pose
         out.twist = msg.twist.twist
 
-        elapsed = (self.get_clock().now() - self.start_time).nanoseconds / 1e9
-        out.battery_percent = float(max(0.0, 100.0 - self.battery_drain_per_sec * elapsed))
+        elapsed = elapsed_sec_safe(self.get_clock().now().nanoseconds, self.start_time.nanoseconds)
+        out.battery_percent = battery_percent_remaining(elapsed, self.battery_drain_per_sec)
         out.current_mode = 0
         out.planning_mode = 0
         out.armed = False
         out.manual_override_active = False
 
-        speed = math.sqrt(
-            out.twist.linear.x ** 2 +
-            out.twist.linear.y ** 2 +
-            out.twist.linear.z ** 2
+        speed = linear_speed(out.twist.linear.x, out.twist.linear.y, out.twist.linear.z)
+        out.status_text = (
+            'backend odom warning: non-finite velocity'
+            if speed is None
+            else f'backend odom ok; speed={speed:.2f} m/s'
         )
-        out.status_text = f'backend odom ok; speed={speed:.2f} m/s'
         self.pub_raw.publish(out)
 
 

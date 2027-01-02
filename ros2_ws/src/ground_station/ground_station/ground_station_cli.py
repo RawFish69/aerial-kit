@@ -2,6 +2,7 @@ import argparse
 import time
 
 import rclpy
+from ground_station.gs_logic import safe_loop_period, validate_finite_command_fields
 from uav_msgs.msg import Command
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
@@ -26,6 +27,18 @@ PLANNING_MAP = {
 class GroundStationCliNode(Node):
     def __init__(self, args: argparse.Namespace) -> None:
         super().__init__('ground_station_cli')
+        validate_finite_command_fields(
+            vx=args.vx,
+            vy=args.vy,
+            vz=args.vz,
+            yaw_rate=args.yaw_rate,
+            duration_sec=args.duration_sec,
+            rate_hz=args.rate_hz,
+            manual_roll=args.manual_roll,
+            manual_pitch=args.manual_pitch,
+            manual_yaw=args.manual_yaw,
+            manual_throttle=args.manual_throttle,
+        )
         self.args = args
         self.pub = self.create_publisher(Command, args.command_topic, 10)
         self.sequence_id = int(args.sequence_id)
@@ -62,7 +75,7 @@ class GroundStationCliNode(Node):
         return msg
 
     def run(self) -> None:
-        period = 1.0 / max(float(self.args.rate_hz), 1.0)
+        period = safe_loop_period(float(self.args.rate_hz))
         end_time = time.time() + float(self.args.duration_sec)
         while rclpy.ok() and time.time() <= end_time:
             msg = self.build_msg()

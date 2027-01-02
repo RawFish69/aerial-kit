@@ -19,30 +19,12 @@ for _parent in Path(__file__).resolve().parents:
 
 from aerial_kit.controllers.fixed_wing import FixedWingL1TECSController
 from aerial_kit.types import SimState, Waypoint
-
-
-def active_waypoint(waypoints, position, index, default_radius):
-    """Advance through waypoints already inside their acceptance radius."""
-    index = min(max(int(index), 0), len(waypoints))
-    while index < len(waypoints):
-        wp = waypoints[index]
-        target = np.array([
-            float(wp.pose.position.x),
-            float(wp.pose.position.y),
-            float(wp.pose.position.z),
-        ])
-        radius = float(wp.acceptance_radius_m)
-        if radius <= 0.0:
-            radius = default_radius
-        # Fixed-wing altitude is held by TECS independently. Waypoint arrival
-        # is therefore horizontal: a small vertical-energy transient must not
-        # make the aircraft orbit a point it has already overflown.
-        horizontal = float(np.linalg.norm(
-            np.asarray(position, dtype=float)[:2] - target[:2]))
-        if horizontal > radius:
-            return index, wp, target
-        index += 1
-    return index, None, None
+from .fixed_wing_guidance_core import (
+    active_waypoint,
+    nav_command_from_target,
+    normalize_quaternion,
+    select_cruise_airspeed,
+)
 
 
 class FixedWingGuidanceNode(Node):
@@ -112,18 +94,35 @@ class FixedWingGuidanceNode(Node):
         self.timer = self.create_timer(1.0 / rate, self._tick)
 
     def _on_telemetry(self, msg: Telemetry) -> None:
+        pos = np.array([
+            msg.pose.position.x, msg.pose.position.y, msg.pose.position.z], dtype=float)
+        vel = np.array([
+            msg.twist.linear.x, msg.twist.linear.y, msg.twist.linear.z], dtype=float)
+        rates = np.array([
+            msg.twist.angular.x, msg.twist.angular.y, msg.twist.angular.z], dtype=float)
+        t = float(msg.header.stamp.sec) + 1e-9 * float(msg.header.stamp.nanosec)
         q = msg.pose.orientation
+        quat = normalize_quaternion(q.x, q.y, q.z, q.w)
+        if (
+            quat is None
+            or not (
+                math.isfinite(t)
+                and np.all(np.isfinite(pos))
+                and np.all(np.isfinite(vel))
+                and np.all(np.isfinite(rates))
+            )
+        ):
+            self.get_logger().warn('ignoring non-finite or invalid-quaternion telemetry')
+            return
+        raw_airspeed = float(msg.airspeed_mps)
         self.telemetry = SimState(
-            position=np.array([
-                msg.pose.position.x, msg.pose.position.y, msg.pose.position.z]),
-            velocity=np.array([
-                msg.twist.linear.x, msg.twist.linear.y, msg.twist.linear.z]),
-            t=float(msg.header.stamp.sec) + 1e-9 * float(msg.header.stamp.nanosec),
-            attitude_quat=np.array([q.w, q.x, q.y, q.z]),
-            body_rates=np.array([
-                msg.twist.angular.x, msg.twist.angular.y, msg.twist.angular.z]),
+            position=pos,
+            velocity=vel,
+            t=t,
+            attitude_quat=quat,
+            body_rates=rates,
             airspeed_mps=(
-                float(msg.airspeed_mps) if msg.airspeed_mps > 0.0 else None),
+                raw_airspeed if math.isfinite(raw_airspeed) and raw_airspeed > 0.0 else None),
         )
 
     def _on_trajectory(self, msg: Trajectory) -> None:
@@ -177,26 +176,17 @@ class FixedWingGuidanceNode(Node):
             return
 
         wp = Waypoint(position=target)
-        desired_speed = float(waypoint.desired_speed_mps)
-        self.cfg['controller']['l1_tecs']['cruise_airspeed_mps'] = (
-            desired_speed
-            if math.isfinite(desired_speed) and desired_speed > 0.0
-            else self.default_cruise_airspeed_mps
+        cruise_airspeed = select_cruise_airspeed(
+            float(waypoint.desired_speed_mps), self.default_cruise_airspeed_mps
         )
+        self.cfg['controller']['l1_tecs']['cruise_airspeed_mps'] = cruise_airspeed
         target_out = self.controller.compute(self.telemetry, wp, self.cfg)
-        wrench = target_out.wrench
-        if wrench is None:
+        nav = nav_command_from_target(target_out, cruise_airspeed, self.telemetry.velocity)
+        if nav is None:
             out.valid = False
             self.pub.publish(out)
             return
-
-        airspeed = max(float(np.linalg.norm(self.telemetry.velocity)), 1.0)
-        metadata = target_out.metadata
-        out.airspeed_mps = float(
-            self.cfg['controller']['l1_tecs']['cruise_airspeed_mps'])
-        out.bank_rad = float(metadata['bank_cmd'])
-        out.climb_rate_mps = float(
-            airspeed * math.sin(float(metadata['pitch_cmd'])))
+        out.airspeed_mps, out.bank_rad, out.climb_rate_mps = nav
         out.valid = True
         self.pub.publish(out)
 

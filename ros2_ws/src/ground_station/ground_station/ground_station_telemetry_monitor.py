@@ -1,7 +1,7 @@
-import math
 import time
 
 import rclpy
+from ground_station.gs_logic import quat_to_rpy_deg
 from uav_msgs.msg import MissionStatus, Telemetry
 from rclpy.node import Node
 
@@ -27,19 +27,9 @@ class GroundStationTelemetryMonitor(Node):
         self.get_logger().info(f'Monitoring telemetry on {self.telemetry_topic}')
 
     @staticmethod
-    def _quat_to_rpy_deg(q) -> tuple[float, float, float]:
+    def _quat_to_rpy_deg(q) -> tuple[float, float, float] | None:
         """Roll, pitch, yaw in degrees from quaternion (x,y,z,w)."""
-        x, y, z, w = float(q.x), float(q.y), float(q.z), float(q.w)
-        sinr_cosp = 2.0 * (w * x + y * z)
-        cosr_cosp = 1.0 - 2.0 * (x * x + y * y)
-        roll = math.degrees(math.atan2(sinr_cosp, cosr_cosp))
-        sinp = 2.0 * (w * y - z * x)
-        sinp = max(-1.0, min(1.0, sinp))
-        pitch = math.degrees(math.asin(sinp))
-        siny_cosp = 2.0 * (w * z + x * y)
-        cosy_cosp = 1.0 - 2.0 * (y * y + z * z)
-        yaw = math.degrees(math.atan2(siny_cosp, cosy_cosp))
-        return roll, pitch, yaw
+        return quat_to_rpy_deg(q.x, q.y, q.z, q.w)
 
     def _on_telemetry(self, msg: Telemetry) -> None:
         now_t = time.monotonic()
@@ -51,11 +41,12 @@ class GroundStationTelemetryMonitor(Node):
         p = msg.pose.position
         v = msg.twist.linear
         q = msg.pose.orientation
-        roll_deg, pitch_deg, yaw_deg = self._quat_to_rpy_deg(q)
+        rpy = self._quat_to_rpy_deg(q)
+        rpy_text = "invalid" if rpy is None else f"({rpy[0]:.1f},{rpy[1]:.1f},{rpy[2]:.1f})°"
         self.get_logger().info(
             f"mode={msg.current_mode} armed={msg.armed} manual={msg.manual_override_active} "
             f"pos=({p.x:.2f},{p.y:.2f},{p.z:.2f}) vel=({v.x:.2f},{v.y:.2f},{v.z:.2f}) "
-            f"rpy=({roll_deg:.1f},{pitch_deg:.1f},{yaw_deg:.1f})° "
+            f"rpy={rpy_text} "
             f"bat={msg.battery_percent:.1f}% status='{msg.status_text}'"
         )
 

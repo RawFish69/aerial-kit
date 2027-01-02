@@ -3,6 +3,7 @@ import sys
 from typing import Optional
 
 import rclpy
+from ground_station.gs_logic import clip_teleop_state, safe_loop_period
 from uav_msgs.msg import Command
 from geometry_msgs.msg import Twist
 from rclpy.node import Node
@@ -157,7 +158,7 @@ class GroundStationKeyboardTeleopNode(Node):
                 "Keyboard input is not available (stdin is not a TTY?). Teleop will publish but not read keys."
             )
 
-        period = 1.0 / max(float(args.rate_hz), 1.0)
+        period = safe_loop_period(float(args.rate_hz))
         self.timer = self.create_timer(period, self._tick)
 
         self._print_help()
@@ -183,11 +184,16 @@ class GroundStationKeyboardTeleopNode(Node):
         print(help_text, flush=True)
 
     def _clip(self) -> None:
-        self.vx = max(-self.args.max_vxy, min(self.args.max_vxy, self.vx))
-        self.vy = max(-self.args.max_vxy, min(self.args.max_vxy, self.vy))
-        self.vz = max(-self.args.max_vz, min(self.args.max_vz, self.vz))
-        self.yaw_rate = max(-self.args.max_yaw_rate, min(self.args.max_yaw_rate, self.yaw_rate))
-        self.scale = max(0.1, min(5.0, self.scale))
+        self.vx, self.vy, self.vz, self.yaw_rate, self.scale = clip_teleop_state(
+            self.vx,
+            self.vy,
+            self.vz,
+            self.yaw_rate,
+            self.scale,
+            max_vxy=self.args.max_vxy,
+            max_vz=self.args.max_vz,
+            max_yaw_rate=self.args.max_yaw_rate,
+        )
 
     def _set_mode(self, name: str) -> None:
         self.mode_request = MODE_MAP[name]

@@ -8,9 +8,26 @@ The surface is returned as a `HeightFieldTerrain` so that:
 - collision checks can enforce flying above ground (z > terrain(x,y))
 """
 
+import math
 import numpy as np
 
 from .obstacles import CylinderObstacle, HeightFieldTerrain
+
+
+def _validate_space_dim(space_dim) -> np.ndarray:
+    dim = np.asarray(space_dim, dtype=float)
+    if dim.ndim != 1 or dim.size != 3 or not np.all(np.isfinite(dim)):
+        raise ValueError("space_dim must be 3 finite values")
+    if dim[0] <= 0.0 or dim[1] <= 0.0 or dim[2] < 0.0:
+        raise ValueError("space_dim x/y must be > 0 and z must be >= 0")
+    return dim
+
+
+def _validate_range(values, name: str) -> tuple[float, float]:
+    lo, hi = float(values[0]), float(values[1])
+    if not (math.isfinite(lo) and math.isfinite(hi)) or lo < 0.0 or lo > hi:
+        raise ValueError(f"{name} must be finite non-negative (min, max) with min <= max")
+    return lo, hi
 
 
 def generate_mountains(space_dim, num_peaks=15, base_size_range=(3.0, 8.0),
@@ -53,11 +70,27 @@ def generate_mountains(space_dim, num_peaks=15, base_size_range=(3.0, 8.0),
         list: [HeightFieldTerrain, ...rocks...]
     """
     obstacles: list[HeightFieldTerrain | CylinderObstacle] = []
-    
+    dim = _validate_space_dim(space_dim)
+    base_min, base_max = _validate_range(base_size_range, "base_size_range")
+    height_min, height_max = _validate_range(height_range, "height_range")
+    pit_min, pit_max = _validate_range(pit_depth_range, "pit_depth_range")
+    if not (math.isfinite(float(grid_resolution)) and float(grid_resolution) > 0.0):
+        raise ValueError("grid_resolution must be positive and finite")
+    if not (math.isfinite(float(min_start_distance)) and float(min_start_distance) >= 0.0):
+        raise ValueError("min_start_distance must be finite and >= 0")
+    if not math.isfinite(float(steepness)):
+        raise ValueError("steepness must be finite")
+    if not (math.isfinite(float(ridge_chain_width)) and math.isfinite(float(ridge_chain_peak_spacing)) and math.isfinite(float(ridge_chain_peak_boost))):
+        raise ValueError("ridge chain parameters must be finite")
+    if int(num_peaks) < 0:
+        raise ValueError("num_peaks must be >= 0")
+
     if start_pos is None:
-        start_pos = np.array([0, 0, 0])
+        start_pos = np.array([0.0, 0.0, 0.0])
     else:
-        start_pos = np.array(start_pos)
+        start_pos = np.asarray(start_pos, dtype=float)
+        if start_pos.ndim != 1 or start_pos.size < 2 or not np.all(np.isfinite(start_pos)):
+            raise ValueError("start_pos must contain at least 2 finite values")
 
     # ---------------------------------------------------------------------
     # Heightfield grid (cell centers)
@@ -67,8 +100,8 @@ def generate_mountains(space_dim, num_peaks=15, base_size_range=(3.0, 8.0),
     dx = max(0.5, dx)
     dy = max(0.5, dy)
 
-    xs = np.arange(dx / 2.0, float(space_dim[0]) - dx / 2.0 + 1e-6, dx, dtype=float)
-    ys = np.arange(dy / 2.0, float(space_dim[1]) - dy / 2.0 + 1e-6, dy, dtype=float)
+    xs = np.arange(dx / 2.0, float(dim[0]) - dx / 2.0 + 1e-6, dx, dtype=float)
+    ys = np.arange(dy / 2.0, float(dim[1]) - dy / 2.0 + 1e-6, dy, dtype=float)
 
     if xs.size == 0 or ys.size == 0:
         return obstacles
@@ -104,15 +137,14 @@ def generate_mountains(space_dim, num_peaks=15, base_size_range=(3.0, 8.0),
     # ---------------------------------------------------------------------
     # Peaks (gaussian bumps)
     # ---------------------------------------------------------------------
-    base_min, base_max = float(base_size_range[0]), float(base_size_range[1])
     for _ in range(int(num_peaks)):
-        amp = float(np.random.uniform(*height_range))
+        amp = float(np.random.uniform(height_min, height_max))
         base = float(np.random.uniform(base_min, base_max))
         # Map base size to gaussian sigma. Smaller sigma => steeper.
         sigma = max(0.5, 0.45 * base)
 
-        x0 = float(np.random.uniform(0.0, float(space_dim[0])))
-        y0 = float(np.random.uniform(0.0, float(space_dim[1])))
+        x0 = float(np.random.uniform(0.0, float(dim[0])))
+        y0 = float(np.random.uniform(0.0, float(dim[1])))
 
         r2 = (X - x0) ** 2 + (Y - y0) ** 2
         H += amp * np.exp(-r2 / (2.0 * sigma**2))
@@ -122,12 +154,12 @@ def generate_mountains(space_dim, num_peaks=15, base_size_range=(3.0, 8.0),
     # ---------------------------------------------------------------------
     ridge_count = int(max(0, ridge_count))
     for _ in range(ridge_count):
-        amp = float(np.random.uniform(*height_range))
+        amp = float(np.random.uniform(height_min, height_max))
         sigma = max(1.0, 0.35 * float(np.random.uniform(base_min, base_max)))
 
         # Random line defined by point + direction
-        x0 = float(np.random.uniform(0.0, float(space_dim[0])))
-        y0 = float(np.random.uniform(0.0, float(space_dim[1])))
+        x0 = float(np.random.uniform(0.0, float(dim[0])))
+        y0 = float(np.random.uniform(0.0, float(dim[1])))
         theta = float(np.random.uniform(0.0, 2.0 * np.pi))
         nx = -np.sin(theta)
         ny = np.cos(theta)
@@ -148,10 +180,10 @@ def generate_mountains(space_dim, num_peaks=15, base_size_range=(3.0, 8.0),
     for _ in range(ridge_chain_count):
         # Create a polyline that spans across the map (start/end on random edges)
         margin = 0.05
-        sx = float(np.random.uniform(0.0, float(space_dim[0]) * margin))
-        sy = float(np.random.uniform(0.0, float(space_dim[1]) * margin))
-        ex = float(np.random.uniform(float(space_dim[0]) * (1.0 - margin), float(space_dim[0])))
-        ey = float(np.random.uniform(float(space_dim[1]) * (1.0 - margin), float(space_dim[1])))
+        sx = float(np.random.uniform(0.0, float(dim[0]) * margin))
+        sy = float(np.random.uniform(0.0, float(dim[1]) * margin))
+        ex = float(np.random.uniform(float(dim[0]) * (1.0 - margin), float(dim[0])))
+        ey = float(np.random.uniform(float(dim[1]) * (1.0 - margin), float(dim[1])))
 
         pts = np.zeros((ridge_chain_points, 2), dtype=float)
         pts[0] = [sx, sy]
@@ -163,13 +195,13 @@ def generate_mountains(space_dim, num_peaks=15, base_size_range=(3.0, 8.0),
             mx = (1.0 - t) * sx + t * ex
             my = (1.0 - t) * sy + t * ey
             jitter = 0.18
-            jx = float(np.random.uniform(-jitter, jitter)) * float(space_dim[0])
-            jy = float(np.random.uniform(-jitter, jitter)) * float(space_dim[1])
-            pts[i] = [np.clip(mx + jx, 0.0, float(space_dim[0])), np.clip(my + jy, 0.0, float(space_dim[1]))]
+            jx = float(np.random.uniform(-jitter, jitter)) * float(dim[0])
+            jy = float(np.random.uniform(-jitter, jitter)) * float(dim[1])
+            pts[i] = [np.clip(mx + jx, 0.0, float(dim[0])), np.clip(my + jy, 0.0, float(dim[1]))]
 
         # Ridge "body": gaussian band around the polyline
         dist = _distance_to_polyline(X, Y, pts)
-        ridge_amp = float(np.random.uniform(*height_range))
+        ridge_amp = float(np.random.uniform(height_min, height_max))
         H += 0.9 * ridge_amp * np.exp(-(dist**2) / (2.0 * chain_sigma**2))
 
         # Peaks along the chain: sample points along polyline length
@@ -192,7 +224,7 @@ def generate_mountains(space_dim, num_peaks=15, base_size_range=(3.0, 8.0),
             u = (s_dist - cum[k]) / seg_lens[k]
             p = pts[k] + u * segs[k]
 
-            amp = chain_boost * float(np.random.uniform(*height_range))
+            amp = chain_boost * float(np.random.uniform(height_min, height_max))
             base = float(np.random.uniform(base_min, base_max))
             sigma = max(0.8, 0.6 * base)
             r2 = (X - float(p[0])) ** 2 + (Y - float(p[1])) ** 2
@@ -203,10 +235,10 @@ def generate_mountains(space_dim, num_peaks=15, base_size_range=(3.0, 8.0),
     # ---------------------------------------------------------------------
     pit_count = int(max(0, pit_count))
     for _ in range(pit_count):
-        depth = float(np.random.uniform(*pit_depth_range))
+        depth = float(np.random.uniform(pit_min, pit_max))
         sigma = max(1.0, 0.55 * float(np.random.uniform(base_min, base_max)))
-        x0 = float(np.random.uniform(0.0, float(space_dim[0])))
-        y0 = float(np.random.uniform(0.0, float(space_dim[1])))
+        x0 = float(np.random.uniform(0.0, float(dim[0])))
+        y0 = float(np.random.uniform(0.0, float(dim[1])))
         r2 = (X - x0) ** 2 + (Y - y0) ** 2
         H -= depth * np.exp(-r2 / (2.0 * sigma**2))
 
@@ -223,7 +255,7 @@ def generate_mountains(space_dim, num_peaks=15, base_size_range=(3.0, 8.0),
         H = (H / hmax) ** s * hmax
 
     # Cap to the configured Z extent (keeps everything inside the box)
-    H = np.clip(H, 0.0, float(space_dim[2]))
+    H = np.clip(H, 0.0, float(dim[2]))
 
     # Store as a continuous surface (mesh/grid)
     # Note: keep the start area carved-out as flat (done above).
@@ -234,9 +266,11 @@ def generate_mountains(space_dim, num_peaks=15, base_size_range=(3.0, 8.0),
     for _ in range(num_rocks):
         radius = float(np.random.uniform(0.5, 2.0))
         height = float(np.random.uniform(2.0, 10.0))
+        if radius > float(dim[0]) - radius or radius > float(dim[1]) - radius:
+            continue
 
-        x = float(np.random.uniform(radius, float(space_dim[0]) - radius))
-        y = float(np.random.uniform(radius, float(space_dim[1]) - radius))
+        x = float(np.random.uniform(radius, float(dim[0]) - radius))
+        y = float(np.random.uniform(radius, float(dim[1]) - radius))
         center = np.array([x, y, 0.0], dtype=float)
 
         if np.linalg.norm(center[:2] - start_pos[:2]) < (radius + float(min_start_distance)):
@@ -265,25 +299,34 @@ def generate_mountain_ridge(space_dim, ridge_length=50.0, ridge_width=5.0,
     # Legacy helper kept for backwards compatibility with older demos.
     from .obstacles import BoxObstacle
 
+    dim = _validate_space_dim(space_dim)
+    peaks = int(num_peaks)
+    if isinstance(num_peaks, bool) or peaks < 1:
+        raise ValueError(f"num_peaks must be an integer >= 1, got {num_peaks!r}")
+    width = float(ridge_width)
+    if not (math.isfinite(width) and width >= 0.0):
+        raise ValueError(f"ridge_width must be finite and >= 0, got {ridge_width!r}")
+    h_lo, h_hi = _validate_range(peak_height_range, "peak_height_range")
+
     obstacles = []
-    
+
     # Ridge direction (diagonal across space)
-    start_x = space_dim[0] * 0.2
-    start_y = space_dim[1] * 0.2
-    end_x = space_dim[0] * 0.8
-    end_y = space_dim[1] * 0.8
-    
-    dx = (end_x - start_x) / num_peaks
-    dy = (end_y - start_y) / num_peaks
-    
-    for i in range(num_peaks):
+    start_x = float(dim[0]) * 0.2
+    start_y = float(dim[1]) * 0.2
+    end_x = float(dim[0]) * 0.8
+    end_y = float(dim[1]) * 0.8
+
+    dx = (end_x - start_x) / peaks
+    dy = (end_y - start_y) / peaks
+
+    for i in range(peaks):
         x = start_x + i * dx
         y = start_y + i * dy
-        height = np.random.uniform(*peak_height_range)
-        
-        center = np.array([x, y, 0])
-        size = np.array([ridge_width, ridge_width, height])
-        
+        height = float(np.random.uniform(h_lo, h_hi))
+
+        center = np.array([x, y, 0.0])
+        size = np.array([width, width, height])
+
         obstacles.append(BoxObstacle(center=center, size=size))
     
     return obstacles

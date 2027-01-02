@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -66,13 +67,21 @@ def terrain_obstacles_from_markers(markers) -> list:
             continue
         x, y, z = float(m.pose.position.x), float(m.pose.position.y), float(m.pose.position.z)
         sx, sy, sz = float(m.scale.x), float(m.scale.y), float(m.scale.z)
+        if not all(math.isfinite(v) for v in (x, y, z, sx, sy, sz)):
+            continue
         kind = int(m.type)
         if kind == cylinder:
+            if max(sx, sy) <= 0.0 or sz <= 0.0:
+                continue
             out.append(CylinderObstacle(center=[x, y, z - 0.5 * sz], height=sz, radius=0.5 * max(sx, sy)))
         elif kind == cube:
+            if sx <= 0.0 or sy <= 0.0 or sz <= 0.0:
+                continue
             out.append(BoxObstacle(center=[x, y, z], size=[sx, sy, sz]))
         elif kind == sphere:
             d = max(sx, sy, sz)
+            if d <= 0.0:
+                continue
             out.append(BoxObstacle(center=[x, y, z], size=[d, d, d]))
     return out
 
@@ -87,15 +96,19 @@ def validate_trajectory_segments(
     ensure_repo_root_on_path()
     from sim_py.terrain_wrapper import is_point_in_collision  # type: ignore
 
-    points = [np.asarray(p, dtype=float).reshape(3) for p in points_xyz]
+    points: list[np.ndarray] = []
+    for i, raw_p in enumerate(points_xyz):
+        arr = np.asarray(raw_p, dtype=float)
+        if arr.ndim != 1 or arr.size != 3:
+            return False, f'waypoint {i} must have 3 coordinates'
+        if not np.all(np.isfinite(arr)):
+            return False, f'waypoint {i} is non-finite'
+        points.append(arr)
     if not points:
         return False, 'empty path'
-    for i, p in enumerate(points):
-        if not np.all(np.isfinite(p)):
-            return False, f'waypoint {i} is non-finite'
-    if not (np.isfinite(inflation_m) and float(inflation_m) >= 0.0):
+    if isinstance(inflation_m, bool) or not (np.isfinite(inflation_m) and float(inflation_m) >= 0.0):
         return False, 'inflation_m must be finite and non-negative'
-    if not (np.isfinite(step_m) and float(step_m) > 0.0):
+    if isinstance(step_m, bool) or not (np.isfinite(step_m) and float(step_m) > 0.0):
         return False, 'step_m must be finite and positive'
     if len(points) == 1:
         if is_point_in_collision(points[0], obstacles, inflation=float(inflation_m)):
@@ -159,6 +172,22 @@ def plan_trajectory_points_with_obstacles(
     :func:`terrain_obstacles_from_markers`) instead of generating one; the
     terrain config still supplies the world's extent.
     """
+    start_arr = np.asarray(start_xyz, dtype=float)
+    goal_arr = np.asarray(goal_xyz, dtype=float)
+    if start_arr.ndim != 1 or start_arr.size != 3 or not np.all(np.isfinite(start_arr)):
+        raise ValueError('start_xyz must contain 3 finite coordinates')
+    if goal_arr.ndim != 1 or goal_arr.size != 3 or not np.all(np.isfinite(goal_arr)):
+        raise ValueError('goal_xyz must contain 3 finite coordinates')
+    if isinstance(collision_inflation_m, bool) or not (
+        math.isfinite(float(collision_inflation_m)) and float(collision_inflation_m) >= 0.0
+    ):
+        raise ValueError('collision_inflation_m must be finite and non-negative')
+    if terrain_clearance_m is not None and (
+        isinstance(terrain_clearance_m, bool)
+        or not (math.isfinite(float(terrain_clearance_m)) and float(terrain_clearance_m) >= 0.0)
+    ):
+        raise ValueError('terrain_clearance_m must be finite and non-negative')
+
     ensure_repo_root_on_path()
     from sim_py.planner import default_plan  # type: ignore
 
@@ -170,8 +199,8 @@ def plan_trajectory_points_with_obstacles(
 
     path_cfg: dict[str, Any] = {
         'planner_type': planner_key,
-        'start_abs': list(np.asarray(start_xyz, dtype=float).reshape(3)),
-        'goal_abs': list(np.asarray(goal_xyz, dtype=float).reshape(3)),
+        'start_abs': list(start_arr),
+        'goal_abs': list(goal_arr),
         'collision_inflation': float(collision_inflation_m),
     }
     if terrain_clearance_m is not None:

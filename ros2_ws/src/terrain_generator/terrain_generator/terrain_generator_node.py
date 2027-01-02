@@ -9,7 +9,7 @@ import numpy as np
 from .forest_generator import generate_forest, generate_random_forest
 from .mountains_generator import generate_mountains, generate_mountain_ridge
 from .plains_generator import generate_plains, generate_empty_plains
-from .obstacles import CylinderObstacle, BoxObstacle
+from .markers import marker_specs_from_obstacles
 
 
 class TerrainGeneratorNode(Node):
@@ -169,40 +169,19 @@ class TerrainGeneratorNode(Node):
         else:  # plains
             color = ColorRGBA(r=0.8, g=0.6, b=0.2, a=0.8)  # Brown
         
-        for i, obstacle in enumerate(obstacles):
+        for i, spec in enumerate(marker_specs_from_obstacles(obstacles)):
             marker = Marker()
             marker.header = Header()
             marker.header.frame_id = 'map'
             marker.header.stamp = self.get_clock().now().to_msg()
             marker.id = i
             marker.ns = 'terrain_obstacles'
-            
-            if isinstance(obstacle, CylinderObstacle):
-                marker.type = Marker.CYLINDER
-                marker.pose.position.x = float(obstacle.center[0])
-                marker.pose.position.y = float(obstacle.center[1])
-                marker.pose.position.z = float(obstacle.center[2] + obstacle.height / 2.0)
-                marker.pose.orientation.w = 1.0
-                marker.scale = Vector3(
-                    x=float(obstacle.radius * 2),
-                    y=float(obstacle.radius * 2),
-                    z=float(obstacle.height)
-                )
-                marker.color = color
-            
-            elif isinstance(obstacle, BoxObstacle):
-                marker.type = Marker.CUBE
-                marker.pose.position.x = float(obstacle.center[0])
-                marker.pose.position.y = float(obstacle.center[1])
-                marker.pose.position.z = float(obstacle.center[2] + obstacle.size[2] / 2.0)
-                marker.pose.orientation.w = 1.0
-                marker.scale = Vector3(
-                    x=float(obstacle.size[0]),
-                    y=float(obstacle.size[1]),
-                    z=float(obstacle.size[2])
-                )
-                marker.color = color
-            
+            marker.type = Marker.CYLINDER if spec['kind'] == 'cylinder' else Marker.CUBE
+            marker.pose.position.x, marker.pose.position.y, marker.pose.position.z = spec['position']
+            marker.pose.orientation.w = 1.0
+            sx, sy, sz = spec['scale']
+            marker.scale = Vector3(x=sx, y=sy, z=sz)
+            marker.color = color
             marker_array.markers.append(marker)
         
         # Delete marker to clear old obstacles

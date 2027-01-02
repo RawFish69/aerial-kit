@@ -2,6 +2,12 @@ import time
 from typing import Optional
 
 import rclpy
+from ground_station.gs_logic import (
+    build_inflation_candidates,
+    build_planner_candidates,
+    count_added_markers,
+    safe_loop_period,
+)
 from uav_msgs.msg import Command, MissionStatus, Telemetry, Trajectory, Waypoint
 from uav_msgs.srv import PlanPath
 from geometry_msgs.msg import Quaternion
@@ -120,22 +126,14 @@ class GroundStationDemoMission(Node):
         self.last_telemetry = msg
 
     def _on_terrain_markers(self, msg: MarkerArray) -> None:
-        count = 0
-        for m in msg.markers:
-            if int(m.action) == Marker.DELETEALL:
-                continue
-            if int(m.action) == Marker.ADD:
-                count += 1
-        self.last_terrain_marker_count = count
+        self.last_terrain_marker_count = count_added_markers(
+            msg.markers, add_action=Marker.ADD, delete_all_action=Marker.DELETEALL
+        )
 
     def _on_path_markers(self, msg: MarkerArray) -> None:
-        count = 0
-        for m in msg.markers:
-            if int(m.action) == Marker.DELETEALL:
-                continue
-            if int(m.action) == Marker.ADD:
-                count += 1
-        self.last_path_marker_count = count
+        self.last_path_marker_count = count_added_markers(
+            msg.markers, add_action=Marker.ADD, delete_all_action=Marker.DELETEALL
+        )
 
     def _publish_cmd(self, mode: int, arm: bool = False, disarm: bool = False) -> None:
         self.sequence_id += 1
@@ -190,31 +188,12 @@ class GroundStationDemoMission(Node):
             self.get_logger().warn('Planner service unavailable.')
             return None
 
-        planner_candidates = []
-        requested = str(self.planner_type).strip().lower()
-        if requested:
-            planner_candidates.append(requested)
-
-        if self.planner_failure_policy == 'fallback_planner':
-            fallback_order = self.planner_fallback_order or ['astar', 'rrt']
-        elif self.planner_failure_policy == 'handcrafted':
-            fallback_order = []
-        else:
-            fallback_order = []
-
-        for p in fallback_order:
-            p_norm = p.strip().lower()
-            if p_norm and p_norm not in planner_candidates:
-                planner_candidates.append(p_norm)
-
-        requested_inflation = float(self.planner_collision_inflation_m)
+        planner_candidates = build_planner_candidates(
+            self.planner_type, self.planner_failure_policy, self.planner_fallback_order
+        )
         # Retry with progressively less conservative but still safe-ish inflation if dense forests
         # cause all planners to reject outputs. This keeps obstacle checks enabled.
-        inflation_candidates = []
-        for v in (requested_inflation, requested_inflation * 0.85, 1.5):
-            vv = max(1.0, float(v))
-            if all(abs(vv - existing) > 1e-6 for existing in inflation_candidates):
-                inflation_candidates.append(vv)
+        inflation_candidates = build_inflation_candidates(self.planner_collision_inflation_m)
 
         planning_start = time.time()
         for inflation_m in inflation_candidates:
@@ -301,8 +280,8 @@ class GroundStationDemoMission(Node):
         return True
 
     def _loop_for(self, duration_sec: float, mode: int, arm: bool = False, disarm: bool = False) -> None:
-        end = time.time() + duration_sec
-        dt = 1.0 / max(self.loop_rate_hz, 1.0)
+        end = time.time() + max(0.0, float(duration_sec))
+        dt = safe_loop_period(self.loop_rate_hz)
         while rclpy.ok() and time.time() < end:
             self._publish_cmd(mode, arm=arm, disarm=disarm)
             rclpy.spin_once(self, timeout_sec=0.05)
@@ -415,8 +394,8 @@ class GroundStationDemoMission(Node):
             self._loop_for(self.pre_mission_hover_sec, Command.MODE_HOVER, arm=True)
 
         self.get_logger().info('Demo: mission – flying to goal')
-        end = time.time() + self.mission_timeout_sec
-        dt = 1.0 / max(self.loop_rate_hz, 1.0)
+        end = time.time() + max(0.0, float(self.mission_timeout_sec))
+        dt = safe_loop_period(self.loop_rate_hz)
         while mission_published and rclpy.ok() and time.time() < end:
             self._publish_cmd(Command.MODE_MISSION, arm=True)
             rclpy.spin_once(self, timeout_sec=0.05)
