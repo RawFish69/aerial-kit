@@ -43,6 +43,7 @@ through ``R`` and is the name people search for.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import Optional
 
 import numpy as np
@@ -88,12 +89,16 @@ class InsConfig:
         if self.accel_noise is None:
             self.accel_noise = 1.0 if self.accel_mode == "none" else 0.1
         for name in ("accel_noise", "gps_sigma_xy", "gps_sigma_z", "baro_sigma",
-                     "init_pos_sigma", "init_vel_sigma"):
-            if getattr(self, name) <= 0.0:
-                raise ValueError(f"{name} must be > 0")
+                     "init_pos_sigma", "init_vel_sigma", "max_predict_dt"):
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value > 0.0):
+                raise ValueError(f"{name} must be finite and > 0")
         for name in ("accel_bias_walk", "baro_bias_walk", "init_bias_sigma", "init_baro_bias_sigma"):
-            if getattr(self, name) < 0.0:
-                raise ValueError(f"{name} must be >= 0")
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise ValueError(f"{name} must be finite and >= 0")
+        if not math.isfinite(self.gravity):
+            raise ValueError("gravity must be finite")
 
 
 @dataclass
@@ -158,15 +163,31 @@ class InsEkf:
         when there is no GPS altitude - drift towards the prior instead.
         ``baro_bias_sigma`` likewise, for a baro zeroed at the same moment.
         """
+        pos = np.asarray(position, dtype=float).reshape(3)
+        t_val = float(t)
+        if not np.all(np.isfinite(pos)):
+            raise ValueError("reset position must be finite")
+        if not math.isfinite(t_val):
+            raise ValueError("reset time must be finite")
+        vel = None
+        if velocity is not None:
+            vel = np.asarray(velocity, dtype=float).reshape(3)
+            if not np.all(np.isfinite(vel)):
+                raise ValueError("reset velocity must be finite")
+        if position_sigma is not None and not (math.isfinite(float(position_sigma)) and float(position_sigma) >= 0.0):
+            raise ValueError("position_sigma must be finite and >= 0")
+        if baro_bias_sigma is not None and not (math.isfinite(float(baro_bias_sigma)) and float(baro_bias_sigma) >= 0.0):
+            raise ValueError("baro_bias_sigma must be finite and >= 0")
+
         self.__init__(self.cfg)
-        self.x[0:3] = np.asarray(position, dtype=float).reshape(3)
+        self.x[0:3] = pos
         if position_sigma is not None:
             self.P[0:3, 0:3] = (float(position_sigma) ** 2) * np.eye(3)
         if baro_bias_sigma is not None:
             self.P[9, 9] = float(baro_bias_sigma) ** 2
-        if velocity is not None:
-            self.x[3:6] = np.asarray(velocity, dtype=float).reshape(3)
-        self.t = float(t)
+        if vel is not None:
+            self.x[3:6] = vel
+        self.t = t_val
         self.initialised = True
 
     # -- prediction -------------------------------------------------------------
@@ -178,6 +199,8 @@ class InsEkf:
         depends on ``accel_mode``. In ``"none"`` mode both are ignored.
         """
         t = float(t)
+        if not math.isfinite(t):
+            return
         if self.t is None:
             self.t = t
             return
@@ -196,14 +219,19 @@ class InsEkf:
         F[0:3, 3:6] = dt * np.eye(3)
         a_world = np.zeros(3)
         if cfg.accel_mode == "body_specific_force" and accel is not None and attitude_quat is not None:
-            R = quat_to_rotmat(np.asarray(attitude_quat, dtype=float) / np.linalg.norm(attitude_quat))
+            q = np.asarray(attitude_quat, dtype=float).reshape(4)
             f = np.asarray(accel, dtype=float).reshape(3)
-            a_world = R @ (f - self.x[6:9]) - np.array([0.0, 0.0, cfg.gravity])
-            # d(a_world)/d(b_acc) = -R
-            F[0:3, 6:9] = -0.5 * dt * dt * R
-            F[3:6, 6:9] = -dt * R
+            q_norm = float(np.linalg.norm(q))
+            if np.all(np.isfinite(q)) and q_norm > 0.0 and np.all(np.isfinite(f)):
+                R = quat_to_rotmat(q / q_norm)
+                a_world = R @ (f - self.x[6:9]) - np.array([0.0, 0.0, cfg.gravity])
+                # d(a_world)/d(b_acc) = -R
+                F[0:3, 6:9] = -0.5 * dt * dt * R
+                F[3:6, 6:9] = -dt * R
         elif cfg.accel_mode == "world_linear" and accel is not None:
-            a_world = np.asarray(accel, dtype=float).reshape(3)
+            f = np.asarray(accel, dtype=float).reshape(3)
+            if np.all(np.isfinite(f)):
+                a_world = f
 
         self.x[0:3] += self.x[3:6] * dt + 0.5 * a_world * dt * dt
         self.x[3:6] += a_world * dt
@@ -228,11 +256,14 @@ class InsEkf:
         altitude is not worth fusing - rather than inventing a vertical value.
         """
         z = np.asarray(position, dtype=float).reshape(3)
+        rows = 3 if use_altitude else 2
+        if not np.all(np.isfinite(z[:rows])):
+            self.rejected["gps"] += 1
+            return UpdateResult(False, math.inf, np.full(rows, np.nan))
         if not self.initialised:
             self.x[0:3] = z if use_altitude else np.array([z[0], z[1], self.x[2]])
             self.initialised = True
             return UpdateResult(True, 0.0, np.zeros(3))
-        rows = 3 if use_altitude else 2
         H = np.zeros((rows, NX))
         H[:, 0:rows] = np.eye(rows)
         Rn = np.diag(([self.cfg.gps_sigma_xy**2] * 2 + [self.cfg.gps_sigma_z**2])[:rows])
@@ -247,17 +278,32 @@ class InsEkf:
         return self._update(z, H, np.array([[self.cfg.baro_sigma**2]]), "baro")
 
     def _update(self, z, H, Rn, name) -> UpdateResult:
+        if not np.all(np.isfinite(z)):
+            self.rejected[name] += 1
+            return UpdateResult(False, math.inf, np.full(len(z), np.nan))
         y = z - H @ self.x
         S = H @ self.P @ H.T + Rn
-        S_inv = np.linalg.inv(S)
+        try:
+            S_inv = np.linalg.inv(S)
+        except np.linalg.LinAlgError:
+            self.rejected[name] += 1
+            return UpdateResult(False, math.inf, y)
         d2 = float(y @ S_inv @ y)
+        if not math.isfinite(d2):
+            self.rejected[name] += 1
+            return UpdateResult(False, math.inf, y)
         if self.cfg.gate and d2 > _CHI2_999[len(z)]:
             self.rejected[name] += 1
             return UpdateResult(False, d2, y)
         K = self.P @ H.T @ S_inv
-        self.x = self.x + K @ y
+        x_next = self.x + K @ y
+        if not np.all(np.isfinite(x_next)):
+            self.rejected[name] += 1
+            return UpdateResult(False, math.inf, y)
+        self.x = x_next
         I_KH = np.eye(NX) - K @ H
-        self.P = I_KH @ self.P @ I_KH.T + K @ Rn @ K.T  # Joseph form: stays symmetric PSD
+        P_next = I_KH @ self.P @ I_KH.T + K @ Rn @ K.T  # Joseph form: stays symmetric PSD
+        self.P = 0.5 * (P_next + P_next.T)
         return UpdateResult(True, d2, y)
 
 

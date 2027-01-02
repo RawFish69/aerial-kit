@@ -215,3 +215,158 @@ def test_horizontal_only_gps_leaves_the_vertical_to_the_baro():
     ekf.update_gps(np.array([1.0, 2.0, 500.0]), use_altitude=False)  # bogus altitude ignored
     assert ekf.position[2] == pytest.approx(0.0, abs=1e-9)
     assert ekf.position_sigma()[2] >= sigma_z  # no false confidence in z
+
+
+def test_baro_dropout_recovery_and_spike_rejection():
+    events = flight(duration=60.0, seed=5)
+    ekf = InsEkf(InsConfig(accel_mode="body_specific_force"))
+    p0, _, _, _ = truth(0.0)
+    ekf.reset(p0, 0.0)
+    errs_z, ts = [], []
+    for ev in events:
+        kind, t = ev[0], ev[1]
+        if kind == "imu":
+            ekf.predict(t, ev[2], ev[3])
+            if t >= 10.0:
+                errs_z.append(ekf.position[2] - truth(t)[0][2])
+                ts.append(t)
+        elif kind == "gps":
+            ekf.update_gps(ev[2])
+        else:
+            if 20.0 <= t < 30.0:
+                continue  # 10 s baro dropout
+            if abs(t - 35.0) < 1e-9:
+                res = ekf.update_baro(ev[2] + 25.0)
+                assert not res.accepted
+                assert np.isfinite(res.mahalanobis2)
+            else:
+                ekf.update_baro(ev[2])
+    errs_z = np.asarray(errs_z)
+    ts = np.asarray(ts)
+    assert ekf.rejected["baro"] >= 1
+    assert np.all(np.isfinite(ekf.x))
+    assert np.abs(errs_z[(ts > 34.9) & (ts < 37.0)]).max() < 2.0
+    assert rms(errs_z[ts > 40.0]) < 0.5
+
+
+def test_horizontal_only_gps_gates_outliers_and_ignores_nan_altitude():
+    ekf = InsEkf(InsConfig(accel_mode="none", gate=True))
+    ekf.reset(np.zeros(3), 0.0)
+    ekf.predict(0.1)
+    bad = ekf.update_gps(np.array([50.0, -50.0, 999.0]), use_altitude=False)
+    assert not bad.accepted
+    assert ekf.rejected["gps"] == 1
+    good = ekf.update_gps(np.array([0.2, -0.1, float("nan")]), use_altitude=False)
+    assert good.accepted
+    assert np.all(np.isfinite(ekf.x))
+    assert ekf.position[2] == pytest.approx(0.0, abs=1e-9)
+
+    ungated = InsEkf(InsConfig(accel_mode="none", gate=False))
+    ungated.reset(np.zeros(3), 0.0)
+    ungated.predict(0.1)
+    assert ungated.update_gps(np.array([50.0, -50.0, 0.0]), use_altitude=False).accepted
+    assert ungated.position[0] > 1.0
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+def test_non_finite_measurements_are_rejected_without_corrupting_state(bad_value):
+    # Uninitialised filter must not latch a non-finite GPS fix.
+    fresh = InsEkf()
+    res = fresh.update_gps(np.array([bad_value, 1.0, 2.0]))
+    assert not res.accepted
+    assert not fresh.initialised
+    assert fresh.rejected["gps"] == 1
+    assert np.all(np.isfinite(fresh.x))
+
+    # Initialised filter with gating on and off must reject non-finite GPS and baro.
+    for gate in (True, False):
+        ekf = InsEkf(InsConfig(accel_mode="body_specific_force", gate=gate))
+        ekf.reset(np.array([1.0, 2.0, 3.0]), 0.0)
+        ekf.predict(0.1, np.array([0.0, 0.0, G]), np.array([1.0, 0.0, 0.0, 0.0]))
+        before_x = ekf.x.copy()
+        before_p = ekf.P.copy()
+
+        assert not ekf.update_gps(np.array([1.0, bad_value, 3.0])).accepted
+        assert not ekf.update_baro(bad_value).accepted
+        assert ekf.rejected["gps"] == 1
+        assert ekf.rejected["baro"] == 1
+        np.testing.assert_array_equal(ekf.x, before_x)
+        np.testing.assert_array_equal(ekf.P, before_p)
+        np.testing.assert_allclose(ekf.P, ekf.P.T, atol=1e-12)
+
+
+@pytest.mark.parametrize("accel_mode", ["body_specific_force", "world_linear"])
+def test_predict_guards_non_finite_time_accel_and_degenerate_quaternion(accel_mode):
+    ekf = InsEkf(InsConfig(accel_mode=accel_mode))
+    ekf.reset(np.zeros(3), 0.0, velocity=np.array([1.0, 0.0, 0.0]))
+    ekf.predict(float("nan"))
+    ekf.predict(float("inf"))
+    assert ekf.t == 0.0
+
+    # Non-finite accel or zero/non-finite quaternion coasts at constant velocity.
+    a_rest = np.array([0.0, 0.0, G]) if accel_mode == "body_specific_force" else np.zeros(3)
+    ekf.predict(0.1, np.array([float("nan"), 0.0, 0.0]), np.array([1.0, 0.0, 0.0, 0.0]))
+    ekf.predict(0.2, a_rest, np.array([0.0, 0.0, 0.0, 0.0]))
+    ekf.predict(0.3, a_rest, np.array([float("inf"), 0.0, 0.0, 0.0]))
+    assert ekf.t == pytest.approx(0.3)
+    np.testing.assert_allclose(ekf.position, [0.3, 0.0, 0.0], atol=1e-9)
+    np.testing.assert_allclose(ekf.velocity, [1.0, 0.0, 0.0], atol=1e-9)
+    assert np.all(np.isfinite(ekf.P))
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"max_predict_dt": 0.0},
+        {"max_predict_dt": -0.1},
+        {"max_predict_dt": float("nan")},
+        {"gps_sigma_xy": float("nan")},
+        {"baro_sigma": float("inf")},
+        {"gravity": float("nan")},
+        {"accel_bias_walk": float("inf")},
+    ],
+)
+def test_non_finite_and_non_positive_max_predict_dt_config_rejected(kwargs):
+    with pytest.raises(ValueError):
+        InsConfig(**kwargs)
+
+
+def test_reset_rejects_non_finite_inputs_and_negative_sigma():
+    ekf = InsEkf()
+    with pytest.raises(ValueError):
+        ekf.reset(np.array([float("nan"), 0.0, 0.0]), 0.0)
+    with pytest.raises(ValueError):
+        ekf.reset(np.zeros(3), float("inf"))
+    with pytest.raises(ValueError):
+        ekf.reset(np.zeros(3), 0.0, velocity=np.array([0.0, float("nan"), 0.0]))
+    with pytest.raises(ValueError):
+        ekf.reset(np.zeros(3), 0.0, position_sigma=-0.1)
+    with pytest.raises(ValueError):
+        ekf.reset(np.zeros(3), 0.0, baro_bias_sigma=float("nan"))
+
+
+def test_sim_ins_guards_non_finite_config_quat_and_resets_counters():
+    from aerial_kit.estimation import SensorConfig, SimulatedIns
+    from aerial_kit.types import SimState
+
+    for kwargs in (
+        {"gps_rate_hz": float("nan")},
+        {"baro_rate_hz": float("inf")},
+        {"baro_offset_m": float("nan")},
+        {"accel_bias_mps2": (0.0, float("inf"), 0.0)},
+    ):
+        with pytest.raises(ValueError):
+            SensorConfig(**kwargs)
+
+    ins = SimulatedIns(SensorConfig(gps_rate_hz=10.0, baro_rate_hz=20.0, seed=1))
+    s0 = SimState(position=np.zeros(3), velocity=np.zeros(3), t=0.0, attitude_quat=np.array([1.0, 0.0, 0.0, 0.0]))
+    ins.reset(s0)
+    ins.update(SimState(position=np.zeros(3), velocity=np.zeros(3), t=0.2, attitude_quat=np.array([1.0, 0.0, 0.0, 0.0])))
+    assert ins.gps_updates == 1 and ins.baro_updates == 1
+    ins.reset(s0)
+    assert ins.gps_updates == 0 and ins.baro_updates == 0
+
+    with pytest.raises(ValueError, match="non-zero"):
+        ins.update(SimState(position=np.zeros(3), velocity=np.zeros(3), t=0.1, attitude_quat=np.zeros(4)))
+    with pytest.raises(ValueError, match="finite"):
+        ins.update(SimState(position=np.zeros(3), velocity=np.zeros(3), t=float("nan")))

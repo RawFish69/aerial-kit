@@ -35,6 +35,7 @@ Every draw comes from one generator seeded by ``seed``, so a run is repeatable.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, replace
+import math
 from typing import Any, Mapping
 
 import numpy as np
@@ -64,14 +65,20 @@ class SensorConfig:
 
     def __post_init__(self) -> None:
         for name in ("gps_rate_hz", "baro_rate_hz"):
-            if getattr(self, name) <= 0.0:
-                raise ValueError(f"{name} must be > 0")
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value > 0.0):
+                raise ValueError(f"{name} must be finite and > 0")
         for name in ("gps_sigma_xy_m", "gps_sigma_z_m", "baro_sigma_m", "accel_sigma_mps2"):
-            if getattr(self, name) < 0.0:
-                raise ValueError(f"{name} must be >= 0")
+            value = getattr(self, name)
+            if not (math.isfinite(value) and value >= 0.0):
+                raise ValueError(f"{name} must be finite and >= 0")
+        if not math.isfinite(self.baro_offset_m):
+            raise ValueError("baro_offset_m must be finite")
         bias = np.asarray(self.accel_bias_mps2, dtype=float)
         if bias.shape != (3,):
             raise ValueError("accel_bias_mps2 must have 3 components")
+        if not np.all(np.isfinite(bias)):
+            raise ValueError("accel_bias_mps2 must be finite")
         self.accel_bias_mps2 = tuple(float(b) for b in bias)
 
 
@@ -144,6 +151,8 @@ class SimulatedIns:
         self._prev = truth
         self._next_gps = float(truth.t) + 1.0 / self.sensors.gps_rate_hz
         self._next_baro = float(truth.t) + 1.0 / self.sensors.baro_rate_hz
+        self.gps_updates = 0
+        self.baro_updates = 0
         return self._estimate(truth)
 
     def update(self, truth: SimState) -> SimState:
@@ -152,6 +161,8 @@ class SimulatedIns:
             return self.reset(truth)
         s = self.sensors
         t = float(truth.t)
+        if not math.isfinite(t):
+            raise ValueError("truth time must be finite")
         dt = t - float(self._prev.t)
         if dt <= 0.0:
             return self._estimate(truth)
@@ -186,7 +197,12 @@ class SimulatedIns:
         if state.attitude_quat is None:
             return _LEVEL.copy()
         q = np.asarray(state.attitude_quat, dtype=float).reshape(4)
-        return q / np.linalg.norm(q)
+        if not np.all(np.isfinite(q)):
+            raise ValueError("attitude_quat must be finite")
+        norm = float(np.linalg.norm(q))
+        if norm <= 0.0:
+            raise ValueError("attitude_quat must have non-zero norm")
+        return q / norm
 
     def _estimate(self, truth: SimState) -> SimState:
         return SimState(
