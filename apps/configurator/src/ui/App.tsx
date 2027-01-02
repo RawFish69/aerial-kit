@@ -647,7 +647,7 @@ function BrandMark() {
   return (
     <img
       className="brand-mark"
-      src={`${import.meta.env.BASE_URL}brand/aerialkit-rotor-a.svg`}
+      src={`${import.meta.env.BASE_URL}brand/aerial-kit-icon.svg`}
       width={28}
       height={28}
       alt=""

@@ -152,4 +152,4 @@ The [read-only Python example](../examples/firmware/) reads board identity and a
 
 ## Brand and licence
 
-The app uses the selected original **01 Rotor A** symbol. [Brand guide](branding.md) includes the SVG assets and usage details. The configurator is GPL-3.0-or-later; see [its licence](../apps/configurator/LICENSE) and component notices.
+The app uses the Aerial Kit icon, a rocket-style drone with four rotors. The [brand guide](branding.md) has the SVG files and how to use them. The configurator is GPL-3.0-or-later; see [its licence](../apps/configurator/LICENSE) and component notices.
