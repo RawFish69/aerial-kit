@@ -64,8 +64,10 @@ class MujocoSingleWingBackend(DynamicsBackend):
         if not math.isfinite(self._timestep) or self._timestep <= 0.0:
             raise ValueError("simulation.mujoco.timestep must be finite and positive")
         params = _params_from_config(cfg)
-        self._aero = SingleWingDynamics(
-            params, wind_mps=np.asarray(wing_cfg.get("wind_mps", [0.0, 0.0, 0.0]), dtype=float))
+        wind = np.asarray(wing_cfg.get("wind_mps", [0.0, 0.0, 0.0]), dtype=float)
+        if wind.shape != (3,) or not np.all(np.isfinite(wind)):
+            raise ValueError("simulation.singlewing.wind_mps must be 3 finite values (ENU)")
+        self._aero = SingleWingDynamics(params, wind_mps=wind)
         self._servo_rate = float(self._spec.data["articulation"]["elevon_servo"]["max_rate_rad_s"])
         self._mujoco = mujoco
         self._model = mujoco.MjModel.from_xml_string(

@@ -193,11 +193,10 @@ class MujocoFixedWingBackend(DynamicsBackend):
         self._data.qpos[3:7] = quat
         self._data.qvel[:3] = velocity
         self._data.qvel[3:6] = rates
-        self._aero = FixedWingDynamics(
-            self._params,
-            wind_mps=np.asarray(
-                fw_cfg.get("wind_mps", [0.0, 0.0, 0.0]), dtype=float),
-        )
+        wind = np.asarray(fw_cfg.get("wind_mps", [0.0, 0.0, 0.0]), dtype=float)
+        if wind.shape != (3,) or not np.all(np.isfinite(wind)):
+            raise ValueError("simulation.fixedwing.wind_mps must be 3 finite values (ENU)")
+        self._aero = FixedWingDynamics(self._params, wind_mps=wind)
         self._thrust = np.zeros(2, dtype=float)
         self._servo_target = np.zeros(2, dtype=float)
         self._t = float(initial_state.t)
@@ -266,9 +265,10 @@ class MujocoFixedWingBackend(DynamicsBackend):
             raise ValueError("actuator_cmd contains a non-finite value")
 
         self._sync_aero_state()
+        thrust_cmd = np.clip(command[:2], 0.0, self._max_thrust_n)
         alpha = 1.0 if self._thrust_tau_s == 0.0 else (
             1.0 - math.exp(-dt / self._thrust_tau_s))
-        self._thrust += alpha * (command[:2] - self._thrust)
+        self._thrust += alpha * (thrust_cmd - self._thrust)
 
         # Aero sees the hinge angles MuJoCo actually reached, not the command.
         force_body, moment_body = self._aero.aero_forces_moments(
