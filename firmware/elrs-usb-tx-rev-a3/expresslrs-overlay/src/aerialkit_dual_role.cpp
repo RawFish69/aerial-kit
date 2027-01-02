@@ -14,9 +14,11 @@ const esp_partition_t *find_role_partition(const char *role, uint8_t slot)
 {
     char label[8];
     snprintf(label, sizeof(label), "%s_%u", role, slot);
+    const uint8_t ota_index =
+        strcmp(role, "rx") == 0 ? (uint8_t)(2u + slot) : slot;
     return esp_partition_find_first(
         ESP_PARTITION_TYPE_APP,
-        (esp_partition_subtype_t)(ESP_PARTITION_SUBTYPE_APP_OTA_MIN + slot),
+        (esp_partition_subtype_t)(ESP_PARTITION_SUBTYPE_APP_OTA_MIN + ota_index),
         label);
 }
 
@@ -34,7 +36,7 @@ int newest_record(const aerialkit_role_record_t records[2])
     const bool second_valid = aerialkit_role_record_valid(&records[1]);
     if (first_valid && second_valid)
     {
-        return records[1].sequence > records[0].sequence ? 1 : 0;
+        return (int32_t)(records[1].sequence - records[0].sequence) > 0 ? 1 : 0;
     }
     if (first_valid)
     {
@@ -122,11 +124,13 @@ extern "C" bool aerialkit_dual_role_commit_ota(void)
                   .sequence = 0,
                   .tx_slot = 0,
                   .rx_slot = 2,
+                  .reserved = 0,
+                  .crc = 0,
               };
     const uint32_t target_sector = active_index == 0 ? 1u : 0u;
     const uint32_t sequence =
         active.sequence == UINT32_MAX ? 1u : active.sequence + 1u;
-    const uint8_t target_local_slot =
+    const uint8_t target_slot =
         (uint8_t)(pending_target->subtype - ESP_PARTITION_SUBTYPE_APP_OTA_MIN);
 
     aerialkit_role_record_t next = {
@@ -134,14 +138,24 @@ extern "C" bool aerialkit_dual_role_commit_ota(void)
         .sequence = sequence,
         .tx_slot = active.tx_slot,
         .rx_slot = active.rx_slot,
+        .reserved = 0,
+        .crc = 0,
     };
     if (strncmp(pending_target->label, "tx_", 3) == 0)
     {
-        next.tx_slot = target_local_slot;
+        if (target_slot > 1u)
+        {
+            return false;
+        }
+        next.tx_slot = target_slot;
     }
     else if (strncmp(pending_target->label, "rx_", 3) == 0)
     {
-        next.rx_slot = (uint8_t)(2 + target_local_slot);
+        if (target_slot < 2u || target_slot > 3u)
+        {
+            return false;
+        }
+        next.rx_slot = target_slot;
     }
     else
     {

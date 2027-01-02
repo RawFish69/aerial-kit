@@ -11,8 +11,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifndef AERIALKIT_HOST_TEST
 #define AERIALKIT_GPIO_IN_REG (*(volatile uint32_t *)0x6000403cU)
 #define AERIALKIT_IO_MUX_GPIO4_REG (*(volatile uint32_t *)0x60009014U)
+#endif
 #define AERIALKIT_GPIO4_FUNCTION 1U
 #define AERIALKIT_MCU_SEL_SHIFT 12U
 #define AERIALKIT_FUN_IE (1U << 9)
@@ -31,6 +33,7 @@
 #define INVALID_PARTITION_INDEX (-99)
 
 #define ROLE_RECORD_MAGIC 0x414b5253u
+#define ROLE_STATE_SECTOR_SIZE 0x1000u
 
 extern void *bootloader_mmap(uint32_t src_addr, uint32_t size);
 extern void bootloader_munmap(const void *mapping);
@@ -134,7 +137,7 @@ static const role_record_t *newest_record(const role_record_t records[2])
     const bool second_valid = record_valid(&records[1]);
     if (first_valid && second_valid)
     {
-        return records[1].sequence > records[0].sequence
+        return (int32_t)(records[1].sequence - records[0].sequence) > 0
                    ? &records[1]
                    : &records[0];
     }
@@ -201,15 +204,26 @@ int aerialkit_select_boot_partition(const bootloader_state_t *state)
 
     const uint32_t role = (AERIALKIT_GPIO_IN_REG & (1U << 4)) ? ROLE_TX : ROLE_RX;
     const uint32_t state_offset = role_state_offset();
+    role_record_t selected = {0};
     const role_record_t *record = NULL;
 
     if (state_offset != 0)
     {
-        const role_record_t *records = bootloader_mmap(state_offset, 0x2000);
-        if (records != NULL)
+        const uint8_t *mapped =
+            (const uint8_t *)bootloader_mmap(state_offset, 2u * ROLE_STATE_SECTOR_SIZE);
+        if (mapped != NULL)
         {
-            record = newest_record(records);
-            bootloader_munmap(records);
+            const role_record_t sectors[2] = {
+                *(const role_record_t *)(mapped + 0u),
+                *(const role_record_t *)(mapped + ROLE_STATE_SECTOR_SIZE),
+            };
+            bootloader_munmap(mapped);
+            const role_record_t *picked = newest_record(sectors);
+            if (picked != NULL)
+            {
+                selected = *picked;
+                record = &selected;
+            }
         }
     }
 
