@@ -1,4 +1,4 @@
-import { Button, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, Navbar, Popover, ProgressBar, Tag, type Intent } from '@blueprintjs/core';
+import { AnchorButton, Button, HTMLSelect, InputGroup, Menu, MenuDivider, MenuItem, Navbar, Popover, ProgressBar, Tag, type Intent } from '@blueprintjs/core';
 import { Notice } from './panels';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Loader } from '../firmware/flash';
@@ -467,6 +467,13 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
                 {phone ? entry.short ?? entry.label : entry.label}
               </Button>
             ))}
+            <AnchorButton
+              minimal
+              href={`${import.meta.env.BASE_URL}sim/`}
+              title="Open the AerialKit Web Flight Simulator"
+            >
+              {phone ? 'Sim' : 'Simulator'}
+            </AnchorButton>
           </div>
         )}
         {!open && device === 'fc' && (

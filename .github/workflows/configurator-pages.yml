@@ -3,9 +3,9 @@ name: Configurator and GitHub Pages
 on:
   push:
     branches: [main]
-    paths: ['apps/configurator/**', 'firmware/src/**', 'scripts/check_source_scope.py', 'examples/firmware/**', '.github/workflows/configurator-pages.yml']
+    paths: ['apps/configurator/**', 'apps/sim/**', 'assets/meshes/**', 'firmware/src/**', 'scripts/check_source_scope.py', 'examples/firmware/**', '.github/workflows/configurator-pages.yml']
   pull_request:
-    paths: ['apps/configurator/**', 'firmware/src/**', '.github/workflows/configurator-pages.yml']
+    paths: ['apps/configurator/**', 'apps/sim/**', 'assets/meshes/**', 'firmware/src/**', '.github/workflows/configurator-pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -44,6 +44,19 @@ jobs:
       - run: npm run build
         env:
           AK_BASE: /${{ github.event.repository.name }}/
+      - name: Install, test, and build Web Simulator
+        working-directory: apps/sim
+        env:
+          AK_BASE: /${{ github.event.repository.name }}/sim/
+        run: |
+          npm ci
+          npm test
+          npm run build
+      - name: Stage Web Simulator under /sim/ in Pages artifact
+        working-directory: .
+        run: |
+          rm -rf apps/configurator/dist/sim
+          cp -r apps/sim/dist apps/configurator/dist/sim
       - uses: actions/upload-pages-artifact@v4
         with:
           path: apps/configurator/dist

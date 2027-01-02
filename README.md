@@ -61,9 +61,9 @@ SX1280/RFX2401C RF and control side.
 [Dual-role ExpressLRS and diagnostic firmware](firmware/elrs-usb-tx-rev-a3/) ·
 [Native-USB bench guide](docs/RADIO-BENCH.md)
 
-### Web configurator
+### Web configurator & flight simulator
 
-[**Open the configurator**](https://rawfish69.github.io/aerial-kit/) · [Guide](docs/web-configurator.md)
+[**Open the configurator**](https://rawfish69.github.io/aerial-kit/) · [**Open the flight simulator**](https://rawfish69.github.io/aerial-kit/sim/) · [Guide](docs/web-configurator.md)
 
 Live attitude, receiver, sensors and parameter editing in the browser, over USB. Screenshots use the built-in demo board.
 
