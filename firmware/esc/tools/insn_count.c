@@ -380,7 +380,7 @@ void _start(void)
 
     running(1);
     esc.edt = 1u;
-    esc.reply_count = 41u;
+    esc.reply_count = 31u;
     frame(1100u, 1, edges);
     COUNT("frame, telemetry reply",
           ak_esc_on_edges(&esc, NOW, edges, 40000000u));
@@ -407,7 +407,7 @@ void _start(void)
     running(1);
     esc.edt = 1u;
     ak_esc_mailbox_init(&mbox, &esc);
-    mbox.reply_count = 41u;
+    mbox.reply_count = 31u;
     frame(1100u, 1, edges);
     COUNT("dshot, telemetry reply",
           ak_esc_dshot_on_edges(&mbox, NOW, edges, 40000000u, reply, NULL));

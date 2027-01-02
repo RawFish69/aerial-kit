@@ -130,13 +130,19 @@ static void close_section(uint32_t now)
 {
     uint32_t cycles;
 
-    if (P.open_section == AK_PERF_NONE) {
+    if (P.open_section == AK_PERF_NONE ||
+        (unsigned)P.open_section >= (unsigned)AK_PERF_SECTIONS) {
+        P.open_section = AK_PERF_NONE;
         return;
     }
     /* Unsigned subtraction: correct across the counter's 25.6 s wrap at
      * 168 MHz, and the only form that is. */
     cycles = (uint32_t)(now - P.section_start);
-    P.section_cycles[P.open_section] += (uint64_t)cycles;
+    if (UINT64_MAX - P.section_cycles[P.open_section] < (uint64_t)cycles) {
+        P.section_cycles[P.open_section] = UINT64_MAX;
+    } else {
+        P.section_cycles[P.open_section] += (uint64_t)cycles;
+    }
     if (cycles > P.section_max_cycles[P.open_section]) {
         P.section_max_cycles[P.open_section] = cycles;
     }
@@ -193,7 +199,9 @@ void ak_perf_phase(ak_perf_section_t phase)
     }
     now = ak_cycles();
     close_section(now);
-    P.open_section = (phase < AK_PERF_SECTIONS) ? phase : AK_PERF_NONE;
+    P.open_section = ((unsigned)phase < (unsigned)AK_PERF_SECTIONS)
+                         ? phase
+                         : AK_PERF_NONE;
     P.section_start = now;
 }
 
@@ -217,17 +225,20 @@ void ak_perf_loop_end(void)
         /* A port that cannot say how fast it is running cannot be turned into
          * microseconds, and a guess here would be a fabricated number. Count
          * the loop and leave the durations unmeasured. */
-        P.loops++;
+        if (P.loops < UINT32_MAX) {
+            P.loops++;
+        }
         return;
     }
 
     /* Unsigned subtraction, for the same reason close_section uses it. */
     period_us = (uint32_t)(now - P.loop_start) / per_us;
 
-    P.loops++;
-    P.samples++;
+    if (P.loops < UINT32_MAX) {
+        P.loops++;
+    }
     P.period_last_us = period_us;
-    if (P.samples == 1u || period_us < P.period_min_us) {
+    if (P.samples == 0u || period_us < P.period_min_us) {
         P.period_min_us = period_us;
     }
     if (period_us > P.period_max_us) {
@@ -237,12 +248,16 @@ void ak_perf_loop_end(void)
     /* A tenth of the period this loop is trying to hold - see the constant's
      * comment for why it is not flat. Read here rather than cached at init
      * because ak_perf_set_nominal_us() can change the period under a running
-     * profiler. */
-    if (period_us > P.nominal_us +
-                        (P.nominal_us / 10u > AK_PERF_LATE_SLACK_MIN_US
+     * profiler. Subtract before comparing so large nominal values cannot wrap. */
+    {
+        uint32_t slack = P.nominal_us / 10u > AK_PERF_LATE_SLACK_MIN_US
                              ? P.nominal_us / 10u
-                             : AK_PERF_LATE_SLACK_MIN_US)) {
-        P.late++;
+                             : AK_PERF_LATE_SLACK_MIN_US;
+        if (period_us > P.nominal_us && (period_us - P.nominal_us) > slack) {
+            if (P.late < UINT32_MAX) {
+                P.late++;
+            }
+        }
     }
 
     /* Jitter is the distance from the nominal period, either side of it. A
@@ -251,10 +266,17 @@ void ak_perf_loop_end(void)
     jitter = (period_us > P.nominal_us) ? (period_us - P.nominal_us)
                                         : (P.nominal_us - period_us);
     if (jitter >= AK_PERF_JITTER_BINS) {
-        P.jitter_over++;
+        if (P.jitter_over < UINT32_MAX) {
+            P.jitter_over++;
+        }
         jitter = AK_PERF_JITTER_BINS - 1u;
     }
-    P.jitter[jitter]++;
+    if (P.samples < UINT32_MAX) {
+        P.samples++;
+        if (P.jitter[jitter] < UINT32_MAX) {
+            P.jitter[jitter]++;
+        }
+    }
     if (jitter > P.jitter_max_us) {
         P.jitter_max_us = (uint16_t)jitter;
     }
@@ -325,12 +347,16 @@ void ak_perf_snapshot(ak_perf_snapshot_t *out)
 
     for (i = 0u; i < (uint32_t)AK_PERF_SECTIONS; i++) {
         uint64_t avg_cycles;
-        uint32_t ns;
+        uint64_t ns64;
 
         out->section_max_us[i] = (per_us == 0u)
             ? 0u
             : (P.section_max_cycles[i] / per_us);
-        busy_cycles += P.section_cycles[i];
+        if (UINT64_MAX - busy_cycles < P.section_cycles[i]) {
+            busy_cycles = UINT64_MAX;
+        } else {
+            busy_cycles += P.section_cycles[i];
+        }
 
         if (per_us == 0u || P.samples == 0u) {
             out->section_avg_ns[i] = 0u;
@@ -340,8 +366,10 @@ void ak_perf_snapshot(ak_perf_snapshot_t *out)
          * loop in ten costs a tenth of this per loop, which is what a budget
          * is spent in. */
         avg_cycles = P.section_cycles[i] / P.samples;
-        ns = (uint32_t)((avg_cycles * 1000ull) / per_us);
-        out->section_avg_ns[i] = ns;
+        ns64 = (avg_cycles > UINT64_MAX / 1000ull)
+                   ? UINT64_MAX
+                   : (avg_cycles * 1000ull) / per_us;
+        out->section_avg_ns[i] = ns64 > UINT32_MAX ? UINT32_MAX : (uint32_t)ns64;
     }
 
     /* The instrumented sections against the nominal slot, in per-mille. A
@@ -355,6 +383,9 @@ void ak_perf_snapshot(ak_perf_snapshot_t *out)
     {
         uint64_t busy_per_loop = busy_cycles / P.samples;
         uint64_t slot_cycles = (uint64_t)per_us * P.nominal_us;
-        out->load_permille = (uint32_t)((busy_per_loop * 1000ull) / slot_cycles);
+        uint64_t load64 = (busy_per_loop > UINT64_MAX / 1000ull)
+                              ? UINT64_MAX
+                              : (busy_per_loop * 1000ull) / slot_cycles;
+        out->load_permille = load64 > UINT32_MAX ? UINT32_MAX : (uint32_t)load64;
     }
 }

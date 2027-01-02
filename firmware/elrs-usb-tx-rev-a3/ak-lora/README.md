@@ -5,12 +5,12 @@ supervision for running native AerialKit protocols on the **AerialKit 2.4GHz
 LoRa Transceiver** (Rev A3 hardware: ESP32-S3-MINI-1U + SX1280 + RFX2401C).
 
 Status: **host-tested protocol, SX1280 driver, FHSS hop-sync recovery,
-ESP32-S3 HAL adapter, host/FC bridge runtime, and two-node end-to-end/stress
-simulation layer**. Production RF today continues to run the bench-tested
-ExpressLRS 4.1.0 dual-role release (`9b48f01f`); `ak-lora` has been exercised
-only against host mock SX1280 / ESP32-S3 nodes and a simulated lossy 2.4 GHz RF
-air channel and has **not** been compiled with ESP-IDF or flashed/tested on
-physical hardware yet.
+ESP32-S3 HAL adapter, host/FC bridge runtime, standalone TX/RX app loop, and
+two-node end-to-end/stress simulation layer**. Production RF today continues
+to run the bench-tested ExpressLRS 4.1.0 dual-role release (`9b48f01f`);
+`ak-lora` has been exercised only against host mock SX1280 / ESP32-S3 nodes
+and a simulated lossy 2.4 GHz RF air channel and has **not** been compiled with
+ESP-IDF or flashed/tested on physical hardware yet (pending Rev A3 bench run).
 
 ## Hardware contract (`include/ak_lora_rev_a3.h`)
 
@@ -132,6 +132,27 @@ without altering wire frames:
 - **`Fault`**: permanently latched on `GPIO4` `RoleFault`; refuses
   `force_hop_resync()`, `start_acquire()`, `start_locked()`, and packet updates.
 
+## Standalone TX/RX runtime loop (`include/ak_lora_app.h`)
+
+Portable, zero-allocation top-level lifecycle wrapper (`AkLoraApp`) combining
+`Esp32S3Sx1280Hal`, `Sx1280Driver`, `HopSyncController`, and
+`TxBridge`/`RxBridge` over a minimal byte-stream seam (`AppSerialOps`):
+
+```text
+BootRoleCheck -> Binding / Acquiring -> Connected <-> Failsafe
+       \________________________________________/
+                         -> Fault (latched on RoleFault / init error)
+```
+
+- Samples `GPIO4` at boot and on every tick; mismatches permanently latch
+  `AppState::Fault`, force RFX2401C `Shutdown (0/0)`, and emit a neutral,
+  disarmed 26-byte CRSF `0x16` frame to the FC UART on RX.
+- Bounds serial reads per tick (`4 × 64 B`) so noisy host/FC traffic cannot
+  starve TDMA RF slot deadlines.
+- Clamps `tx_drive_dbm` (`[-18, +5]` dBm) and `spi_clock_hz`
+  (`[100 kHz, 18 MHz]`) before touching the HAL or radio driver.
+- Host-tested only; pending ESP-IDF build and physical Rev A3 bench run.
+
 ## ESP32-S3 HAL adapter (`include/ak_lora_esp32s3_hal.h`)
 
 Zero-allocation binding from `Sx1280Hal` to ESP32-S3 peripherals (`SPI2_HOST`,
@@ -176,6 +197,13 @@ python3 -m unittest discover -s firmware/elrs-usb-tx-rev-a3/tests -p "test_ak_lo
 - `tests/ak_lora_bench_analyzer.py` + `tests/fixtures/ak_lora_telemetry_sample.json`:
   offline link-quality and AKP tunnel-latency JSON/JSONL analyzer producing
   PASS/FAIL/NOT_TESTED reports (explicitly marked `host_simulation_only`).
+- `tests/native_ak_lora/test_ak_lora_app.cpp`: cross-layer `AkLoraApp`
+  boot-to-flight lifecycle test loaded dynamically from
+  `protocols/vectors/akp.json` and `protocols/vectors/crsf.json` verifying boot
+  role-pin mismatch shutdown, byte-exact golden `AA 55` AKP and CRSF RC demux
+  parity, dynamic bind, multi-chunk `captured_log_get_reply` round-trip over
+  packet drop, blackout failsafe/recovery, runtime `GPIO4` `RoleFault` latch,
+  and strict `+5 dBm` PA / RFX2401C Table 6 invariants.
 - `tests/native_ak_lora/test_ak_lora_stress.cpp`: `HopSyncController` unit
   tests (uint32 wraparound, dwell stepping, phase error, permanent `Fault`
   latch), cold prebound acquisition across offset slots, `+3%`/`-3%` continuous

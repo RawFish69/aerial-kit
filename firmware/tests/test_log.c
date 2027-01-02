@@ -1308,6 +1308,137 @@ static void test_flash_multi_wrap_and_recovery(void)
     multi_fail_block_read = 0;
 }
 
+static int multi_fail_erase_sector1;
+
+static int multi_erase_fail_s1(unsigned index)
+{
+    if (index == 1u && multi_fail_erase_sector1) {
+        return -1;
+    }
+    return multi_erase(index);
+}
+
+static void test_flash_and_log_hardening(void)
+{
+    ak_flashlog_store_t mstore;
+    ak_flashlog_t log;
+    ak_flashlog_t resumed;
+    ak_log_t ring;
+    ak_log_record_t rec = flash_record(42u, 1u);
+    ak_log_record_t got;
+    uint8_t wire[AK_LOG_WIRE_BYTES];
+
+    /* 1. NULL-pointer guards across flashlog and RAM ring APIs. */
+    expect("flashlog guards NULL pointers cleanly",
+           ak_flashlog_resume(0, &store) == AK_FLASHLOG_NO_STORAGE &&
+               ak_flashlog_push(0, &rec) == AK_FLASHLOG_NO_STORAGE &&
+               ak_flashlog_service(0, 1) == AK_FLASHLOG_NO_STORAGE &&
+               ak_flashlog_count(0) == 0u &&
+               ak_flashlog_record_at(0, 0u, &got) == 0 &&
+               ak_flashlog_dump(0, capture_printf) == 0u &&
+               ak_flashlog_dump(&log, 0) == 0u &&
+               ak_flashlog_clear(0) == AK_FLASHLOG_NO_STORAGE &&
+               ak_log_encode_record(0, wire, sizeof wire) == 0u &&
+               ak_log_encode_record(&rec, 0, sizeof wire) == 0u);
+
+    ak_log_init(0);
+    expect("ram log resume refuses NULL", ak_log_resume(0) == 0);
+    ak_log_set_decimation(0, 4u);
+    ak_log_push(0, &rec);
+    ak_log_reset(0);
+    ak_log_write_record(0, capture_printf);
+    ak_log_write_record(&rec, 0);
+    ak_log_write_header(0);
+    ak_log_dump(0, capture_printf);
+    expect("ram log get refuses NULL and corrupt ring state",
+           ak_log_get(0, 0u, &got) == 0 &&
+               ak_log_get(&ring, 0u, 0) == 0);
+    memset(&ring, 0, sizeof ring);
+    ring.head = AK_LOG_CAPACITY;
+    ring.count = 1u;
+    expect("corrupt ram ring head is ignored safely by get",
+           ak_log_get(&ring, 0u, &got) == 0);
+    ak_log_push(&ring, &rec);
+    expect("corrupt ram ring head is ignored safely by push",
+           ring.written == 0u);
+    captured_len = 0;
+    captured[0] = '\0';
+    ak_log_dump(&ring, capture_printf);
+    expect("corrupt ram ring head emits nothing on dump", captured_len == 0u);
+
+    multi_start(&mstore, 0);
+    (void)ak_flashlog_resume(&log, &mstore);
+    expect("flashlog push refuses NULL record",
+           ak_flashlog_push(&log, 0) == AK_FLASHLOG_WRITE_FAILED &&
+               ak_flashlog_count(&log) == 0u);
+
+    /* 2. Partial header where word 0 remained erased (0xFFFFFFFF) but later
+     * header bytes were programmed must require an erase before writing. */
+    multi_flash[0][12] = 0x00u;
+    expect("header with erased magic but dirty body demands erase",
+           ak_flashlog_push(&log, &rec) == AK_FLASHLOG_NEEDS_ERASE);
+    expect("erasing that dirty header lets writing proceed",
+           ak_flashlog_service(&log, 1) == AK_FLASHLOG_OK &&
+               ak_flashlog_push(&log, &rec) == AK_FLASHLOG_OK &&
+               ak_flashlog_count(&log) == 1u);
+
+    /* 3. Sequence rollover from 0xFFFFFFFF skips 0 and orders 1 as newer. */
+    multi_start(&mstore, 0);
+    (void)ak_flashlog_resume(&log, &mstore);
+    log.sequence = 0xFFFFFFFFu;
+    for (uint32_t i = 0u; i < 4u; i++) {
+        ak_log_record_t r = flash_record(100u + i, 1u);
+        (void)ak_flashlog_push(&log, &r);
+    }
+    ak_log_record_t wrapped = flash_record(200u, 2u);
+    expect("push wraps sector sequence past UINT32_MAX without writing 0",
+           ak_flashlog_push(&log, &wrapped) == AK_FLASHLOG_OK &&
+               log.sequence == 1u && log.sector == 1u && log.slot == 1u);
+    expect("resume ranks wrapped sequence 1 newer than 0xFFFFFFFF",
+           ak_flashlog_resume(&resumed, &mstore) == AK_FLASHLOG_OK &&
+               resumed.sequence == 1u && resumed.sector == 1u &&
+               ak_flashlog_count(&resumed) == 5u);
+    expect("record_at keeps oldest-first order across sequence rollover",
+           ak_flashlog_record_at(&resumed, 0u, &got) == 1 &&
+               got.time_ms == 100u &&
+               ak_flashlog_record_at(&resumed, 4u, &got) == 1 &&
+               got.time_ms == 200u);
+
+    /* 4. Partial failure in ak_flashlog_clear rescans surviving flash state. */
+    multi_start(&mstore, 0);
+    mstore.erase = multi_erase_fail_s1;
+    multi_fail_erase_sector1 = 1;
+    (void)ak_flashlog_resume(&log, &mstore);
+    for (uint32_t i = 0u; i < 5u; i++) {
+        ak_log_record_t r = flash_record(300u + i, 1u);
+        (void)ak_flashlog_push(&log, &r);
+    }
+    expect("partial clear failure rescans surviving sectors",
+           ak_flashlog_clear(&log) == AK_FLASHLOG_WRITE_FAILED &&
+               ak_flashlog_count(&log) == 1u &&
+               log.sector == 1u && log.slot == 1u);
+    multi_fail_erase_sector1 = 0;
+
+    /* 5. Region smaller than header is treated safely with no OOB read. */
+    {
+        ak_flashlog_region_t tiny_regions[1] = {
+            { .base = (uint32_t)(uintptr_t)&multi_flash[0][0], .bytes = 16u }
+        };
+        ak_flashlog_store_t tiny_store = {
+            .regions = tiny_regions,
+            .count = 1u,
+            .read = multi_read,
+            .read_block = 0,
+            .erase = multi_erase,
+            .write = multi_write,
+        };
+        expect("tiny region resumes empty and refuses push",
+               ak_flashlog_resume(&log, &tiny_store) == AK_FLASHLOG_OK &&
+                   ak_flashlog_count(&log) == 0u &&
+                   ak_flashlog_push(&log, &rec) == AK_FLASHLOG_NO_STORAGE);
+    }
+}
+
 void test_blackbox(void)
 {
     test_ring();
@@ -1322,4 +1453,5 @@ void test_blackbox(void)
     test_flash_damage();
     test_flash_clear_and_absence();
     test_flash_multi_wrap_and_recovery();
+    test_flash_and_log_hardening();
 }

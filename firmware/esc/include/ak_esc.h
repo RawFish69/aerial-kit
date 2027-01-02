@@ -4,6 +4,7 @@
 
 #include <stdint.h>
 
+#include "ak_esc_diag.h"
 #include "ak_esc_dshot.h"
 #include "ak_esc_hal.h"
 
@@ -180,6 +181,7 @@ typedef struct {
     uint8_t decel;            /* slewing down toward lower target duty */
 
     uint32_t desync_events;
+    ak_esc_diag_t diag;
 } ak_esc_t;
 
 /* Defaults sized for a 5 inch class motor on 4S. Every motor needs its own
@@ -226,5 +228,8 @@ void ak_esc_on_hw_fault(ak_esc_t *esc);
 
 /* Electrical revolutions per minute, 0 unless running. */
 uint32_t ak_esc_erpm(const ak_esc_t *esc);
+
+/* Current EDT STATE_EVENTS / lockout status byte for telemetry reporting. */
+uint8_t ak_esc_status_events(const ak_esc_t *esc);
 
 #endif /* AK_ESC_H */

@@ -19,8 +19,9 @@ for target in "cortex-m0plus cortex-m0 AK_ESC_PORT_TARGET_G071" \
         -Wall -Wextra -Werror -Wpedantic -Wshadow -Wundef -Wconversion \
         -Wsign-conversion -Wdouble-promotion -Wstrict-prototypes \
         -Wmissing-prototypes -Wcast-qual -Wformat=2 \
-        tools/insn_count.c src/ak_esc.c src/ak_esc_cfg.c src/ak_esc_dshot.c \
-        src/ak_esc_mailbox.c src/ak_esc_port.c src/ak_esc_stm32.c \
+        tools/insn_count.c src/ak_esc.c src/ak_esc_cfg.c src/ak_esc_diag.c \
+        src/ak_esc_dshot.c src/ak_esc_mailbox.c src/ak_esc_port.c \
+        src/ak_esc_stm32.c \
         -lgcc -o "$out/insn_count.elf"
     "$QEMU" -cpu "$model" -one-insn-per-tb -d exec,nochain -D "$out/trace.log" \
         "$out/insn_count.elf" >"$out/names.txt"

@@ -837,6 +837,57 @@ static void test_le_no_frame_ever_beats_the_bound(void)
            worst == AK_LOGENC_MAX_FRAME_BYTES);
 }
 
+static void test_le_hardening(void)
+{
+    uint8_t hdr[AK_LOGENC_HEADER_BYTES];
+    uint8_t frame[AK_LOGENC_MAX_FRAME_BYTES];
+    ak_logenc_header_t h;
+    ak_logenc_enc_t enc;
+    ak_logenc_dec_t dec;
+    ak_log_record_t src;
+    ak_log_record_t got;
+    ak_log_record_t sentinel;
+
+    make_record(&src, 1u, 0);
+    ak_logenc_encoder_init(0, AK_LOGENC_MASK_ALL, 0u);
+    ak_logenc_decoder_init(0, AK_LOGENC_MASK_ALL);
+    ak_logenc_encoder_init(&enc, AK_LOGENC_MASK_ALL, 0u);
+    ak_logenc_decoder_init(&dec, AK_LOGENC_MASK_ALL);
+
+    expect("logenc refuses NULL pointers across header and frame APIs",
+           ak_logenc_write_header(AK_LOGENC_MASK_ALL, 1000u, 1u, 0u, 0,
+                                  sizeof hdr) == 0u &&
+               ak_logenc_read_header(0, sizeof hdr, &h) == 0 &&
+               ak_logenc_read_header(hdr, sizeof hdr, 0) == 0 &&
+               ak_logenc_encode(0, &src, frame, sizeof frame) == 0u &&
+               ak_logenc_encode(&enc, 0, frame, sizeof frame) == 0u &&
+               ak_logenc_encode(&enc, &src, 0, sizeof frame) == 0u &&
+               ak_logenc_decode(0, frame, sizeof frame, &got) == 0u &&
+               ak_logenc_decode(&dec, 0, sizeof frame, &got) == 0u &&
+               ak_logenc_decode(&dec, frame, sizeof frame, 0) == 0u);
+
+    /* Prime the decoder with a valid keyframe, then feed a P-frame carrying a
+     * 10-byte varint whose 64th bit overflows (byte 0x02 at shift 63). */
+    unsigned n = ak_logenc_encode(&enc, &src, frame, sizeof frame);
+    memset(&got, 0, sizeof got);
+    expect("keyframe primes decoder before varint overflow check",
+           n > 0u && ak_logenc_decode(&dec, frame, n, &got) == n);
+
+    uint8_t bad_varint[1u + AK_LOGENC_MAP_BYTES + 10u];
+    memset(bad_varint, 0, sizeof bad_varint);
+    bad_varint[0] = (uint8_t)AK_LOGENC_P;
+    bad_varint[1] = 0x01u; /* time_ms changed */
+    for (unsigned i = 0u; i < 9u; i++) {
+        bad_varint[1u + AK_LOGENC_MAP_BYTES + i] = 0x80u;
+    }
+    bad_varint[1u + AK_LOGENC_MAP_BYTES + 9u] = 0x02u;
+    memset(&sentinel, 0x3C, sizeof sentinel);
+    got = sentinel;
+    expect("varint overflowing 64 bits is refused without touching output",
+           ak_logenc_decode(&dec, bad_varint, sizeof bad_varint, &got) == 0u &&
+               memcmp(&got, &sentinel, sizeof got) == 0);
+}
+
 void test_logenc(void)
 {
     test_le_the_keyframe_is_the_wire_record();
@@ -850,4 +901,5 @@ void test_logenc(void)
     test_le_every_refusal_is_a_refusal();
     test_le_the_header_says_what_the_log_is();
     test_le_no_frame_ever_beats_the_bound();
+    test_le_hardening();
 }

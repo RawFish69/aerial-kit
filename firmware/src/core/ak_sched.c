@@ -68,10 +68,21 @@ void ak_sched_init(void)
     used_count = 0;
 }
 
+/* Signed 32-bit wrap-safe comparisons distinguish future deadlines from past
+ * ones only within half the counter's span. */
+#define AK_SCHED_MAX_PERIOD_US 0x7FFFFFFFu
+
+static void sat_inc(uint32_t *counter)
+{
+    if (*counter < UINT32_MAX) {
+        (*counter)++;
+    }
+}
+
 int ak_sched_add(const char *name, void (*fn)(void *), void *ctx,
                  uint32_t period_us, ak_sched_prio_t prio)
 {
-    if (fn == 0 || period_us == 0u) {
+    if (fn == 0 || period_us == 0u || period_us > AK_SCHED_MAX_PERIOD_US) {
         return -1;
     }
     for (int i = 0; i < AK_SCHED_MAX_TASKS; i++) {
@@ -102,7 +113,8 @@ int ak_sched_set_period(int task, uint32_t period_us, uint32_t now_us)
     if (task < 0 || task >= AK_SCHED_MAX_TASKS) {
         return -1;
     }
-    if (!tasks[task].used || period_us == 0u) {
+    if (!tasks[task].used || period_us == 0u ||
+        period_us > AK_SCHED_MAX_PERIOD_US) {
         return -1;
     }
     tasks[task].period_us            = period_us;
@@ -153,42 +165,55 @@ static int pick_due(uint32_t now_us)
 
 static void run_task(int id, uint32_t now_us)
 {
-    ak_task_t *t = &tasks[id];
-    uint32_t   lateness = now_us - t->due_us;   /* >= 0: pick_due said so */
-    uint32_t   start    = ak_time_us();
+    ak_task_t *t             = &tasks[id];
+    void     (*fn_before)(void *) = t->fn;
+    uint32_t   period_before = t->period_us;
+    uint32_t   due_before    = t->due_us;
+    uint32_t   lateness      = now_us - due_before; /* >= 0: pick_due said so */
+    uint32_t   start         = ak_time_us();
     uint32_t   took;
 
-    t->stats.runs++;
+    sat_inc(&t->stats.runs);
     /* The slack this task's own period earns it - see the constant's comment
      * for why it is not flat. Read here rather than at registration because
      * ak_sched_set_period() can change the period under a running table. */
-    if (lateness > ak_sched_slack_us(t->period_us)) {
-        t->stats.late++;
+    if (lateness > ak_sched_slack_us(period_before)) {
+        sat_inc(&t->stats.late);
         if (lateness > t->stats.late_max_us) {
             t->stats.late_max_us = lateness;
         }
     }
 
-    t->fn(t->ctx);
+    fn_before(t->ctx);
+
+    if (!t->used || t->fn != fn_before || t->period_us == 0u) {
+        return;
+    }
 
     took = ak_time_us() - start;
     t->stats.last_us = took;
     if (took > t->stats.max_us) {
         t->stats.max_us = took;
     }
-    if (took > t->period_us) {
-        t->stats.overrun++;
+    if (took > period_before) {
+        sat_inc(&t->stats.overrun);
     }
 
-    /* Past every period that has already elapsed, counting the ones it never
-     * got. See the note at the top of this file for why this is a division
-     * rather than a loop. */
-    {
-        uint32_t behind = (uint32_t)(now_us - t->due_us);
-        uint32_t skip   = behind / t->period_us;
+    /* Leave deadlines alone if the callback re-armed or retuned itself.
+     * Otherwise advance past every period that has already elapsed, counting
+     * the ones it never got. See the note at the top of this file for why
+     * this is a division rather than a loop. */
+    if (t->period_us == period_before && t->due_us == due_before &&
+        !t->need_arm) {
+        uint32_t behind = (uint32_t)(now_us - due_before);
+        uint32_t skip   = behind / period_before;
 
-        t->due_us += (skip + 1u) * t->period_us;
-        t->stats.missed += skip;
+        t->due_us += (skip + 1u) * period_before;
+        if (t->stats.missed > UINT32_MAX - skip) {
+            t->stats.missed = UINT32_MAX;
+        } else {
+            t->stats.missed += skip;
+        }
     }
 }
 

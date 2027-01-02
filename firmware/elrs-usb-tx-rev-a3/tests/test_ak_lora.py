@@ -93,6 +93,28 @@ class AkLoraHostTests(unittest.TestCase):
             self._run_native_test("test_ak_lora_stress.cpp", "test_ak_lora_stress"),
         )
 
+    def test_ak_lora_app_golden_vectors_host_program(self) -> None:
+        akp_doc = json.loads((REPO_ROOT / "protocols" / "vectors" / "akp.json").read_text(encoding="utf-8"))
+        crsf_doc = json.loads((REPO_ROOT / "protocols" / "vectors" / "crsf.json").read_text(encoding="utf-8"))
+        lines: list[str] = []
+        for case in crsf_doc["cases"]:
+            if case["frame_type"] == 0x16:
+                lines.append(f"CRSF_RC {case['name']} {case['raw_hex']}")
+        for case in akp_doc["cases"]:
+            kind = "AKP_RSP" if case["response"] else "AKP_REQ"
+            lines.append(f"{kind} {case['name']} {case['raw_hex']}")
+        with tempfile.TemporaryDirectory() as temporary:
+            vec_path = Path(temporary) / "golden_vectors.txt"
+            vec_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+            self.assertIn(
+                "OK",
+                self._run_native_test(
+                    "test_ak_lora_app.cpp",
+                    "test_ak_lora_app",
+                    args=("--vectors", str(vec_path)),
+                ),
+            )
+
     def test_ak_lora_esp32s3_hal_telemetry_summary(self) -> None:
         raw_json = self._run_native_test(
             "test_ak_lora_esp32s3_hal.cpp",

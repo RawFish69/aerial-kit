@@ -43,6 +43,7 @@ typedef struct {
     uint8_t have_sense;
     uint8_t bidirectional;
     uint8_t running;
+    uint8_t status_events; /* AK_ESC_DIAG_LOCK_* / active alert bits */
 } ak_esc_telem_snapshot_t;
 
 typedef void (*ak_esc_dshot_reply_fn)(void *ctx, uint32_t levels,

@@ -86,6 +86,9 @@ int ak_esc_boot_main(void)
     if (ak_esc_apply_cfg_block(&g_esc, &cfg_blk) != AK_ESC_CFG_OK) {
         return -1;
     }
+    (void)ak_esc_status_events(&g_esc);
+    (void)ak_esc_diag_cal_sample(&g_esc.diag, 0, esc_cfg.current_limit_ma);
+    (void)ak_esc_diag_dshot_err_per_10k(&g_esc.diag);
     ak_esc_mailbox_init(&g_mbox, &g_esc);
     if (ak_esc_stm32_bind_esc(&g_drv, &g_esc) != 0) {
         return -1;

@@ -2,6 +2,9 @@
 
 void ak_log_init(ak_log_t *log)
 {
+    if (log == 0) {
+        return;
+    }
     log->magic = AK_LOG_MAGIC;
     log->version = AK_LOG_VERSION;
     log->capacity = AK_LOG_CAPACITY;
@@ -15,6 +18,9 @@ void ak_log_init(ak_log_t *log)
 
 int ak_log_resume(ak_log_t *log)
 {
+    if (log == 0) {
+        return 0;
+    }
     /* Every field has to make sense before the records are believed: the magic
      * says this is a log, the version says it is this layout, the capacity says
      * the records fit the array they are in, and head and count say the ring
@@ -35,11 +41,18 @@ int ak_log_resume(ak_log_t *log)
 
 void ak_log_set_decimation(ak_log_t *log, uint16_t loops_per_record)
 {
+    if (log == 0) {
+        return;
+    }
     log->decimation = loops_per_record == 0 ? 1 : loops_per_record;
 }
 
 void ak_log_push(ak_log_t *log, const ak_log_record_t *record)
 {
+    if (log == 0 || record == 0 ||
+        log->head >= AK_LOG_CAPACITY || log->count > AK_LOG_CAPACITY) {
+        return;
+    }
     log->records[log->head] = *record;
     log->head = (uint16_t)((log->head + 1u) % AK_LOG_CAPACITY);
     if (log->count < AK_LOG_CAPACITY) {
@@ -57,7 +70,9 @@ void ak_log_reset(ak_log_t *log)
 
 int ak_log_get(const ak_log_t *log, uint16_t index, ak_log_record_t *out)
 {
-    if (index >= log->count) {
+    if (log == 0 || out == 0 ||
+        log->count > AK_LOG_CAPACITY || log->head >= AK_LOG_CAPACITY ||
+        index >= log->count) {
         return 0;
     }
     uint16_t start = log->count < AK_LOG_CAPACITY ? 0 : log->head;
@@ -68,6 +83,9 @@ int ak_log_get(const ak_log_t *log, uint16_t index, ak_log_record_t *out)
 
 void ak_log_write_record(const ak_log_record_t *record, ak_printf_fn out)
 {
+    if (record == 0 || out == 0) {
+        return;
+    }
     out("%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u,%u,%u,"
         "%u,%u,%d,%d,%d,%d,%d,%u,%u,%u,%u,%u,%u,"
         "%u,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,"
@@ -100,6 +118,9 @@ void ak_log_write_record(const ak_log_record_t *record, ak_printf_fn out)
 
 void ak_log_write_header(ak_printf_fn out)
 {
+    if (out == 0) {
+        return;
+    }
     out("# units: gyro 0.1 dps, accel 0.001 g, attitude 0.1 deg, "
         "alt mm above the take-off reference, sticks per-mille, torque "
         "percent, motor 0..254\n");
@@ -131,6 +152,10 @@ void ak_log_write_header(ak_printf_fn out)
 
 void ak_log_dump(const ak_log_t *log, ak_printf_fn out)
 {
+    if (log == 0 || out == 0 ||
+        log->count > AK_LOG_CAPACITY || log->head >= AK_LOG_CAPACITY) {
+        return;
+    }
     out("# aerialkit blackbox, %u records", log->count);
     if (log->overwritten > 0) {
         out(" (%u overwritten, so this starts part way through)", log->overwritten);
@@ -160,7 +185,7 @@ static unsigned put_i16(uint8_t *out, unsigned at, int16_t value)
 unsigned ak_log_encode_record(const ak_log_record_t *record, uint8_t *out,
                               unsigned capacity)
 {
-    if (capacity < AK_LOG_WIRE_BYTES) {
+    if (record == 0 || out == 0 || capacity < AK_LOG_WIRE_BYTES) {
         return 0;
     }
 

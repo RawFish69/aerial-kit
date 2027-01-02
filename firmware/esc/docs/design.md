@@ -129,39 +129,39 @@ on silicon; IRQ entry/exit adds 16 cycles on M0+ and 12 cycles on M4).
 
 | Object | M0+ (`STM32G071`) | M4 (`STM32G431`) |
 | --- | ---: | ---: |
-| `ak_esc.o` | 3924 B | 3566 B |
-| `ak_esc_dshot.o` | 556 B | 550 B |
-| `ak_esc_mailbox.o` | 1032 B | 990 B |
+| `ak_esc.o` | 4688 B | 4226 B |
+| `ak_esc_cfg.o` | 2432 B | 2202 B |
+| `ak_esc_diag.o` | 882 B | 772 B |
+| `ak_esc_dshot.o` | 564 B | 556 B |
+| `ak_esc_mailbox.o` | 1028 B | 1020 B |
 | `ak_esc_port.o` | 860 B | 796 B |
-| `ak_esc_stm32.o` | 3822 B | 3268 B |
-| **Total `.text` (0 `.data`, 0 `.bss`)** | **10194 B** | **9170 B** |
+| `ak_esc_stm32.o` | 3974 B | 3424 B |
+| **Total `.text` (0 `.data`, 0 `.bss`)** | **14428 B** | **12996 B** |
 
-Static state sizes: `sizeof(ak_esc_t) = 296 B`,
-`sizeof(ak_esc_mailbox_t) = 252 B`, `sizeof(ak_esc_stm32_t) = 232 B`
-(**780 B** combined, excluding stack and libgcc divide helpers on M0+).
+Static state sizes: `sizeof(ak_esc_t) = 416 B` (includes embedded `ak_esc_diag_t`),
+`sizeof(ak_esc_mailbox_t) = 252 B`, `sizeof(ak_esc_stm32_t) = 236 B`
+(**904 B** combined, excluding stack and libgcc divide helpers on M0+).
 
 ### STM32 HAL & ISR instruction counts (`make -C firmware/esc insn-count`)
 
 | Entrypoint | Domain | M0+ (`G071`) insns | Est. µs @ 64 MHz | M4 (`G431`) insns | Est. µs @ 170 MHz |
 | --- | --- | ---: | ---: | ---: | ---: |
-| `ak_esc_stm32_on_tim1_brk_isr` | Fault | 100 | 3.1 | 73 | 0.9 |
+| `ak_esc_stm32_on_tim1_brk_isr` | Fault | 109 | 3.4 | 78 | 0.9 |
 | `ak_esc_stm32_on_tim1_up_isr` (idle cycle, 47/48) | Fast | 41 | 1.3 | 30 | 0.4 |
-| `ak_esc_stm32_on_tim1_up_isr` (1 kHz tick + drain) | Fast | 587 | 18.3 | 397 | 4.7 |
+| `ak_esc_stm32_on_tim1_up_isr` (1 kHz tick + drain) | Fast | 672 | 21.0 | 448 | 5.3 |
 | `ak_esc_stm32_on_tim1_com_isr` | Fast | 76 | 2.4 | 45 | 0.5 |
-| `ak_esc_stm32_on_comp_isr` (sample) | Fast | 129 | 4.0 | 78 | 0.9 |
-| `ak_esc_stm32_on_comp_isr` (crossing accepted) | Fast | 301 | 9.4 | 178 | 2.1 |
+| `ak_esc_stm32_on_comp_isr` (sample) | Fast | 130 | 4.1 | 78 | 0.9 |
+| `ak_esc_stm32_on_comp_isr` (crossing accepted) | Fast | 303 | 9.5 | 179 | 2.1 |
 | `ak_esc_stm32_on_tim2_isr` (blank expiry) | Fast | 70 | 2.2 | 50 | 0.6 |
-| `ak_esc_stm32_on_tim2_isr` (commutate) | Fast | 405 | 12.7 | 278 | 3.3 |
-| `ak_esc_stm32_on_adc_dma_isr` | Fast | 130 | 4.1 | 95 | 1.1 |
-| `ak_esc_stm32_on_dshot_dma_isr` (RX + eRPM TX setup) | DShot | 1365 | 42.7 | 1020 | 12.0 |
+| `ak_esc_stm32_on_tim2_isr` (commutate) | Fast | 429 | 13.4 | 291 | 3.4 |
+| `ak_esc_stm32_on_adc_dma_isr` | Fast | 155 | 4.8 | 109 | 1.3 |
+| `ak_esc_stm32_on_dshot_dma_isr` (RX + eRPM TX setup) | DShot | 1394 | 43.6 | 1044 | 12.3 |
 | `ak_esc_stm32_on_dshot_dma_isr` (TX done → re-arm RX) | DShot | 118 | 3.7 | 81 | 1.0 |
-| `ak_esc_stm32_set_bridge` | Fast | 95 | 3.0 | 66 | 0.8 |
+| `ak_esc_stm32_set_bridge` | Fast | 105 | 3.3 | 72 | 0.8 |
 
-Note on `STM32G071` bidirectional DShot600 turnaround: caching the DShot
-150/300/600 reply bit ticks and switching to pointer loops shaved 166 insns on
-M0+ (`1531 → 1365`) and 59 insns on M4 (`1079 → 1020`). On `STM32G431`
-(170 MHz), 1020 insns (~12.0 µs at 2 CPI) clears the ~30 µs reply gap with
-ample margin. On `STM32G071` (64 MHz), 1365 insns (~42.7 µs at 2 CPI under
+Note on `STM32G071` bidirectional DShot600 turnaround: on `STM32G431`
+(170 MHz), 1044 insns (~12.3 µs at 2 CPI) clears the ~30 µs reply gap with
+ample margin. On `STM32G071` (64 MHz), 1394 insns (~43.6 µs at 2 CPI under
 `-Os`) exceeds the ~30 µs DShot600 gap; closing that on M0+ requires either
 DShot300, a fused 16-bit edge decoder / `-O2` hot-path compile, and DWT/GPIO
 timing on silicon.
@@ -227,24 +227,56 @@ stays strictly single-threaded. `tests/test_stm32_boot.c` verifies all register
 writes, sequencing, timeout paths, AF-enable guards, NVIC word alignment,
 priority ordering, and `G071` IRQ 13 deferral against an ordered mock trace.
 
-### Standalone linked ELF footprint (`make -C firmware/esc link-check`)
+### Standalone linked ELF footprint & automated budgets (`make -C firmware/esc link-check`)
 
 Linked with `arm-none-eabi-gcc` 13.3.1 (`-Os -mthumb -ffreestanding
--fno-builtin -nostdlib -Wl,--gc-sections -Wl,--no-undefined` + `-lgcc`, zero
-warnings, zero undefined symbols) using `tools/link_check_main.c` as the entry
-point pulling in `ak_esc.c`, `ak_esc_dshot.c`, `ak_esc_mailbox.c`,
-`ak_esc_port.c`, `ak_esc_stm32.c`, and `ak_esc_stm32_boot.c`. Simulated /
-link-verified only; not yet flashed on hardware.
+-fno-builtin -nostdlib -fstack-usage -Wl,--gc-sections -Wl,--no-undefined` +
+`-lgcc`, zero warnings, zero undefined symbols) using `tools/link_check_main.c`
+pulling in `ak_esc.c`, `ak_esc_cfg.c`, `ak_esc_diag.c`, `ak_esc_dshot.c`,
+`ak_esc_mailbox.c`, `ak_esc_port.c`, `ak_esc_stm32.c`, and
+`ak_esc_stm32_boot.c`. `link-check` enforces `FLASH <= 20480 B`,
+`RAM <= 2048 B`, stack headroom `>= 2048 B` against conservative 32 KB SRAM,
+strictly `static` `.su` entries, and max single-function stack frame
+`<= 512 B`. Simulated / link-verified only; not yet flashed on hardware.
 
-| Section / Total | `ak_esc_g071.elf` (`STM32G071`, M0+) | `ak_esc_g431.elf` (`STM32G431`, M4) |
-| --- | ---: | ---: |
-| `.isr_vector` | 192 B | 472 B |
-| `.text` | 11768 B | 10280 B |
-| `.rodata` | 340 B | 340 B |
-| `.data` | 0 B | 0 B |
-| `.bss` | 808 B | 804 B |
-| **Flash total** (`.isr_vector` + `.text` + `.rodata` + `.data`) | **12300 B** (9.4% of 128 KB) | **11092 B** (8.5% of 128 KB) |
-| **RAM total** (`.data` + `.bss`) | **808 B** (2.2% of 36 KB; 2.5% of 32 KB w/ parity) | **804 B** (2.5% of 32 KB) |
+| Section / Metric | `ak_esc_g071.elf` (`STM32G071`, M0+) | `ak_esc_g431.elf` (`STM32G431`, M4) | Budget |
+| --- | ---: | ---: | ---: |
+| `.isr_vector` | 192 B | 472 B | — |
+| `.text` | 15828 B | 13952 B | — |
+| `.rodata` | 244 B | 244 B | — |
+| `.data` | 0 B | 0 B | — |
+| `.bss` | 932 B | 928 B | — |
+| **Flash total** (`.isr_vector` + `.text` + `.rodata` + `.data`) | **16264 B** (12.4% of 128 KB) | **14668 B** (11.2% of 128 KB) | ≤ 20480 B |
+| **RAM total** (`.data` + `.bss`) | **932 B** (2.5% of 36 KB; 2.8% w/ parity) | **928 B** (2.8% of 32 KB) | ≤ 2048 B |
+| **Stack headroom** (vs 32 KB SRAM) | **31836 B** | **31840 B** | ≥ 2048 B |
+| **Max single-fn stack** (`ak_esc_boot_main`) | **416 B** | **400 B** | ≤ 512 B |
+
+## Power-on diagnostics, fault history, and EDT scheduling (`ak_esc_diag.h` / `ak_esc_diag.c`)
+
+`ak_esc_diag_t` (embedded in `ak_esc_t`, 112 B, zero heap) provides:
+
+- **Pre-arm lockout bitmask (`AK_ESC_DIAG_LOCK_*`):** fresh sense (`NO_SENSE`),
+  supply window (`UNDERVOLTAGE` / `OVERVOLTAGE`), temperature sanity
+  (`-40..150 °C` and `< overtemp_clear_c`), stopped zero-current offset check
+  (`|phase_ma| <= min(2000 mA, current_limit_ma / 8)` plus latched 16-sample
+  calibration verdict), live external `BKIN` hardware fault (`HW_FAULT`),
+  `LINK_BAD`, and permanent `CONFIG` fault.
+- **Saturating counters & ring history:** 8-entry newest-overwrites-oldest
+  fault history ring plus `uint16_t` saturating counters for desync, stall,
+  overcurrent, overtemp, hardware trips, UV, OV, braking, signal loss, and
+  sense loss. `ak_esc_diag_reset_counters()` clears counters, history, and
+  DShot CRC totals while preserving the zero-current calibration verdict.
+- **DShot CRC error rate:** monotonic saturating totals plus a halving 1024-frame
+  sliding window reporting error rate in basis points (`0..10000`, or `-1` when
+  empty).
+- **Unified EDT scheduling (`ak_esc_diag_edt_value()`):** shared by single-priority
+  and mailbox paths (`ak_esc_telem_snapshot_t.status_events`). Normal healthy
+  64-frame cycle sends temperature (`0`), voltage (`16`), current (`32`), and
+  `STATE_EVENTS` (`48`, EDT type `0xE`), leaving 60/64 slots for eRPM. When any
+  lockout or runtime alert (`LINK_BAD`, `brake_ov_guarded`) is active,
+  `STATE_EVENTS` is promoted onto slots `4, 12, 20, 28, 36, 44, 52, 60` (9/64
+  total) without starving T/V/I frames. `STATE_EVENTS` still reports `NO_SENSE`
+  before the first valid measurement arrives.
 
 ## State machine
 

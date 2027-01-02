@@ -102,6 +102,7 @@ static const ak_esc_telem_snapshot_t regime_a = {
     .have_sense = 1u,
     .bidirectional = 1u,
     .running = 1u,
+    .status_events = 0u,
 };
 
 static const ak_esc_telem_snapshot_t regime_b = {
@@ -113,6 +114,7 @@ static const ak_esc_telem_snapshot_t regime_b = {
     .have_sense = 1u,
     .bidirectional = 1u,
     .running = 1u,
+    .status_events = AK_ESC_DIAG_LOCK_OVERVOLTAGE,
 };
 
 static int snap_eq(const ak_esc_telem_snapshot_t *x,
@@ -121,7 +123,8 @@ static int snap_eq(const ak_esc_telem_snapshot_t *x,
     return x->revolution_us == y->revolution_us && x->bus_mv == y->bus_mv &&
            x->phase_ma == y->phase_ma && x->temp_c == y->temp_c &&
            x->edt == y->edt && x->have_sense == y->have_sense &&
-           x->bidirectional == y->bidirectional && x->running == y->running;
+           x->bidirectional == y->bidirectional && x->running == y->running &&
+           x->status_events == y->status_events;
 }
 
 static int fast_writer_thread(void *arg)
@@ -150,6 +153,8 @@ static int fast_writer_thread(void *arg)
         esc.sense.phase_ma = r->phase_ma;
         esc.sense.temp_c = r->temp_c;
         esc.edt = r->edt;
+        esc.brake_ov_guarded =
+            (r->status_events & AK_ESC_DIAG_LOCK_OVERVOLTAGE) != 0u ? 1u : 0u;
         ak_esc_mailbox_publish_telem(&esc, &ctx->mbox);
 
         ak_esc_mbox_cmd_t cmd;
@@ -421,6 +426,8 @@ static void split_reply_cb(void *ctx, uint32_t levels, uint32_t bit_hz)
         break;
     case AK_DSHOT_EDT_STOPPED:
         sr->reply_erpm = 0u;
+        break;
+    case AK_DSHOT_EDT_NO_UNIT:
         break;
     default:
         sr->dshot_reply_errors++;

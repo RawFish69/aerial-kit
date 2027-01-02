@@ -5158,26 +5158,33 @@ static void telemetry_input(ak_crsf_telemetry_t *in, uint32_t now_ms)
     }
     if (ak_altitude_have_reference(&altitude) && altitude_live(now_ms)) {
         float height_m = ak_altitude_height_m(&altitude);
+        uint32_t height_bits;
 
-        if (telemetry_baro_have_last) {
-            uint32_t elapsed_ms = now_ms - telemetry_baro_last_ms;
+        memcpy(&height_bits, &height_m, sizeof height_bits);
+        if ((height_bits & 0x7F800000u) == 0x7F800000u) {
+            telemetry_baro_have_last = 0;
+            telemetry_vario_m_s = 0.0f;
+        } else {
+            if (telemetry_baro_have_last) {
+                uint32_t elapsed_ms = now_ms - telemetry_baro_last_ms;
 
-            if (elapsed_ms > 0u) {
-                float dt_s = (float)elapsed_ms / 1000.0f;
-                float raw_vario = (height_m - telemetry_baro_last_m) / dt_s;
-                float alpha =
-                    dt_s / (AK_TELEMETRY_VARIO_TAU_S + dt_s);
+                if (elapsed_ms > 0u) {
+                    float dt_s = (float)elapsed_ms / 1000.0f;
+                    float raw_vario = (height_m - telemetry_baro_last_m) / dt_s;
+                    float alpha =
+                        dt_s / (AK_TELEMETRY_VARIO_TAU_S + dt_s);
 
-                telemetry_vario_m_s +=
-                    alpha * (raw_vario - telemetry_vario_m_s);
+                    telemetry_vario_m_s +=
+                        alpha * (raw_vario - telemetry_vario_m_s);
+                }
             }
+            telemetry_baro_last_m = height_m;
+            telemetry_baro_last_ms = now_ms;
+            telemetry_baro_have_last = 1;
+            in->baro_valid = 1;
+            in->baro_alt_m = height_m;
+            in->vertical_speed_m_s = telemetry_vario_m_s;
         }
-        telemetry_baro_last_m = height_m;
-        telemetry_baro_last_ms = now_ms;
-        telemetry_baro_have_last = 1;
-        in->baro_valid = 1;
-        in->baro_alt_m = height_m;
-        in->vertical_speed_m_s = telemetry_vario_m_s;
     } else {
         telemetry_baro_have_last = 0;
         telemetry_vario_m_s = 0.0f;

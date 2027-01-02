@@ -109,6 +109,7 @@ void ak_esc_mailbox_publish_telem(const ak_esc_t *esc, ak_esc_mailbox_t *mbox)
         .have_sense = esc->have_sense,
         .bidirectional = (uint8_t)(esc->cfg.bidirectional != 0),
         .running = esc->state == AK_ESC_RUN ? 1u : 0u,
+        .status_events = ak_esc_status_events(esc),
     };
     mbox_fence();
     mbox_store_u32(&mbox->telem_seq, seq + 2u);
@@ -136,19 +137,18 @@ void ak_esc_mailbox_read_telem(const ak_esc_mailbox_t *mbox,
 uint16_t ak_esc_mailbox_reply_value(const ak_esc_telem_snapshot_t *snap,
                                     uint32_t reply_seq)
 {
-    if (snap->edt && snap->have_sense) {
-        switch (reply_seq & 63u) {
-        case 0u:
-            return ak_esc_dshot_edt_temperature(snap->temp_c);
-        case 21u:
-            return ak_esc_dshot_edt_voltage(snap->bus_mv);
-        case 42u:
-            return ak_esc_dshot_edt_current(magnitude_u32(snap->phase_ma));
-        default:
-            break;
-        }
-    }
-    return ak_esc_dshot_erpm_value(snap->running ? snap->revolution_us : 0u);
+    const ak_esc_edt_frame_in_t in = {
+        .revolution_us = snap->revolution_us,
+        .bus_mv = snap->bus_mv,
+        .phase_ma_abs = magnitude_u32(snap->phase_ma),
+        .temp_c = snap->temp_c,
+        .edt = snap->edt,
+        .have_sense = snap->have_sense,
+        .running = snap->running,
+        .status_events = snap->status_events,
+    };
+
+    return ak_esc_diag_edt_value(&in, reply_seq);
 }
 
 unsigned ak_esc_dshot_on_edges(ak_esc_mailbox_t *mbox, uint32_t now_us,

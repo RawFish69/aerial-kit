@@ -46,6 +46,7 @@ uint16_t ak_esc_dshot_erpm_value(uint32_t period_us);
 uint16_t ak_esc_dshot_edt_temperature(int16_t temp_c);
 uint16_t ak_esc_dshot_edt_voltage(uint32_t bus_mv);
 uint16_t ak_esc_dshot_edt_current(uint32_t current_ma);
+uint16_t ak_esc_dshot_edt_state_events(uint8_t events);
 
 /* A 12-bit value to 21 line levels, bit 0 first on the wire. */
 uint32_t ak_esc_dshot_reply_levels(uint16_t value);

@@ -84,6 +84,7 @@ typedef struct {
     unsigned edt_temp_hits;
     unsigned edt_volt_hits;
     unsigned edt_curr_hits;
+    unsigned edt_status_hits;
     unsigned erpm_hits;
     uint32_t last_erpm;
     uint32_t last_temp_c;
@@ -436,6 +437,11 @@ static void capture_and_decode_reply(cl_env_t *e)
     case AK_DSHOT_EDT_STOPPED:
         e->last_erpm = 0u;
         break;
+    case AK_DSHOT_EDT_NO_UNIT:
+        if (out.type == AK_DSHOT_EDT_STATE_EVENTS) {
+            e->edt_status_hits++;
+        }
+        break;
     default:
         e->reply_errors++;
         break;
@@ -642,6 +648,7 @@ static void test_full_closed_loop_and_bidir_telemetry(void)
     e.edt_temp_hits = 0u;
     e.edt_volt_hits = 0u;
     e.edt_curr_hits = 0u;
+    e.edt_status_hits = 0u;
     e.erpm_hits = 0u;
     spin_to_run(&e, 50u);
 
@@ -666,9 +673,10 @@ static void test_full_closed_loop_and_bidir_telemetry(void)
               fabs(reply_erpm - true_erpm) < true_erpm * 0.08,
           "bidir eRPM reply %.1f vs true %.1f (hits=%u errs=%u)", reply_erpm,
           true_erpm, e.erpm_hits, e.reply_errors);
-    CHECK(e.edt_temp_hits > 0u && e.edt_volt_hits > 0u && e.edt_curr_hits > 0u,
-          "missing EDT slots (T=%u V=%u I=%u)", e.edt_temp_hits,
-          e.edt_volt_hits, e.edt_curr_hits);
+    CHECK(e.edt_temp_hits > 0u && e.edt_volt_hits > 0u &&
+              e.edt_curr_hits > 0u && e.edt_status_hits > 0u,
+          "missing EDT slots (T=%u V=%u I=%u S=%u)", e.edt_temp_hits,
+          e.edt_volt_hits, e.edt_curr_hits, e.edt_status_hits);
     CHECK(e.last_temp_c == 35u, "EDT temp %u != 35 C", e.last_temp_c);
     CHECK(e.last_mv >= 14000u && e.last_mv <= 15500u, "EDT voltage %u mV",
           e.last_mv);

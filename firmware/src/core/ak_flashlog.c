@@ -89,12 +89,28 @@ static unsigned slots_in(const ak_flashlog_t *log, unsigned sector)
     return (bytes - AK_FLASHLOG_HEADER_BYTES) / AK_FLASHLOG_SLOT_BYTES;
 }
 
-/* A sector with nothing in it starts with an erased word. Anything else has
- * been written by somebody - this log before a wrap, or another firmware
- * entirely - and has to be erased before it can be used. */
+static int seq_newer(uint32_t a, uint32_t b)
+{
+    return (int32_t)(a - b) > 0;
+}
+
+/* A sector with nothing in it has an erased header region. Checking every word
+ * of the header catches a torn erase or a partial write that left word 0
+ * untouched while programming later header bytes. */
 static int sector_blank(const ak_flashlog_t *log, unsigned sector)
 {
-    return word_at(log, log->store->regions[sector].base) == AK_FLASHLOG_ERASED;
+    uint8_t header[AK_FLASHLOG_HEADER_BYTES];
+
+    if (log->store->regions[sector].bytes < AK_FLASHLOG_HEADER_BYTES) {
+        return 0;
+    }
+    read_bytes(log, log->store->regions[sector].base, header, sizeof header);
+    for (unsigned i = 0u; i < sizeof header; i++) {
+        if (header[i] != 0xFFu) {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static void header_build(unsigned sector, uint32_t sequence, uint32_t first_ms,
@@ -119,6 +135,9 @@ static int header_read(const ak_flashlog_t *log, unsigned sector,
 {
     uint8_t header[AK_FLASHLOG_HEADER_BYTES];
 
+    if (log->store->regions[sector].bytes < AK_FLASHLOG_HEADER_BYTES) {
+        return 0;
+    }
     read_bytes(log, log->store->regions[sector].base, header, sizeof header);
 
     if (get_u32(header, 0u) != AK_FLASHLOG_MAGIC ||
@@ -235,6 +254,9 @@ static void forget(ak_flashlog_t *log)
 
 int ak_flashlog_resume(ak_flashlog_t *log, const ak_flashlog_store_t *store)
 {
+    if (log == 0) {
+        return AK_FLASHLOG_NO_STORAGE;
+    }
     memset(log, 0, sizeof *log);
     if (store == 0 || store->count == 0u ||
         store->count > AK_FLASHLOG_MAX_SECTORS || store->regions == 0 ||
@@ -260,7 +282,7 @@ int ak_flashlog_resume(ak_flashlog_t *log, const ak_flashlog_store_t *store)
         if (!header_read(log, sector, &sequence, 0)) {
             continue;
         }
-        if (!found || sequence > newest_sequence) {
+        if (!found || seq_newer(sequence, newest_sequence)) {
             newest = sector;
             newest_sequence = sequence;
             found = 1u;
@@ -324,8 +346,11 @@ static int start_sector(ak_flashlog_t *log, uint32_t first_ms)
 
 int ak_flashlog_push(ak_flashlog_t *log, const ak_log_record_t *record)
 {
-    if (log->store == 0) {
+    if (log == 0 || log->store == 0) {
         return AK_FLASHLOG_NO_STORAGE;
+    }
+    if (record == 0) {
+        return AK_FLASHLOG_WRITE_FAILED;
     }
     if (log->stopped) {
         return AK_FLASHLOG_NEEDS_ERASE;
@@ -351,6 +376,9 @@ int ak_flashlog_push(ak_flashlog_t *log, const ak_log_record_t *record)
 
         log->sector = (log->sector + 1u) % log->store->count;
         log->sequence++;
+        if (log->sequence == 0u) {
+            log->sequence = 1u;
+        }
         log->active = 0;
 
         started = start_sector(log, record->time_ms);
@@ -369,7 +397,7 @@ int ak_flashlog_push(ak_flashlog_t *log, const ak_log_record_t *record)
 
 int ak_flashlog_service(ak_flashlog_t *log, int may_erase)
 {
-    if (log->store == 0) {
+    if (log == 0 || log->store == 0) {
         return AK_FLASHLOG_NO_STORAGE;
     }
     if (!log->stopped) {
@@ -377,6 +405,9 @@ int ak_flashlog_service(ak_flashlog_t *log, int may_erase)
     }
     if (!may_erase) {
         return AK_FLASHLOG_NEEDS_ERASE;
+    }
+    if (log->pending_sector >= log->store->count) {
+        return AK_FLASHLOG_WRITE_FAILED;
     }
 
     /* What is in the sector that is about to go is no longer in the log, and
@@ -405,7 +436,7 @@ int ak_flashlog_service(ak_flashlog_t *log, int may_erase)
 
 uint32_t ak_flashlog_count(const ak_flashlog_t *log)
 {
-    return log->store != 0 ? log->records : 0u;
+    return (log != 0 && log->store != 0) ? log->records : 0u;
 }
 
 /* The sectors in the log, in the order they were written: the sequence in each
@@ -427,7 +458,8 @@ static unsigned sector_order(const ak_flashlog_t *log, unsigned *order)
         found++;
     }
     for (unsigned i = 1u; i < found; i++) {
-        for (unsigned j = i; j > 0u && sequence[j - 1u] > sequence[j]; j--) {
+        for (unsigned j = i; j > 0u && seq_newer(sequence[j - 1u], sequence[j]);
+             j--) {
             unsigned sector = order[j - 1u];
             uint32_t value = sequence[j - 1u];
 
@@ -446,7 +478,7 @@ int ak_flashlog_record_at(const ak_flashlog_t *log, uint32_t index,
     unsigned order[AK_FLASHLOG_MAX_SECTORS];
     unsigned found;
 
-    if (log->store == 0 || record == 0) {
+    if (log == 0 || log->store == 0 || record == 0) {
         return 0;
     }
     found = sector_order(log, order);
@@ -483,7 +515,10 @@ uint32_t ak_flashlog_dump(const ak_flashlog_t *log, ak_printf_fn out)
     unsigned torn = 0u;
     uint32_t written = 0u;
 
-    if (log->store == 0) {
+    if (out == 0) {
+        return 0u;
+    }
+    if (log == 0 || log->store == 0) {
         out("# no flash log on this board\n");
         return 0u;
     }
@@ -522,11 +557,17 @@ uint32_t ak_flashlog_dump(const ak_flashlog_t *log, ak_printf_fn out)
 
 int ak_flashlog_clear(ak_flashlog_t *log)
 {
-    if (log->store == 0) {
+    const ak_flashlog_store_t *store;
+
+    if (log == 0 || log->store == 0) {
         return AK_FLASHLOG_NO_STORAGE;
     }
-    for (unsigned sector = 0u; sector < log->store->count; sector++) {
-        if (log->store->erase(sector) != 0) {
+    store = log->store;
+    for (unsigned sector = 0u; sector < store->count; sector++) {
+        if (store->erase(sector) != 0) {
+            /* Earlier sectors may already be erased, so rescan to keep RAM
+             * counts and write pointers aligned with what remains on flash. */
+            (void)ak_flashlog_resume(log, store);
             return AK_FLASHLOG_WRITE_FAILED;
         }
     }

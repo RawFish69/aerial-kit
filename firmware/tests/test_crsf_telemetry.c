@@ -14,6 +14,8 @@
  *    builds: one protocol, two halves, checked against each other.
  */
 
+#include <limits.h>
+#include <math.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -329,6 +331,132 @@ static void test_modes(void)
            strcmp(ak_crsf_flight_mode(1, 1, 1, 1, 1, 0), "!FS!") == 0);
 }
 
+static void test_hardening(void)
+{
+    ak_crsf_tlm_t tlm;
+    ak_crsf_telemetry_t in;
+    uint8_t frame[AK_CRSF_TLM_MAX_FRAME];
+    unsigned len;
+
+    /* NULL and zero-capacity guards. */
+    ak_crsf_tlm_init(0);
+    ak_crsf_tlm_init(&tlm);
+    memset(&in, 0, sizeof in);
+    in.attitude_valid = 1;
+    expect("crsf telemetry guards NULL and zero-cap calls",
+           ak_crsf_tlm_next(0, &in, 0u, frame, sizeof frame) == 0u &&
+               ak_crsf_tlm_next(&tlm, 0, 0u, frame, sizeof frame) == 0u &&
+               ak_crsf_tlm_next(&tlm, &in, 0u, 0, sizeof frame) == 0u &&
+               ak_crsf_tlm_next(&tlm, &in, 0u, frame, 0u) == 0u &&
+               ak_crsf_tlm_device_info(0, "ak", frame, sizeof frame) == 0u &&
+               ak_crsf_tlm_device_info(&tlm, "ak", 0, sizeof frame) == 0u &&
+               ak_crsf_tlm_device_info(&tlm, "ak", frame, 0u) == 0u);
+
+    /* Device info boundary sizes: 4 framing bytes + 17 minimum payload = 21. */
+    expect("device info refuses cap 20 and succeeds at exact cap 21",
+           ak_crsf_tlm_device_info(&tlm, "aerialkit", frame, 20u) == 0u &&
+               ak_crsf_tlm_device_info(&tlm, "aerialkit", frame, 21u) == 21u &&
+               frame[5] == 0u &&
+               frame[20] == ak_crsf_crc8(&frame[2], 18u));
+    len = ak_crsf_tlm_device_info(&tlm, 0, frame, sizeof frame);
+    expect("device info handles NULL name as empty string",
+           len == 21u && frame[5] == 0u &&
+               frame[len - 1u] == ak_crsf_crc8(&frame[2], (uint8_t)(len - 3u)));
+    len = ak_crsf_tlm_device_info(&tlm, "aerialkit", frame, 22u);
+    expect("device info at cap 22 carries one character and NUL",
+           len == 22u && frame[5] == 'a' && frame[6] == 0u &&
+               frame[len - 1u] == ak_crsf_crc8(&frame[2], (uint8_t)(len - 3u)));
+
+    /* Non-finite inputs are skipped cleanly instead of emitting bogus zeros. */
+    ak_crsf_tlm_init(&tlm);
+    memset(&in, 0, sizeof in);
+    in.attitude_valid = 1;
+    in.pitch_rad = NAN;
+    in.volts_valid = 1;
+    in.volts = INFINITY;
+    in.fix_valid = 1;
+    in.alt_m = -INFINITY;
+    in.baro_valid = 1;
+    in.baro_alt_m = NAN;
+    expect("non-finite attitude, battery, gps and baro emit no frames",
+           ak_crsf_tlm_next(&tlm, &in, 0u, frame, sizeof frame) == 0u &&
+               tlm.frames == 0u && tlm.attitude_frames == 0u &&
+               tlm.battery_frames == 0u && tlm.gps_frames == 0u &&
+               tlm.baro_frames == 0u);
+
+    /* Extreme finite battery values saturate without float overflow. */
+    ak_crsf_tlm_init(&tlm);
+    memset(&in, 0, sizeof in);
+    in.volts_valid = 1;
+    in.volts = 1.0e38f;
+    in.percent_valid = 1;
+    in.percent = 250;
+    len = ak_crsf_tlm_next(&tlm, &in, 0u, frame, sizeof frame);
+    expect("battery saturates extreme positive voltage and percent",
+           len == 12u && get_u16(&frame[3]) == 65535u && frame[10] == 100u);
+
+    ak_crsf_tlm_init(&tlm);
+    in.volts = -5.0f;
+    in.percent = -10;
+    len = ak_crsf_tlm_next(&tlm, &in, 0u, frame, sizeof frame);
+    expect("battery clamps negative voltage and percent to zero",
+           len == 12u && get_u16(&frame[3]) == 0u && frame[10] == 0u);
+
+    /* Extreme finite GPS values clamp without wrapping or int32 overflow. */
+    ak_crsf_tlm_init(&tlm);
+    memset(&in, 0, sizeof in);
+    in.fix_valid = 1;
+    in.lat_e7 = INT32_MAX;
+    in.lon_e7 = INT32_MIN;
+    in.speed_mm_s = 1.0e38f;
+    in.course_deg = 1.0e38f;
+    in.alt_m = 1.0e38f;
+    in.satellites = 999u;
+    len = ak_crsf_tlm_next(&tlm, &in, 0u, frame, sizeof frame);
+    expect("gps clamps extreme positive fields cleanly",
+           len == 19u && (int32_t)get_u32(&frame[3]) == 900000000 &&
+               (int32_t)get_u32(&frame[7]) == -1800000000 &&
+               get_u16(&frame[11]) == 65535u &&
+               get_u16(&frame[13]) == 3600u &&
+               get_u16(&frame[15]) == 5000u &&
+               frame[17] == 255u);
+
+    ak_crsf_tlm_init(&tlm);
+    in.speed_mm_s = -100.0f;
+    in.course_deg = -15.0f;
+    in.alt_m = -5000.0f;
+    len = ak_crsf_tlm_next(&tlm, &in, 0u, frame, sizeof frame);
+    expect("gps clamps negative speed, course and altitude to zero",
+           len == 19u && get_u16(&frame[11]) == 0u &&
+               get_u16(&frame[13]) == 0u &&
+               get_u16(&frame[15]) == 0u);
+
+    /* Extreme finite baro/vario values avoid int32 overflow and wrap. */
+    ak_crsf_tlm_init(&tlm);
+    memset(&in, 0, sizeof in);
+    in.baro_valid = 1;
+    in.baro_alt_m = -5000.0f;
+    in.vertical_speed_m_s = -1.0e38f;
+    len = ak_crsf_tlm_next(&tlm, &in, 0u, frame, sizeof frame);
+    expect("baro clamps deep negative altitude and vario cleanly",
+           len == 8u && get_u16(&frame[3]) == 0u &&
+               (int16_t)get_u16(&frame[5]) == -32768);
+
+    ak_crsf_tlm_init(&tlm);
+    in.baro_alt_m = 6000.0f;
+    in.vertical_speed_m_s = 1.0e38f;
+    len = ak_crsf_tlm_next(&tlm, &in, 0u, frame, sizeof frame);
+    expect("baro switches to high-altitude metres bit and clamps vario",
+           len == 8u && get_u16(&frame[3]) == (uint16_t)(0x8000u | 6000u) &&
+               (int16_t)get_u16(&frame[5]) == 32767);
+
+    ak_crsf_tlm_init(&tlm);
+    in.baro_alt_m = 1.0e38f;
+    len = ak_crsf_tlm_next(&tlm, &in, 0u, frame, sizeof frame);
+    expect("baro saturates extreme positive altitude at 0xFFFF",
+           len == 8u && get_u16(&frame[3]) == 0xFFFFu);
+}
+
 void test_crsf_telemetry(void)
 {
     test_crc();
@@ -338,4 +466,5 @@ void test_crsf_telemetry(void)
     test_schedule();
     test_ping();
     test_modes();
+    test_hardening();
 }

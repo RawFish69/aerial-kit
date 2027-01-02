@@ -146,6 +146,11 @@ uint16_t ak_esc_dshot_edt_current(uint32_t current_ma)
     return edt_value(0x6u, div250_clamped(current_ma >> 2));
 }
 
+uint16_t ak_esc_dshot_edt_state_events(uint8_t events)
+{
+    return edt_value(0xEu, events);
+}
+
 uint32_t ak_esc_dshot_reply_levels(uint16_t value)
 {
     /* 5-bit GCR symbols, bit-reversed so bit 0 is transmitted first. */

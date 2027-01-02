@@ -663,6 +663,58 @@ static void test_clear_and_rebuild(void)
            ak_sched_run(500u) == 1 && order_log[0] == 'c');
 }
 
+static int self_rearm_id;
+
+static void task_self_rearm(void *ctx)
+{
+    (void)ctx;
+    log_add('R');
+    (void)ak_sched_set_period(self_rearm_id, 500u, 1000u);
+}
+
+static void task_self_init(void *ctx)
+{
+    (void)ctx;
+    log_add('I');
+    ak_sched_init();
+}
+
+static void test_hardening(void)
+{
+    ak_sched_stats_t s;
+
+    ak_sched_init();
+    expect("periods past signed half-span are refused by add",
+           ak_sched_add("huge", task_a, 0, 0x80000000u, AK_SCHED_NORMAL) == -1 &&
+               ak_sched_add("max", task_a, 0, 0xFFFFFFFFu, AK_SCHED_NORMAL) == -1 &&
+               ak_sched_count() == 0);
+    expect("the maximum valid half-span period is accepted",
+           ak_sched_add("ok", task_a, 0, 0x7FFFFFFFu, AK_SCHED_NORMAL) == 0);
+    expect("and set_period rejects periods past signed half-span",
+           ak_sched_set_period(0, 0x80000000u, 0u) == -1 &&
+               ak_sched_stats(0, &s) == 0 && s.period_us == 0x7FFFFFFFu);
+
+    /* A task that retunes itself keeps its new deadline without inventing misses. */
+    ak_sched_init();
+    log_reset();
+    self_rearm_id = ak_sched_add("rearm", task_self_rearm, 0, 1000u, AK_SCHED_NORMAL);
+    ak_sched_arm(0u);
+    expect("self-rearming task runs once", ak_sched_run(1000u) == 1);
+    expect("and keeps its new deadline with zero missed periods",
+           ak_sched_next_due_us(1000u) == 1500u &&
+               ak_sched_stats(self_rearm_id, &s) == 0 &&
+               s.period_us == 500u && s.missed == 0u);
+
+    /* A task that re-initializes the scheduler does not crash or divide by zero. */
+    ak_sched_init();
+    log_reset();
+    (void)ak_sched_add("init", task_self_init, 0, 1000u, AK_SCHED_NORMAL);
+    ak_sched_arm(0u);
+    expect("self-initializing task exits run cleanly",
+           ak_sched_run(1000u) == 1 && order_n == 1 && order_log[0] == 'I' &&
+               ak_sched_count() == 0);
+}
+
 void test_sched(void)
 {
     test_empty_table();
@@ -680,4 +732,5 @@ void test_sched(void)
     test_next_due();
     test_deadline_survives_the_wrap();
     test_clear_and_rebuild();
+    test_hardening();
 }

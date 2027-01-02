@@ -681,6 +681,52 @@ static void test_reset(void)
     expect("and it is still a started profiler", s.started == 1);
 }
 
+static void test_hardening(void)
+{
+    ak_perf_snapshot_t s;
+    ak_perf_snapshot_t before;
+
+    fresh();
+    ak_perf_snapshot(&before);
+    ak_perf_loop_begin(host_cycles_now());
+    ak_perf_phase((ak_perf_section_t)-1);
+    host_cycles_advance(SLOT_CYCLES);
+    ak_perf_loop_end();
+    ak_perf_snapshot(&s);
+    int unchanged = 1;
+    for (unsigned i = 0u; i < (unsigned)AK_PERF_SECTIONS; i++) {
+        if (s.section_max_us[i] != before.section_max_us[i]) {
+            unchanged = 0;
+        }
+    }
+    expect("a negative out-of-range phase writes no section",
+           unchanged && s.loops == 1u);
+
+    /* A huge nominal period must not overflow nominal_us + slack into a false
+     * late count. */
+    fresh();
+    ak_perf_set_nominal_us(0xF0000000u);
+    run_loop(SLOT_CYCLES);
+    ak_perf_snapshot(&s);
+    expect("huge nominal period does not wrap late threshold", s.late == 0u);
+
+    /* Very large section duration with 1 cycle/us exceeds UINT32_MAX ns and
+     * exceeds UINT32_MAX per-mille at a 500 us slot; both must saturate
+     * rather than truncate. */
+    fresh();
+    host_cycles_set_per_us(1u);
+    ak_perf_set_nominal_us(500u);
+    ak_perf_loop_begin(host_cycles_now());
+    ak_perf_phase(AK_PERF_IMU);
+    host_cycles_advance(0xFFFFFF00u);
+    ak_perf_phase(AK_PERF_NONE);
+    ak_perf_loop_end();
+    ak_perf_snapshot(&s);
+    expect("section_avg_ns and load_permille saturate at UINT32_MAX",
+           s.section_avg_ns[AK_PERF_IMU] == UINT32_MAX &&
+               s.load_permille == UINT32_MAX);
+}
+
 void test_perf(void)
 {
     /* First, and deliberately: see the file header. */
@@ -702,4 +748,5 @@ void test_perf(void)
     test_a_port_that_cannot_measure_says_so();
     test_unclosed_and_doubled_brackets();
     test_reset();
+    test_hardening();
 }

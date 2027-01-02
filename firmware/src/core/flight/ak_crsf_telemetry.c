@@ -1,5 +1,7 @@
 #include "ak_crsf_telemetry.h"
 
+#include <string.h>
+
 #include "ak_crsf.h"
 #include "ak_math.h"
 
@@ -50,21 +52,46 @@ static void put_u32(uint8_t *at, uint32_t value)
     at[3] = (uint8_t)value;
 }
 
-/* Round half away from zero, without libm: this firmware does not link one. */
+/* Check IEEE-754 finiteness without libm or fast-math assumptions. */
+static int is_finite_f(float value)
+{
+    uint32_t bits;
+
+    memcpy(&bits, &value, sizeof bits);
+    return (bits & 0x7F800000u) != 0x7F800000u;
+}
+
+/* Round half away from zero, without libm: this firmware does not link one.
+ * Non-finite inputs return 0 and extreme finite values saturate inside exact
+ * IEEE-754 int32 bounds so the conversion is never undefined. */
 static int32_t round_to_int(float value)
 {
+    if (!is_finite_f(value)) {
+        return 0;
+    }
+    if (value >= 2147483520.0f) {
+        return 2147483520;
+    }
+    if (value <= -2147483520.0f) {
+        return -2147483520;
+    }
     return (int32_t)(value >= 0.0f ? value + 0.5f : value - 0.5f);
+}
+
+static int32_t clamp_i32(int32_t value, int32_t low, int32_t high)
+{
+    if (value < low) {
+        return low;
+    }
+    if (value > high) {
+        return high;
+    }
+    return value;
 }
 
 static uint16_t clamp_u16(int32_t value, int32_t low, int32_t high)
 {
-    if (value < low) {
-        value = low;
-    }
-    if (value > high) {
-        value = high;
-    }
-    return (uint16_t)value;
+    return (uint16_t)clamp_i32(value, low, high);
 }
 
 /*
@@ -82,7 +109,8 @@ static unsigned build(uint8_t *out, unsigned cap, uint8_t type,
     unsigned body = 1u + payload_len; /* type + payload */
     unsigned total = body + 3u;       /* + address + length + crc */
 
-    if (payload_len > 0xFFu - 2u || cap < total) {
+    if (out == 0 || (payload_len > 0u && payload == 0) ||
+        payload_len > 0xFFu - 2u || cap < total) {
         return 0;
     }
     out[0] = AK_CRSF_ADDRESS_FLIGHT_CONTROLLER;
@@ -112,13 +140,17 @@ static unsigned battery_frame(const ak_crsf_telemetry_t *in, uint8_t *out,
                               unsigned cap)
 {
     uint8_t payload[8];
+    float volts;
 
-    put_u16(&payload[0], clamp_u16(round_to_int(in->volts * 10.0f), 0, 65535));
+    if (!is_finite_f(in->volts)) {
+        return 0;
+    }
+    volts = ak_clampf(in->volts, 0.0f, 6553.5f);
+    put_u16(&payload[0], clamp_u16(round_to_int(volts * 10.0f), 0, 65535));
     put_u16(&payload[2], 0u);
     put_u24(&payload[4], 0u);
     payload[7] = in->percent_valid
-                     ? (uint8_t)clamp_u16(round_to_int((float)in->percent), 0,
-                                          100)
+                     ? (uint8_t)clamp_u16((int32_t)in->percent, 0, 100)
                      : 0u;
     return build(out, cap, AK_CRSF_TYPE_BATTERY, payload, sizeof payload);
 }
@@ -132,6 +164,11 @@ static unsigned attitude_frame(const ak_crsf_telemetry_t *in, uint8_t *out,
                                unsigned cap)
 {
     uint8_t payload[6];
+
+    if (!is_finite_f(in->pitch_rad) || !is_finite_f(in->roll_rad) ||
+        !is_finite_f(in->yaw_rad)) {
+        return 0;
+    }
 
     /*
      * The frame holds three angles of at most 3.2767 radians - less than a
@@ -172,12 +209,30 @@ static unsigned gps_frame(const ak_crsf_telemetry_t *in, uint8_t *out,
                           unsigned cap)
 {
     uint8_t payload[15];
-    int32_t speed_units = round_to_int(in->speed_mm_s * 36.0f / 1000.0f);
-    int32_t course_units = round_to_int(in->course_deg * 10.0f);
-    int32_t alt_units = round_to_int(in->alt_m) + 1000;
+    int32_t lat_e7;
+    int32_t lon_e7;
+    float speed_mm_s;
+    float course_deg;
+    float alt_m;
+    int32_t speed_units;
+    int32_t course_units;
+    int32_t alt_units;
 
-    put_u32(&payload[0], (uint32_t)in->lat_e7);
-    put_u32(&payload[4], (uint32_t)in->lon_e7);
+    if (!is_finite_f(in->alt_m) || !is_finite_f(in->speed_mm_s) ||
+        !is_finite_f(in->course_deg)) {
+        return 0;
+    }
+    lat_e7 = clamp_i32(in->lat_e7, -900000000, 900000000);
+    lon_e7 = clamp_i32(in->lon_e7, -1800000000, 1800000000);
+    speed_mm_s = ak_clampf(in->speed_mm_s, 0.0f, 1820417.0f);
+    course_deg = ak_clampf(in->course_deg, 0.0f, 360.0f);
+    alt_m = ak_clampf(in->alt_m, -1000.0f, 4000.0f);
+    speed_units = round_to_int(speed_mm_s * 36.0f / 1000.0f);
+    course_units = round_to_int(course_deg * 10.0f);
+    alt_units = round_to_int(alt_m) + 1000;
+
+    put_u32(&payload[0], (uint32_t)lat_e7);
+    put_u32(&payload[4], (uint32_t)lon_e7);
     put_u16(&payload[8], clamp_u16(speed_units, 0, 65535));
     put_u16(&payload[10], clamp_u16(course_units, 0, 3600));
     put_u16(&payload[12], clamp_u16(alt_units, 0, 5000));
@@ -199,18 +254,27 @@ static unsigned baro_frame(const ak_crsf_telemetry_t *in, uint8_t *out,
                            unsigned cap)
 {
     uint8_t payload[4];
-    int32_t altitude_dm = round_to_int(in->baro_alt_m * 10.0f) + 10000;
     uint16_t altitude;
-    int32_t vertical_cms =
-        round_to_int(in->vertical_speed_m_s * 100.0f);
+    float vertical_m_s;
+    int32_t vertical_cms;
 
-    if (altitude_dm >= 0 && altitude_dm <= 0xFFFF) {
-        altitude = (uint16_t)altitude_dm;
-    } else {
-        int32_t absolute_m = round_to_int(in->baro_alt_m);
-        altitude = (uint16_t)(0x8000u |
-                              (uint16_t)clamp_u16(absolute_m, 0, 0x7FFF));
+    if (!is_finite_f(in->baro_alt_m) || !is_finite_f(in->vertical_speed_m_s)) {
+        return 0;
     }
+    if (in->baro_alt_m < -1000.0f) {
+        altitude = 0u;
+    } else if (in->baro_alt_m <= 5553.5f) {
+        int32_t altitude_dm = round_to_int(in->baro_alt_m * 10.0f) + 10000;
+        altitude = clamp_u16(altitude_dm, 0, 0xFFFF);
+    } else {
+        float clamped_m = ak_clampf(in->baro_alt_m, 0.0f, 32767.0f);
+        altitude = (uint16_t)(0x8000u |
+                              (uint16_t)clamp_u16(round_to_int(clamped_m), 0,
+                                                  0x7FFF));
+    }
+
+    vertical_m_s = ak_clampf(in->vertical_speed_m_s, -327.68f, 327.67f);
+    vertical_cms = round_to_int(vertical_m_s * 100.0f);
 
     put_u16(&payload[0], altitude);
     put_u16(&payload[2], (uint16_t)(int16_t)clamp_u16(
@@ -225,6 +289,9 @@ static unsigned mode_frame(const ak_crsf_telemetry_t *in, uint8_t *out,
     uint8_t payload[16];
     unsigned n = 0;
 
+    if (in == 0 || in->flight_mode == 0 || out == 0) {
+        return 0;
+    }
     while (in->flight_mode[n] != '\0' && n + 1u < sizeof payload) {
         payload[n] = (uint8_t)in->flight_mode[n];
         n++;
@@ -235,6 +302,9 @@ static unsigned mode_frame(const ak_crsf_telemetry_t *in, uint8_t *out,
 
 void ak_crsf_tlm_init(ak_crsf_tlm_t *tlm)
 {
+    if (tlm == 0) {
+        return;
+    }
     tlm->frames = 0;
     tlm->attitude_frames = 0;
     tlm->battery_frames = 0;
@@ -249,6 +319,9 @@ unsigned ak_crsf_tlm_next(ak_crsf_tlm_t *tlm,
                           const ak_crsf_telemetry_t *in, uint32_t now_ms,
                           uint8_t *out, unsigned cap)
 {
+    if (tlm == 0 || in == 0 || out == 0 || cap == 0u) {
+        return 0;
+    }
     if (!tlm->started) {
         /* The first tick sends what is already known rather than waiting a
          * period for each type: a handset that has just been switched on shows
@@ -339,10 +412,17 @@ unsigned ak_crsf_tlm_device_info(ak_crsf_tlm_t *tlm, const char *name,
     unsigned n = 0;
     unsigned len;
 
-    /* Three bytes of the frame are not payload: the address, the length and
-     * the crc. The name is cut to fit what is left rather than the frame being
-     * refused - a handset wants to know *something* answered. */
-    room = cap >= 3u ? cap - 3u : 0u;
+    if (tlm == 0 || out == 0 || cap == 0u) {
+        return 0;
+    }
+    if (name == 0) {
+        name = "";
+    }
+
+    /* Four bytes of the frame are not payload: address, length, type and crc.
+     * The name is cut to fit what is left rather than the frame being refused -
+     * a handset wants to know *something* answered. */
+    room = cap >= 4u ? cap - 4u : 0u;
     if (room > sizeof payload) {
         room = sizeof payload;
     }
@@ -355,7 +435,7 @@ unsigned ak_crsf_tlm_device_info(ak_crsf_tlm_t *tlm, const char *name,
 
     /* The name is null terminated on the wire, and the twelve zero bytes after
      * it are where a serial number would go. */
-    while (name[n - 2u] != '\0' && n + 16u < room) {
+    while (name[n - 2u] != '\0' && n + 15u < room) {
         payload[n] = (uint8_t)name[n - 2u];
         n++;
     }

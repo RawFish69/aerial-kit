@@ -150,6 +150,8 @@ static void hal_dshot_reply(void *ctx, uint32_t levels, uint32_t bit_hz)
     case AK_DSHOT_EDT_STOPPED:
         r->reply_erpm = 0u;
         break;
+    case AK_DSHOT_EDT_NO_UNIT:
+        break;
     default:
         r->reply_errors++;
         break;

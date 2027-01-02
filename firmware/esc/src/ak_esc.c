@@ -3,6 +3,19 @@
 
 #include <stddef.h>
 
+_Static_assert((int)AK_ESC_FAULT_SIGNAL_LOST == (int)AK_ESC_DIAG_FAULT_SIGNAL_LOST &&
+               (int)AK_ESC_FAULT_UNDERVOLTAGE == (int)AK_ESC_DIAG_FAULT_UNDERVOLTAGE &&
+               (int)AK_ESC_FAULT_OVERCURRENT == (int)AK_ESC_DIAG_FAULT_OVERCURRENT &&
+               (int)AK_ESC_FAULT_OVERTEMPERATURE == (int)AK_ESC_DIAG_FAULT_OVERTEMPERATURE &&
+               (int)AK_ESC_FAULT_DESYNC == (int)AK_ESC_DIAG_FAULT_DESYNC &&
+               (int)AK_ESC_FAULT_START == (int)AK_ESC_DIAG_FAULT_START &&
+               (int)AK_ESC_FAULT_SENSE_LOST == (int)AK_ESC_DIAG_FAULT_SENSE_LOST &&
+               (int)AK_ESC_FAULT_HARDWARE == (int)AK_ESC_DIAG_FAULT_HARDWARE &&
+               (int)AK_ESC_FAULT_CONFIG == (int)AK_ESC_DIAG_FAULT_CONFIG &&
+               (int)AK_ESC_FAULT_BRAKING == (int)AK_ESC_DIAG_FAULT_BRAKING &&
+               (int)AK_ESC_FAULT_OVERVOLTAGE == (int)AK_ESC_DIAG_FAULT_OVERVOLTAGE,
+               "ak_esc_fault_t and ak_esc_diag_fault_t must stay aligned");
+
 /*
  * Sector k drives `high` against `low` and watches `open`. With the rotor's
  * back-EMF sinusoidal, the open phase crosses the neutral in the middle of the
@@ -149,6 +162,8 @@ static void trip(ak_esc_t *esc, ak_esc_fault_t fault)
     if (esc->fault == AK_ESC_FAULT_CONFIG) {
         return;
     }
+    ak_esc_diag_record_fault(&esc->diag, esc->now_us, (uint8_t)fault,
+                             (uint8_t)esc->state);
     esc->fault = fault;
     esc->arming = 0u;
     enter(esc, AK_ESC_FAULT);
@@ -368,6 +383,7 @@ static void crossing_in_run(ak_esc_t *esc)
         }
     }
     if (slower_than(esc->period_us, esc->cfg.min_erpm)) {
+        ak_esc_diag_record_stall(&esc->diag);
         lose_rotor(esc, AK_ESC_FAULT_DESYNC);
         return;
     }
@@ -515,39 +531,30 @@ static int32_t magnitude(int32_t x)
 
 static void reply(ak_esc_t *esc, unsigned rate)
 {
+    uint32_t revolution = 0u;
     uint16_t value;
     const uint32_t n = ++esc->reply_count;
+    ak_esc_edt_frame_in_t in;
 
     if (esc->hal.dshot_reply == NULL) {
         return;
     }
-    if (esc->edt && esc->have_sense) {
-        switch (n & 63u) {
-        case 0u:
-            value = ak_esc_dshot_edt_temperature(esc->sense.temp_c);
-            goto send;
-        case 21u:
-            value = ak_esc_dshot_edt_voltage(esc->sense.bus_mv);
-            goto send;
-        case 42u:
-            value = ak_esc_dshot_edt_current(
-                (uint32_t)magnitude(esc->sense.phase_ma));
-            goto send;
-        default:
-            break;
+    if (esc->state == AK_ESC_RUN && esc->interval_count == 6u) {
+        for (unsigned i = 0u; i < 6u; i++) {
+            revolution += esc->interval_us[i];
         }
     }
-    {
-        uint32_t revolution = 0u;
-
-        if (esc->state == AK_ESC_RUN && esc->interval_count == 6u) {
-            for (unsigned i = 0u; i < 6u; i++) {
-                revolution += esc->interval_us[i];
-            }
-        }
-        value = ak_esc_dshot_erpm_value(revolution);
-    }
-send:
+    in = (ak_esc_edt_frame_in_t){
+        .revolution_us = revolution,
+        .bus_mv = esc->sense.bus_mv,
+        .phase_ma_abs = (uint32_t)magnitude(esc->sense.phase_ma),
+        .temp_c = esc->sense.temp_c,
+        .edt = esc->edt,
+        .have_sense = esc->have_sense,
+        .running = esc->state == AK_ESC_RUN ? 1u : 0u,
+        .status_events = ak_esc_status_events(esc),
+    };
+    value = ak_esc_diag_edt_value(&in, n);
     /* The reply runs at five quarters of the command bit rate. */
     esc->hal.dshot_reply(esc->hal.ctx, ak_esc_dshot_reply_levels(value),
                          rate * 1250u);
@@ -601,12 +608,19 @@ static int sense_fresh(const ak_esc_t *esc)
             behind <= 100000u);
 }
 
-static int conditions_allow_arming(const ak_esc_t *esc)
+static int conditions_allow_arming(ak_esc_t *esc)
 {
-    return sense_fresh(esc) && esc->sense.bus_mv >= esc->cfg.undervoltage_mv &&
-           esc->sense.bus_mv <= esc->cfg.overvoltage_mv &&
-           esc->sense.temp_c < esc->cfg.overtemp_clear_c &&
-           magnitude(esc->sense.phase_ma) < esc->cfg.current_limit_ma;
+    const ak_esc_diag_limits_t lim = {
+        .undervoltage_mv = esc->cfg.undervoltage_mv,
+        .overvoltage_mv = esc->cfg.overvoltage_mv,
+        .current_limit_ma = esc->cfg.current_limit_ma,
+        .overtemp_clear_c = esc->cfg.overtemp_clear_c,
+    };
+
+    return ak_esc_diag_eval_prearm(&esc->diag, &lim, &esc->sense,
+                                   sense_fresh(esc), esc->link_bad,
+                                   esc->fault == AK_ESC_FAULT_CONFIG) ==
+           AK_ESC_DIAG_LOCK_NONE;
 }
 
 static void throttle_frame(ak_esc_t *esc, uint16_t throttle)
@@ -654,6 +668,7 @@ static void throttle_frame(ak_esc_t *esc, uint16_t throttle)
  */
 static void score_link(ak_esc_t *esc, int good)
 {
+    ak_esc_diag_record_dshot(&esc->diag, good);
     if (!good) {
         esc->good_frames = 0u;
         if (esc->link_errors < LINK_ERROR_LIMIT) {
@@ -822,10 +837,14 @@ static void protections(ak_esc_t *esc)
 
     if (!live) {
         esc->uv_ms = 0u;
+        (void)conditions_allow_arming(esc);
         return;
     }
     if (esc->now_us - esc->last_frame_us >
         1000u * (uint32_t)c->signal_timeout_ms) {
+        ak_esc_diag_record_fault(&esc->diag, esc->now_us,
+                                 AK_ESC_DIAG_FAULT_SIGNAL_LOST,
+                                 (uint8_t)esc->state);
         esc->fault = AK_ESC_FAULT_SIGNAL_LOST;
         esc->throttle = 0u;
         esc->arming = 0u;
@@ -1010,6 +1029,19 @@ uint32_t ak_esc_erpm(const ak_esc_t *esc)
     return esc->state == AK_ESC_RUN ? swap_erpm_period(esc->period_us) : 0u;
 }
 
+uint8_t ak_esc_status_events(const ak_esc_t *esc)
+{
+    if (esc == NULL) {
+        return AK_ESC_DIAG_LOCK_CONFIG;
+    }
+    if (esc->state == AK_ESC_DISARMED || esc->state == AK_ESC_FAULT) {
+        return esc->diag.lock_flags;
+    }
+    return (uint8_t)((esc->link_bad ? AK_ESC_DIAG_LOCK_LINK_BAD : 0u) |
+                     (esc->brake_ov_guarded ? AK_ESC_DIAG_LOCK_OVERVOLTAGE
+                                            : 0u));
+}
+
 void ak_esc_default_config(ak_esc_config_t *cfg)
 {
     *cfg = (ak_esc_config_t){
@@ -1087,6 +1119,8 @@ int ak_esc_init(ak_esc_t *esc, const ak_esc_config_t *cfg,
 {
     if (hal == NULL || hal->set_bridge == NULL) {
         *esc = (ak_esc_t){.state = AK_ESC_FAULT, .fault = AK_ESC_FAULT_CONFIG};
+        ak_esc_diag_record_fault(&esc->diag, 0u, AK_ESC_DIAG_FAULT_CONFIG,
+                                 AK_ESC_FAULT);
         return -1;
     }
     *esc = (ak_esc_t){.hal = *hal};
@@ -1096,12 +1130,15 @@ int ak_esc_init(ak_esc_t *esc, const ak_esc_config_t *cfg,
         hal->timer_start == NULL) {
         esc->state = AK_ESC_FAULT;
         esc->fault = AK_ESC_FAULT_CONFIG;
+        ak_esc_diag_record_fault(&esc->diag, 0u, AK_ESC_DIAG_FAULT_CONFIG,
+                                 AK_ESC_FAULT);
         return -1;
     }
     esc->cfg = *cfg;
     esc->reversed = cfg->default_reversed;
     esc->edt = cfg->edt_default;
     esc->duty_ceiling = cfg->max_duty;
+    esc->diag.lock_flags = AK_ESC_DIAG_LOCK_NO_SENSE;
     return 0;
 }
 
@@ -1123,5 +1160,6 @@ int ak_esc_apply_config(ak_esc_t *esc, const ak_esc_config_t *cfg)
     esc->decel = 0u;
     esc->duty_ceiling = cfg->max_duty;
     bridge_off(esc);
+    (void)conditions_allow_arming(esc);
     return 0;
 }
