@@ -2,14 +2,14 @@
 
 [Source and quick start](../firmware/README.md) - [Web configurator](web-configurator.md)
 
-AK firmware is the custom flight-controller runtime in `firmware/`. This public tree includes seven profiles:
+AK firmware is the custom flight-controller runtime in `firmware/`. This public tree includes six profiles (none yet flight-tested on real hardware):
 
 | Target | Build | Hardware status |
 | --- | --- | --- |
-| Feather F405 (`FEATHER_F405`) | ARM GNU Toolchain + Make | Pin map and LSM6DSO support; verify the physical sensor/address/wiring on your board |
-| WeAct STM32F405RGT6 core board (`AERIALKIT_F405`) | ARM GNU Toolchain + Make | Builds and passes the image check; see `firmware/src/boards/AERIALKIT_F405/board.h` for the pins and what has been checked on a board. DShot only: it has no PWM motor output |
-| JHEMCU GHF435 AIO V2 (`AERIALKIT_GHF435`) | ARM GNU Toolchain + Make | Builds and passes the image check; see `firmware/src/boards/AERIALKIT_GHF435/board.h` for which pins have been verified on a board |
-| ESP32 devkit (`ESP32DEV`) | ESP-IDF | ESP32 runtime port; physical devkit validation remains separate from recorded emulator results |
+| Feather F405 (`FEATHER_F405`) | ARM GNU Toolchain + Make | Pin map and BNO055/LSM6DSO support; verify the physical sensor/address/wiring on your board; not flown |
+| WeAct STM32F405RGT6 core board (`AERIALKIT_F405`) | ARM GNU Toolchain + Make | Builds and passes the image check; clock/USB checked on a board (DShot only, no PWM motor output); see `firmware/src/boards/AERIALKIT_F405/board.h`; not flown |
+| JHEMCU GHF435 AIO V2 (`AERIALKIT_GHF435`) | ARM GNU Toolchain + Make | Builds and passes the image check; receiver UART, GPS pin swap and ICM-42688P checked on a board; see `firmware/src/boards/AERIALKIT_GHF435/board.h`; not flown |
+| ESP32 devkit (`ESP32DEV`) | ESP-IDF | ESP32 runtime port; physical devkit validation remains separate from recorded emulator results; not flown |
 | ESP32-C3 and S3 devkits (`ESP32C3DEV`, `ESP32S3DEV`) | ESP-IDF | Same port; built in CI, not run on hardware |
 
 The C runtime includes control, estimation, flight-state handling, parameters and the configuration protocol. The STM32F405, AT32F435 and ESP32 architecture ports are included. The older PlatformIO projects live in [firmware/legacy/](../firmware/legacy/README.md).

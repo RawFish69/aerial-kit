@@ -1,7 +1,9 @@
 # Native-USB CRSF radio bench
 
-`aerial-kit-link` provides bounded, reusable CRSF bench operations over the
-shared `aerial_kit.comms.crsf` codec. The USB-only Rev A3 bench uses native
+`ak radio` (with `aerial-kit-link` kept as a compatibility alias) provides
+bounded CRSF bench tools over `aerial_kit.comms.crsf` for the **AerialKit
+2.4GHz LoRa Transceiver** — running ExpressLRS today, and built to support
+AerialKit protocols too. On Rev A3 hardware, the USB-only bench uses native
 USB-CDC on both endpoints:
 
 - TX logical host rate: 400000 baud.

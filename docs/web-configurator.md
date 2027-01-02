@@ -12,18 +12,16 @@ No installation is needed for the hosted app. Choose **Demo board**, then **Expl
 
 For a physical board:
 
-1. Build and flash the correct [firmware profile](flight-controller-firmware.md). The public profiles are Feather F405, `AERIALKIT_F405`, `AERIALKIT_GHF435` and the ESP32 devkits; a profile does not establish that external sensors or wiring work.
+1. Build and flash the correct [firmware profile](flight-controller-firmware.md). The public profiles are `FEATHER_F405`, `AERIALKIT_F405`, `AERIALKIT_GHF435` and the ESP32 devkits (`ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`); a passing build does not establish that external sensors, wiring, or flight behaviour work on your hardware.
 2. Open the app in a desktop browser that supports Web Serial, such as Chrome or Edge, and plug in a USB data cable.
 3. Close other applications using the serial port. Select **USB serial**, click **Connect via USB**, and choose the board in the browser's permission dialog.
 4. Confirm the board identity. Inspect attitude and sensor readings before editing parameters.
 
 The page requests a device only after you click Connect. It does not flash firmware automatically. A board in ROM DFU mode must first be flashed and booted into the firmware's USB console. Safari and Firefox users can explore the demo or use a supported browser for USB.
 
-## Flash the Rev A3 radio
+## Flash the AerialKit 2.4GHz LoRa Transceiver
 
-One file, `aerialkit-rev-a3-elrs-dual-role.bin`, holds both the transmitter and the receiver. The page does
-not include or download it. Build it with `firmware/elrs-usb-tx-rev-a3/scripts/build.sh` (output in that
-folder's `dist/`), or use a copy you were given.
+The AerialKit 2.4GHz LoRa Transceiver runs dual-role ExpressLRS today and is built to support AerialKit protocols too. One Rev A3 image file, `aerialkit-rev-a3-elrs-dual-role.bin`, holds both the transmitter and the receiver. The page does not include or download it — build it with `firmware/elrs-usb-tx-rev-a3/scripts/build.sh` (output in that folder's `dist/`), or use a copy you were given.
 
 1. Note your binding phrase. Flashing erases it.
 2. Fit a 2.4 GHz antenna or a 50 Ω load. On a new board, flash the **Board diagnostic** first, antenna

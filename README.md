@@ -92,7 +92,7 @@ attitude, barometric altitude, and GPS position.*
 - **Controller** - standalone Python and ROS 2 control: PID, LQR, MPC, constrained MPC and MPPI, plus L1/TECS for fixed wing. The [`uav_control`](ros2_ws/src/uav_control/README.md) ROS 2 package flies missions with the constrained MPC or MPPI.
 - **Planner** - straight, A*, RRT, RRT* and Dubins paths with shared terrain models.
 - **Simulator** - Python simulation without ROS, plus ROS 2 fast, Gazebo and MuJoCo backends: FPV, micro long-range, research hex/octo multirotors and twin/single-motor flying wings, flyable autonomously or by keyboard.
-- **AK Firmware** - custom C flight controller with a portable control core, host SIL suite and image checks for STM32F405 (`FEATHER_F405`, `AERIALKIT_F405`), AT32F435 (`AERIALKIT_GHF435`) and ESP32 (`ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`) targets; build- and check-verified with partial bench checks (`AERIALKIT_F405` clock/USB, `AERIALKIT_GHF435` receiver/GPS pins), not yet flown.
+- **AK Firmware** - custom C flight controller with a portable control core, host SIL suite and image checks for STM32F405 (`FEATHER_F405`, `AERIALKIT_F405`), AT32F435 (`AERIALKIT_GHF435`) and ESP32 (`ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`); build/check-verified with partial bench checks (`AERIALKIT_F405` clock/USB, `AERIALKIT_GHF435` receiver/GPS/IMU), not yet flight-tested on real hardware.
 - **AerialKit 2.4GHz LoRa Transceiver** - custom ESP32-S3 + SX1280 + RFX2401C USB transceiver running ExpressLRS today and built to support AerialKit protocols.
 - **Web configurator** - live attitude, diagnostics and parameter editing over USB or a local bridge; includes a demo board.
 
@@ -102,7 +102,7 @@ The ROS-free control package is also on [PyPI](https://pypi.org/project/aerial-k
 
 | Platform | Integration | Guide |
 | --- | --- | --- |
-| **AK Firmware** | Custom C flight controller (`FEATHER_F405`, `AERIALKIT_F405`, `AERIALKIT_GHF435`, `ESP32*`) + web configurator | [Guide](docs/flight-controller-firmware.md) |
+| **AK Firmware** | Custom C flight controller (`FEATHER_F405`, `AERIALKIT_F405`, `AERIALKIT_GHF435`, `ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`; not yet flight-tested) + web configurator | [Guide](docs/flight-controller-firmware.md) |
 | Betaflight | CRSF over ESP-NOW / UDP relay | [Guide](docs/HARDWARE.md) |
 | PX4 | MAVLink over USB / UART / telemetry radio | [Guide](ros2_ws/src/mavlink_bridge/README.md) |
 | ArduPilot | MAVLink through the same backend | [Guide](ros2_ws/src/mavlink_bridge/README.md) |
@@ -155,41 +155,15 @@ ak fc rc --port /dev/ttyACM0 --protocol betaflight --json fc-rc.json
 ak sim --no-show
 ```
 
-Use `--radio /dev/ttyUSB0` with `fc` to carry Aerial Kit requests over an ELRS
-link. `fc` auto-detects Aerial Kit AKP and Betaflight MSP; `--protocol akp` or
-`--protocol betaflight` removes the probe wait. MSP has no command that lists
-all setting names, so Betaflight settings are read by name. Mutations require
-`--write`; omitting it refuses before a frame is sent, and the CLI also refuses
-configuration writes while the board reports itself armed. A successful
-Betaflight setting reply is the read-back, while save remains a separate
-`MSP_EEPROM_WRITE` operation. Bind and UID writes reconnect after the module
-reboot and fail unless the six-byte UID reads back exactly. `aerial-kit-link`,
-`aerial-kit-sim` and `aerial-kit-teleop` remain compatibility commands; new
-scripts should use `ak`.
+Use `--radio /dev/ttyUSB0` with `fc` to tunnel Aerial Kit requests over an ELRS link. `fc` auto-detects Aerial Kit AKP and Betaflight MSP (pass `--protocol akp` or `--protocol betaflight` to skip the probe wait). Since MSP can't list all setting names, Betaflight settings are read by name. Mutations require `--write`, and the CLI refuses config writes while the board reports itself armed. On Betaflight, a successful set reply is the read-back; saving to flash is a separate `MSP_EEPROM_WRITE` via `ak fc save`. Bind and UID writes reboot the module, reconnect, and fail unless the six-byte UID reads back verbatim. `aerial-kit-link`, `aerial-kit-sim` and `aerial-kit-teleop` still work as compatibility aliases, though new scripts should use `ak`.
 
-Betaflight MSP status does not contain a receiver-link-live field. `ak fc
-status` therefore prints `link=unknown` for Betaflight instead of inferring a
-healthy link from a successful USB response. Use `ak fc rc` for a fresh channel
-observation and `ak fc preflight` to decode Betaflight arming-disable flags;
-failsafe and receiver-failsafe bits make preflight exit nonzero.
+Betaflight MSP status has no receiver-link-live field, so `ak fc status` prints `link=unknown` rather than guessing link health from USB. Use `ak fc rc` to check live channels and `ak fc preflight` to decode Betaflight arming-disable flags (failsafe and receiver-failsafe bits make preflight exit nonzero).
 
-`ak radio teleop` is the live keyboard path through a CRSF transmitter. It
-starts disarmed; press Enter to arm after the low-throttle hold. A/D, W/S and
-Q/E step roll, pitch and yaw, R/F change throttle, C neutralises the sticks,
-and X immediately disarms and exits. Timeout, Ctrl-C, panic and transport
-errors all attempt a final disarmed frame. The command is bounded by
-`--duration` and requires both `--write` and `--confirm-arm`. The existing
-`ak teleop` command remains simulator-only.
+`ak radio teleop` sends live keyboard control through a CRSF transmitter. It starts disarmed; press Enter to arm after the low-throttle hold. `A`/`D`, `W`/`S` and `Q`/`E` step roll, pitch and yaw, `R`/`F` adjust throttle, `C` centres the sticks, and `X` panic-disarms and exits. Timeout, Ctrl-C, panic and transport errors all attempt a final disarmed frame. It is bounded by `--duration` and requires `--write --confirm-arm` (`ak teleop` remains simulator-only).
 
-`ak doctor` lists `/dev/serial/by-id` aliases, raw ACM/USB paths, read/write
-permissions and optional protocol dependencies without opening a port. Add
-`--probe PATH` only when a read-only identification attempt is intended; it
-tries CRSF device information, Aerial Kit AKP and Betaflight MSP in that order.
+`ak doctor` lists `/dev/serial/by-id` aliases, raw ACM/USB paths, permissions and installed protocol extras without opening any ports. Add `--probe PATH` for a read-only check (tries CRSF device info, Aerial Kit AKP, then Betaflight MSP).
 
-See [docs/PROTOCOLS.md](docs/PROTOCOLS.md) for framing,
-transport and safety details. Native-USB radio monitor, drive, capture,
-telemetry injection and two-board evidence are covered in
-[docs/RADIO-BENCH.md](docs/RADIO-BENCH.md).
+See [docs/PROTOCOLS.md](docs/PROTOCOLS.md) for framing, transport and safety details, and [docs/RADIO-BENCH.md](docs/RADIO-BENCH.md) for native-USB radio monitor, drive, capture, telemetry injection and two-board bench workflows.
 
 ## Licence
 

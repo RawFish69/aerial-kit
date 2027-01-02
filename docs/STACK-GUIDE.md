@@ -29,20 +29,21 @@ multirotors are in progress).
 
 ## Autopilot & firmware support
 
-| Platform | Link | Package | Status |
-|----------|------|---------|--------|
+| Platform | Link / scope | Package / source | Status |
+|----------|--------------|------------------|--------|
+| **AK Firmware** | Custom C flight controller (`FEATHER_F405`, `AERIALKIT_F405`, `AERIALKIT_GHF435`, `ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`) + web configurator | `firmware/`, `apps/configurator/` | 🧪 Build, image checks & SIL verified; partial bench checks (`AERIALKIT_F405` clock/USB, `AERIALKIT_GHF435` RX/GPS/IMU); **not yet flight-tested** |
+| **AerialKit 2.4GHz LoRa Transceiver** | Dual-role ExpressLRS today (built for AerialKit protocols too); direct CRSF over host UART / USB-CDC and RF | `ros2_ws/src/hw_bridge` (`crsf_radio_backend_node`), `firmware/elrs-usb-tx-rev-a3/` | 🧪 SIL validated; RF bench in progress |
 | Betaflight | CRSF over ESP-NOW/UDP relay | `ros2_ws/src/hw_bridge` (`crsf_backend_adapter_node`) | ✅ Working |
-| ELRS USB TX Rev A3 | one boot-selected TX/RX image; direct CRSF over host UART and over-the-air ELRS | `ros2_ws/src/hw_bridge` (`crsf_radio_backend_node`) | 🧪 SIL validated; RF bench pending |
 | PX4 | MAVLink over USB / UART / telemetry radio | `ros2_ws/src/mavlink_bridge` | ✅ Working |
 | ArduPilot | MAVLink, same node (`flight_stack: ardupilot`) | `ros2_ws/src/mavlink_bridge` | 🚧 Supported, in testing |
-| Custom firmware (this repo) | ESP-NOW + CRSF, 2.4 GHz SX1280 ELRS, LoRa telemetry | `firmware/` (link projects) | ✅ Working |
+| Legacy ESP32 links | ESP-NOW + CRSF, 2.4 GHz SX1280 ELRS, LoRa telemetry | `firmware/legacy/` (`espnow`, `elrs`, `lora`) | ✅ Working |
 
-`firmware/legacy/wing` is **not** part of the table above: it is a bench demonstration
+`firmware/legacy/wing` is **not** part of the table above: it is a bench sketch
 with its own controller, not a supported flight configuration — see
 [`firmware/legacy/README.md`](../firmware/legacy/README.md#airframe-demonstrations--not-flight-controllers).
 
-All autopilot backends implement the same `/uav/backend/*` contract as the simulation
-adapters, so the mission and control stack above them is unchanged between sim,
+Every autopilot backend implements the same `/uav/backend/*` contract as the sim
+adapters, so the mission and control stack above stays identical across sim,
 Betaflight and PX4/ArduPilot.
 
 ## Architecture
@@ -59,7 +60,7 @@ TX (IMU+Joystick) -> ESP-NOW -> RX -> Protocol Bridge -> Flight Controller
 ```
 /uav/backend/cmd_twist + /uav/backend/enable
     -> hw_bridge (crsf_backend_adapter_node)      -> Betaflight over CRSF/ESP-NOW
-     | hw_bridge (crsf_radio_backend_node)        -> CRSF UART -> ELRS TX/RX
+     | hw_bridge (crsf_radio_backend_node)        -> CRSF UART / USB-CDC -> 2.4GHz LoRa Transceiver (TX/RX)
      | mavlink_bridge (mavlink_bridge_node)       -> PX4 / ArduPilot over MAVLink
 
 FC sensors (/uav/hw/imu, /uav/hw/baro, /uav/hw/gps)
@@ -136,6 +137,9 @@ The host-side live dashboard is `tools/gps_dashboard.py` (see `tools/GPS_DASHBOA
 | `ros2_ws/src/uav_control` | Python | Predictive mission tracker (constrained MPC / MPPI), fixed-wing guidance, keyboard teleop nodes |
 | `ros2_ws/src/uav_msgs` | ROS msgs/srvs | Command, telemetry, mission, planner, AirspeedNav, actuator and manual-stick interfaces |
 | `ros2_ws/src/terrain_generator` | Python | Terrain + obstacles (forest/mountains/plains) |
+| `firmware` | C | AK flight-controller firmware (`FEATHER_F405`, `AERIALKIT_F405`, `AERIALKIT_GHF435`, `ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`) + host SIL/tests |
+| `firmware/elrs-usb-tx-rev-a3` | C++ / PlatformIO | AerialKit 2.4GHz LoRa Transceiver firmware (dual-role ExpressLRS + RF-off diagnostic) |
+| `apps/configurator` | TypeScript / React | Web configurator over Web Serial or local bridge |
 | `firmware/legacy/espnow` | ESP32 | ESP-NOW TX/RX firmware + protocol bridging |
 | `firmware/legacy/elrs` | ESP32 | ExpressLRS-compatible SX1280 TX/RX (CRSF over the air) |
 | `firmware/legacy/lora` | ESP32 | LoRa point-to-point template (long-range telemetry) |
@@ -147,6 +151,10 @@ The host-side live dashboard is `tools/gps_dashboard.py` (see `tools/GPS_DASHBOA
 ## Docs
 
 - **[SOFTWARE_GUIDE.md](SOFTWARE_GUIDE.md)**: how to run everything (start here)
+- **[flight-controller-firmware.md](flight-controller-firmware.md)**: AK Firmware targets, build steps and SIL checks
+- **[web-configurator.md](web-configurator.md)**: web configurator, transceiver flashing and USB recovery
+- **[RADIO-BENCH.md](RADIO-BENCH.md)**: native-USB CRSF bench, binding and teleop acceptance
+- **[PROTOCOLS.md](PROTOCOLS.md)**: Python protocol clients (`aerial_kit.comms`) and safety gates
 - **[EXAMPLE_USAGE.md](EXAMPLE_USAGE.md)**: worked terrain + planner + controller examples
 - **[MULTIROTOR_MUJOCO.md](MULTIROTOR_MUJOCO.md)**, **[TWIN_WING_AIRFRAME.md](TWIN_WING_AIRFRAME.md)**,
   **[TWIN_WING_TELEOP.md](TWIN_WING_TELEOP.md)**, **[SINGLE_WING.md](SINGLE_WING.md)**: per-vehicle models
@@ -172,15 +180,18 @@ The host-side live dashboard is `tools/gps_dashboard.py` (see `tools/GPS_DASHBOA
    6-DOF and MuJoCo plants, ROS missions and keyboard teleop. Next: fitted aerodynamics,
    native Gazebo aerodynamics, flight test.
 4. **Remaining airframes** — monocopter, TVC (each needs its dynamics and control first).
-5. **Autopilot breadth** — flight-test the ArduPilot path, and keep the Betaflight, PX4
-   and custom-firmware backends behind one backend contract.
+5. **Autopilot & hardware** — bench-verify and flight-test AK Firmware (`FEATHER_F405`,
+   `AERIALKIT_F405`, `AERIALKIT_GHF435`, `ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`) and
+   ArduPilot, and finish RF bench validation for the AerialKit 2.4GHz LoRa Transceiver
+   alongside Betaflight and PX4 behind the shared backend contract.
 
 ## Notes
 
 - The **Python-only sim** (`sim_py`, `aerial_kit.sim`) needs no ROS; ROS 2 Jazzy is the
   tested distro for the workspace.
-- Airframe-specific behaviour belongs in the control stack, not the link firmware: the
-  ESP32 link projects (`espnow`, `elrs`, `lora`, `gps`) carry RC channels and telemetry and
-  are airframe-agnostic. `firmware/legacy/wing` is the exception (its own mixer, controller
-  and guidance) and is a bench demonstration. The AerialKit flight controller is in
-  [`firmware/`](../firmware/README.md).
+- Airframe-specific behaviour lives in the control stack, not the link firmware: the
+  legacy ESP32 link projects (`espnow`, `elrs`, `lora`, `gps`) and the AerialKit 2.4GHz
+  LoRa Transceiver carry RC channels and telemetry and stay airframe-agnostic.
+  `firmware/legacy/wing` is the exception (its own mixer, controller and guidance) and is
+  strictly a bench sketch. The AK flight controller lives in [`firmware/`](../firmware/README.md);
+  public builds have not been flight-tested on real hardware yet.
