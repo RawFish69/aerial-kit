@@ -1,7 +1,7 @@
 # Rev A3 host link
 
-This describes how a host talks to the Aerial Kit ELRS USB TX Rev A3 using
-the pinned ExpressLRS 4.1.0 target.
+This describes how a host talks to the **AerialKit 2.4GHz LoRa Transceiver**
+(Rev A3 hardware) using the pinned ExpressLRS 4.1.0 target.
 
 ## USB-only bench transport
 
@@ -66,7 +66,7 @@ ak radio pair --tx /dev/ttyACM0 --rx /dev/ttyACM1 \
 The complete two-endpoint check is:
 
 ```sh
-python3 tools/verify_uid_binding.py \
+python3 firmware/tools/verify_uid_binding.py \
   --tx /dev/ttyACM0 --rx /dev/ttyACM1 \
   --phrase "replace-with-your-phrase" --write --confirm \
   --rf-duration 15 --json uid-binding.json
@@ -82,7 +82,7 @@ The ESP32-S3 USB Serial/JTAG resets the chip while RTS is asserted and DTR
 is not. Linux asserts both lines on `open()`; pyserial then clears DTR before
 RTS, which presents the reset state for a moment, so setting `dtr=False,
 rts=False` before opening still reboots the board. Clear RTS first, then DTR
-(`tools/usb_crsf_bench.py` does). After a reset the ROM banner, bootloader
+(`../tools/usb_crsf_bench.py` does). After a reset the ROM banner, bootloader
 `load:` text and the `AK-BOOT` line precede CRSF. Resynchronize on a CRSF sync
 byte (`0xC8`, or `0xEA`/`0xEC`/`0xEE` for addressed frames) and validate the
 CRC; do not parse that text as CRSF. Arduino core logging is disabled in these
@@ -102,7 +102,7 @@ runs logical red, green and blue for one second each under all six possible
 wire orders, with a 500 ms gap between orders, and prints `AK-LEDPERM`
 labels. The operational state uses the bench-confirmed G-R-B table; the
 diagnostic supplies each temporary order explicitly. See
-`../../docs/evidence/rev-a3-led-permutation-diagnostic-2026-11-19.md`.
+`../../../docs/evidence/rev-a3-led-permutation-diagnostic-2026-11-19.md`.
 
 | State | TX | RX |
 | --- | --- | --- |
@@ -195,7 +195,7 @@ operates in parallel.
 
 ## Firmware overlay
 
-The board overlay is stored under `patches/` and pins ExpressLRS 4.1.0 at
+The board overlay is stored under `../patches/` and pins ExpressLRS 4.1.0 at
 commit `a9d4a9cb5b5687c4c9d7e9e7fbdf44ad93651da6`. It:
 
 - supplies the Rev A3 target JSON;

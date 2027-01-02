@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """Install the Aerial Kit target layout into a pinned ExpressLRS Targets tree."""
 
+import argparse
 import json
 import shutil
 import sys
 from pathlib import Path
 
 
-def main() -> int:
-    if len(sys.argv) != 2:
-        print(f"usage: {sys.argv[0]} EXPRESSLRS_TARGETS_DIR", file=sys.stderr)
-        return 2
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Install the Aerial Kit target layout into a pinned ExpressLRS Targets tree."
+    )
+    parser.add_argument("targets_dir", metavar="EXPRESSLRS_TARGETS_DIR", type=Path)
+    args = parser.parse_args(argv)
 
     project = Path(__file__).resolve().parent.parent
-    targets_dir = Path(sys.argv[1]).resolve()
+    targets_dir = args.targets_dir.resolve()
     targets_file = targets_dir / "targets.json"
     if not targets_file.is_file():
         print(f"targets.json not found under {targets_dir}", file=sys.stderr)

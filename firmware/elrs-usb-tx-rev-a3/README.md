@@ -1,7 +1,8 @@
-# ELRS USB TX Rev A3 firmware
+# AerialKit 2.4GHz LoRa Transceiver · Rev A3 firmware
 
-Firmware support for the Aerial Kit ELRS USB TX Rev A3: an ESP32-S3-MINI-1U,
-SX1280 and RFX2401C 2.4 GHz transceiver. The paired hardware sources are in
+Firmware support for the **AerialKit 2.4GHz LoRa Transceiver** (Rev A3
+hardware, running ExpressLRS): an ESP32-S3-MINI-1U, SX1280 and RFX2401C
+2.4 GHz transceiver. The paired hardware sources are in
 [`../../hardware/overlays/elrs-usb-tx/rev-a3/`](../../hardware/overlays/elrs-usb-tx/rev-a3/).
 
 ## Firmware families
@@ -83,7 +84,7 @@ python3 tools/usb_crsf_bench.py /dev/ttyACM0 --baud 420000 \
 The six-order physical channel diagnostic uses `41 4B 4C 50` (`AKLP`) in the
 same frame. It sends each known logical color for one second under every
 possible wire order and prints `AK-LEDPERM` labels. See
-`docs/evidence/rev-a3-led-permutation-diagnostic-2026-11-19.md`.
+`../../docs/evidence/rev-a3-led-permutation-diagnostic-2026-11-19.md`.
 
 | State | TX | RX |
 | --- | --- | --- |
@@ -119,7 +120,7 @@ UID read/write and bind-phrase configuration use ExpressLRS MSP RXTX function
 response and `0x7C` write use the ExpressLRS XOR checksum. Both roles commit
 the change before the scheduled reboot; the host then reconnects and must read
 back the exact six-byte UID before reporting a successful write. See
-`docs/HOST-LINK.md` and `tools/verify_uid_binding.py`.
+`docs/HOST-LINK.md` and `../tools/verify_uid_binding.py`.
 
 After setup each application writes one ASCII line to native USB, for
 example:

@@ -16,6 +16,10 @@ if [[ -z "${ELRS_USB_TX_CACHE:-}" ]]; then
 fi
 
 case "$mode" in
+    -h|--help)
+        echo "usage: $0 [dual|diagnostic|tx|rx]"
+        exit 0
+        ;;
     diagnostic)
         "$pio" run -d "$root/diagnostic"
         mkdir -p "$root/dist"

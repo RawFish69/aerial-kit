@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    echo "usage: $0 [/dev/ttyACM0] or $0 diagnostic|tx|rx /dev/ttyACM0"
+    exit 0
+fi
+
 if [[ "${1:-}" == /dev/* ]]; then
     mode="dual"
     port="$1"
@@ -43,11 +48,14 @@ case "$mode" in
             -t upload --upload-port "$port"
         ;;
     dual)
-        "$root/scripts/bootstrap.sh"
         artifact="$root/dist/aerialkit-rev-a3-elrs-dual-role.bin"
         manifest="$root/dist/aerialkit-rev-a3-elrs-dual-role.json"
         if [[ ! -f "$artifact" ]]; then
             echo "dual-role artifact not found; run ./scripts/build.sh dual first" >&2
+            exit 2
+        fi
+        if [[ ! -f "$manifest" ]]; then
+            echo "dual-role manifest not found: $manifest" >&2
             exit 2
         fi
         expected_sha="$(python3 -c \
@@ -60,6 +68,7 @@ case "$mode" in
             echo "actual   $actual_sha" >&2
             exit 2
         fi
+        "$root/scripts/bootstrap.sh"
         python3 "$vendor/ExpressLRS/src/python/external/esptool/esptool.py" \
             --chip esp32s3 \
             --port "$port" \

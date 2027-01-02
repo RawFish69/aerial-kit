@@ -38,7 +38,21 @@ def apply_tree(source_dir: Path) -> None:
         apply(path, line, indent)
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> int:
+    import argparse
     import sys
 
-    apply_tree(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(
+        description="Wire the dual-role loop entry points to the RF diagnostic sampler."
+    )
+    parser.add_argument("source_dir", metavar="EXPRESSLRS_SRC_DIR", type=Path)
+    args = parser.parse_args(argv)
+    if not args.source_dir.is_dir():
+        print(f"source directory not found: {args.source_dir}", file=sys.stderr)
+        return 1
+    apply_tree(args.source_dir)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

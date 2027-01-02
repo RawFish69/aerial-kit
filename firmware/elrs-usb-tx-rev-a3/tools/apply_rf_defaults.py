@@ -29,7 +29,21 @@ def apply(source: Path) -> None:
     source.write_text(text.replace(NEEDLE, INSERT), encoding="utf-8")
 
 
-if __name__ == "__main__":
+def main(argv: list[str] | None = None) -> int:
+    import argparse
     import sys
 
-    apply(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(
+        description="Set the dual-role RX search to start on the TX default RF rate."
+    )
+    parser.add_argument("source", metavar="RX_MAIN_CPP", type=Path)
+    args = parser.parse_args(argv)
+    if not args.source.is_file():
+        print(f"source file not found: {args.source}", file=sys.stderr)
+        return 1
+    apply(args.source)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

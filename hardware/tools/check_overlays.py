@@ -12,6 +12,7 @@ components in the XML are compared with the CSVs. Exit status 1 on any finding.
 
 from __future__ import annotations
 
+import argparse
 import csv
 import hashlib
 import sys
@@ -319,8 +320,17 @@ def find_overlays(base: Path = OVERLAYS) -> list[Path]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = sys.argv[1:] if argv is None else argv
-    overlays = [Path(a) for a in args] or find_overlays()
+    parser = argparse.ArgumentParser(
+        description="Check hardware overlays (standard library only, read-only)."
+    )
+    parser.add_argument(
+        "overlays",
+        nargs="*",
+        type=Path,
+        help="overlay directories to check (default: every overlay under hardware/overlays)",
+    )
+    args = parser.parse_args(sys.argv[1:] if argv is None else argv)
+    overlays = args.overlays or find_overlays()
     if not overlays:
         print("no overlays found")
         return 1

@@ -6,8 +6,9 @@ assets.
 
 Current overlay:
 
-- [ELRS USB TX Rev A3](overlays/elrs-usb-tx/rev-a3/) — ESP32-S3-MINI-1U,
-  SX1280 and RFX2401C 2.4 GHz transceiver. The matching diagnostic and
+- **AerialKit 2.4GHz LoRa Transceiver** ([ELRS USB TX Rev A3](overlays/elrs-usb-tx/rev-a3/)) —
+  ESP32-S3-MINI-1U, SX1280 and RFX2401C 2.4 GHz transceiver (runs ExpressLRS
+  now, built for AerialKit protocols too). The matching diagnostic and
   ExpressLRS builds are under
   [`firmware/elrs-usb-tx-rev-a3/`](../firmware/elrs-usb-tx-rev-a3/).
 

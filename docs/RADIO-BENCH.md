@@ -206,21 +206,31 @@ request alone is not a PASS.
 Use antennas or 50-ohm loads and minimum RF power for physical testing. Do not
 change the Rev A3 role switch while powered.
 
-## Current Rev A3 final color artifact
+## Current Rev A3 accepted release artifact
 
-The bench-confirmed G-R-B operational order is frozen in this final color
-artifact:
+The bench-confirmed G-R-B operational order, labeled role mapping
+(`GPIO4` high = TX, `GPIO4` low = RX), and UID-persistence fix are frozen in
+release `9b48f01f`:
 
 ```text
 size: 8331264 bytes
-sha256: 7c6714425e4a2981ef787267df89627838e61b155e288536e66cf465faeada63
+sha256: 9b48f01f522783d872b72f36c69c7171bcc851e2fcbfe5f60cb717efcb0331b4
 flash offset: 0x0
 bootloader: bootloader_qio_80m.elf / qio_qspi
 ```
 
-The final identity is recorded in
-[`evidence/rev-a3-rx-role-hang-fix-2026-11-19.md`](evidence/rev-a3-rx-role-hang-fix-2026-11-19.md).
-The remaining hardware gate is visual confirmation of one blue TX boot pulse at
-GPIO4 high, two green RX boot pulses at GPIO4 low, blue-only TX states and
-green-only RX states. The superseded role record is
-[`evidence/rev-a3-role-inverted-final-2026-11-19.md`](evidence/rev-a3-role-inverted-final-2026-11-19.md).
+Release metadata is in
+[`firmware/elrs-usb-tx-rev-a3/releases/9b48f01f/README.md`](../firmware/elrs-usb-tx-rev-a3/releases/9b48f01f/README.md).
+Replacement pair A+B (`90:70:69:28:56:E4` TX, `90:70:69:27:20:38` RX) passed
+250 Hz / 25 mW link, telemetry, solid blue TX / green RX connected LEDs, and
+power cycle 1 of 3 in
+[`evidence/rev-a3-uid-binding-2026-11-19.md`](evidence/rev-a3-uid-binding-2026-11-19.md).
+TX board A also passed the props-off Betaflight receiver check in
+[`evidence/rev-a3-real-drone-bench-2026-11-20.md`](evidence/rev-a3-real-drone-bench-2026-11-20.md).
+Power cycles 2-3, flight, and range/attenuation remain NOT TESTED; board C
+(`90:70:69:27:20:64`) is excluded due to bridged `RADIO_BUSY`/`RADIO_DIO1`.
+Earlier records
+[`evidence/rev-a3-rx-role-hang-fix-2026-11-19.md`](evidence/rev-a3-rx-role-hang-fix-2026-11-19.md)
+(`7c671442`) and
+[`evidence/rev-a3-role-inverted-final-2026-11-19.md`](evidence/rev-a3-role-inverted-final-2026-11-19.md)
+are superseded.

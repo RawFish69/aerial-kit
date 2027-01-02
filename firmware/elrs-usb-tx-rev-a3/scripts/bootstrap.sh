@@ -1,6 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+    echo "usage: $0"
+    exit 0
+fi
+if [[ $# -ne 0 ]]; then
+    echo "usage: $0" >&2
+    exit 2
+fi
+
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 vendor="${ELRS_USB_TX_VENDOR:-$root/.vendor}"
 express="$vendor/ExpressLRS"
