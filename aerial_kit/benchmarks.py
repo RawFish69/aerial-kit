@@ -131,6 +131,13 @@ def _state_of(dynamics: PointMassDynamics | FixedWingDynamics | SingleWingDynami
     )
 
 
+def _validate_run_params(scenario: Scenario, dt: float) -> None:
+    if not (math.isfinite(dt) and dt > 0.0):
+        raise ValueError(f"dt must be finite and positive, got {dt!r}")
+    if not (math.isfinite(scenario.duration_s) and scenario.duration_s >= 0.0):
+        raise ValueError(f"scenario duration_s must be finite and non-negative, got {scenario.duration_s!r}")
+
+
 def _summarize(
     name: str,
     family: str,
@@ -140,6 +147,12 @@ def _summarize(
     finite: bool,
     error: str = "",
 ) -> BenchmarkResult:
+    all_finite = bool(
+        finite
+        and errors
+        and all(math.isfinite(v) for v in errors)
+        and all(math.isfinite(v) for v in efforts)
+    )
     return BenchmarkResult(
         controller=name,
         family=family,
@@ -147,12 +160,13 @@ def _summarize(
         rms_error_m=float(np.sqrt(np.mean(np.square(errors)))) if errors else math.inf,
         final_error_m=float(errors[-1]) if errors else math.inf,
         effort=float(np.mean(efforts)) if efforts else math.inf,
-        finite=bool(finite and all(math.isfinite(v) for v in errors)),
+        finite=all_finite,
         error=error,
     )
 
 
 def _run_accel(name: str, scenario: Scenario, dt: float = 0.02) -> BenchmarkResult:
+    _validate_run_params(scenario, dt)
     dynamics = PointMassDynamics()
     dynamics.position[:] = [0.0, 0.0, 2.0]
     controller = create_controller(name)
@@ -174,6 +188,7 @@ def _run_accel(name: str, scenario: Scenario, dt: float = 0.02) -> BenchmarkResu
 
 
 def _run_wrench(name: str, scenario: Scenario, dt: float = 0.01) -> BenchmarkResult:
+    _validate_run_params(scenario, dt)
     plant = ActuatorPlant()
     plant.position[:] = [0.0, 0.0, -2.0]
     plant.set_hover()
@@ -227,6 +242,7 @@ def _wing_reference(scenario: Scenario, t: float) -> np.ndarray:
 
 
 def _run_wing(name: str, scenario: Scenario, dt: float = 0.01) -> BenchmarkResult:
+    _validate_run_params(scenario, dt)
     dynamics = _wing_dynamics(name)
     airframe = SingleWingAirframe() if name == "single_wing_l1_tecs" else TwinWingAirframe()
     controller = create_controller(name)
@@ -296,10 +312,11 @@ def markdown_table(results: Sequence[BenchmarkResult]) -> str:
         "| --- | --- | --- | ---: | ---: | ---: | :---: | --- |",
     ]
     for result in results:
+        note = result.error.replace("\r", " ").replace("\n", " ").replace("|", "\\|")
         lines.append(
             f"| {result.controller} | {result.family} | {result.scenario} | "
             f"{result.rms_error_m:.3f} | {result.final_error_m:.3f} | "
-            f"{result.effort:.3f} | {'yes' if result.finite else 'no'} | {result.error} |"
+            f"{result.effort:.3f} | {'yes' if result.finite else 'no'} | {note} |"
         )
     return "\n".join(lines) + "\n"
 

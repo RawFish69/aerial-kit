@@ -577,6 +577,8 @@ def _radio_bench(args: argparse.Namespace) -> int:
     _require_write(args)
     if not args.tx or not args.rx:
         raise ValueError("radio bench requires --tx and --rx")
+    if args.tx == args.rx:
+        raise ValueError("--tx and --rx must be distinct USB endpoints")
     tx_transport = SerialTransport(args.tx, baudrate=CRSF_BAUD, timeout=0.05)
     rx_transport = SerialTransport(args.rx, baudrate=CRSF_RX_FC_BAUD, timeout=0.05)
     try:
@@ -747,6 +749,8 @@ def _radio(args: argparse.Namespace) -> int:
         if args.json != "-":
             _print_keyboard_teleop(report)
         return 0 if report.passed else 1
+    if args.radio_action == "inject" and not args.file:
+        raise ValueError("radio inject requires --file")
     link = _radio_link(args)
     transport = link.transport
     try:
@@ -1663,8 +1667,17 @@ def _check_numbers(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
     reboot_wait = getattr(args, "reboot_wait", None)
     if reboot_wait is not None and reboot_wait < 0:
         parser.error("--reboot-wait must be non-negative")
-    if args.command == "radio" and args.radio_action == "diag" and args.duration <= 0:
-        parser.error("--duration must be a positive number of seconds")
+    if args.command == "radio":
+        if args.radio_action == "diag" and args.duration <= 0:
+            parser.error("--duration must be a positive number of seconds")
+        if args.duration < 0:
+            parser.error("--duration must be non-negative")
+        if args.hz <= 0:
+            parser.error("--hz must be a positive number")
+        if args.arm_hold < 0:
+            parser.error("--arm-hold must be non-negative")
+        if args.stick_step <= 0:
+            parser.error("--stick-step must be a positive number")
 
 
 def main(argv: list[str] | None = None, *, prog: str = "aerial-kit-link") -> int:

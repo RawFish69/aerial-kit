@@ -459,3 +459,113 @@ def test_fc_monitor_rejects_overflowing_sample_count(monkeypatch, capsys) -> Non
         ["fc", "monitor", "--port", "/dev/fake", "--duration", "1e308", "--hz", "1e308"]
     ) == 1
     assert "finite" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["radio", "monitor", "--port", "/dev/x", "--hz", "0"],
+        ["radio", "monitor", "--port", "/dev/x", "--duration", "-1"],
+        ["radio", "drive", "--port", "/dev/x", "--write", "--arm-hold", "-0.5"],
+        ["radio", "teleop", "--port", "/dev/x", "--write", "--confirm-arm", "--stick-step", "0"],
+    ],
+)
+def test_radio_rejects_non_positive_or_negative_numeric_flags(argv, capsys) -> None:
+    assert _exit_code(argv) == 2
+    assert "must be" in capsys.readouterr().err
+
+
+def test_mavlink_params_and_mission_json_schemas(monkeypatch, capsys) -> None:
+    from aerial_kit.comms.mavlink.client import MavlinkMissionItem, MavlinkParameter
+
+    param = MavlinkParameter(name="RATE_RLL_P", value=0.15, param_type=9, index=0, count=1)
+    item = MavlinkMissionItem(
+        target_system=1, target_component=1, sequence=0, frame=6, command=16,
+        current=1, autocontinue=1, param1=0.0, param2=0.0, param3=0.0, param4=0.0,
+        x=470_000_000, y=-1_220_000_000, z=20.0, mission_type=0,
+    )
+    vehicle = SimpleNamespace(
+        send_heartbeat=lambda: None,
+        parameters=lambda: (param,),
+        mission_download=lambda: (item,),
+        close=lambda: None,
+    )
+    monkeypatch.setattr("aerial_kit.comms.cli.MavlinkVehicle", lambda *_a, **_k: vehicle)
+    monkeypatch.setattr("aerial_kit.comms.cli._transport_from_args", lambda _args: None)
+
+    assert _exit_code(["mavlink", "params", "--json", "-"]) == 0
+    params_json = json.loads(capsys.readouterr().out)
+    assert params_json["protocol"] == "mavlink"
+    assert set(params_json["parameters"][0]) == {"name", "value", "param_type", "index", "count"}
+
+    assert _exit_code(["mavlink", "mission", "--json", "-"]) == 0
+    mission_json = json.loads(capsys.readouterr().out)
+    assert mission_json["protocol"] == "mavlink"
+    assert mission_json["items"][0]["sequence"] == 0
+    assert mission_json["items"][0]["command"] == 16
+
+
+def test_radio_bench_and_inject_validate_args_before_opening_ports(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(
+        "aerial_kit.comms.cli._radio_link",
+        lambda _args: pytest.fail("radio port opened before validating --file"),
+    )
+    monkeypatch.setattr(
+        "aerial_kit.comms.cli.SerialTransport",
+        lambda *_a, **_k: pytest.fail("serial port opened before validating --tx/--rx"),
+    )
+    assert _exit_code(["radio", "inject", "--port", "/dev/fake", "--write"]) == 1
+    assert "--file" in capsys.readouterr().err
+
+    assert _exit_code(["radio", "bench", "--tx", "/dev/same", "--rx", "/dev/same", "--write"]) == 1
+    assert "distinct" in capsys.readouterr().err
+
+
+def test_fc_betaflight_save_and_empty_params_json_schemas(monkeypatch, capsys) -> None:
+    from aerial_kit.comms.cli import _FcSession
+    from aerial_kit.comms.msp import MspClient
+
+    saved: list[bool] = []
+    client = MspClient(lambda _n, _t: b"", lambda _b: None)
+    monkeypatch.setattr(client, "save", lambda *, allow_write: saved.append(allow_write))
+    monkeypatch.setattr(
+        comms_cli,
+        "_connect_fc",
+        lambda _args: _FcSession("betaflight", client, SimpleNamespace(close=lambda: None), {"variant": "BTFL"}),
+    )
+    monkeypatch.setattr(comms_cli, "_fc_state", lambda _s: {"armed": 0})
+
+    assert _exit_code(["fc", "params", "--port", "/dev/fake", "--protocol", "betaflight", "--json", "-"]) == 0
+    params_data = json.loads(capsys.readouterr().out)
+    assert params_data["protocol"] == "betaflight"
+    assert params_data["settings"] == []
+    assert "note" in params_data
+
+    assert _exit_code(["fc", "save", "--port", "/dev/fake", "--protocol", "betaflight", "--write", "--json", "-"]) == 0
+    save_data = json.loads(capsys.readouterr().out)
+    assert save_data["protocol"] == "betaflight"
+    assert save_data["saved"] is True
+    assert saved == [True]
+
+
+def test_fc_akp_logs_and_preflight_json_schemas(monkeypatch, capsys) -> None:
+    from aerial_kit.comms.akp import AkClient
+    from aerial_kit.comms.cli import _FcSession
+    from aerial_kit.comms.transport import MemoryTransport
+
+    client = AkClient(MemoryTransport(timeout=0.0))
+    monkeypatch.setattr(client, "log_info", lambda: SimpleNamespace(count=3))
+    monkeypatch.setattr(client, "log_record", lambda idx: SimpleNamespace(values=(idx, 1.5)))
+    monkeypatch.setattr(client, "preflight", lambda: [SimpleNamespace(name="imu", verdict=0, detail="bad")])
+    monkeypatch.setattr(
+        comms_cli,
+        "_connect_fc",
+        lambda _args: _FcSession("akp", client, SimpleNamespace(close=lambda: None), {}),
+    )
+    assert _exit_code(["fc", "logs", "--port", "/dev/fake", "--protocol", "akp", "--index", "2", "--json", "-"]) == 0
+    logs_data = json.loads(capsys.readouterr().out)
+    assert logs_data == {"protocol": "akp", "records": 3, "record": [2, 1.5]}
+
+    assert _exit_code(["fc", "preflight", "--port", "/dev/fake", "--protocol", "akp", "--json", "-"]) == 1
+    pf_data = json.loads(capsys.readouterr().out)
+    assert pf_data == {"protocol": "akp", "lines": [{"name": "imu", "verdict": 0, "detail": "bad"}]}

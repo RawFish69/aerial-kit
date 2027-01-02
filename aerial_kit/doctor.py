@@ -120,7 +120,11 @@ def serial_devices(dev_root: Path = Path("/dev")) -> tuple[SerialDevice, ...]:
     aliases: dict[Path, set[str]] = {}
     by_id = dev_root / "serial" / "by-id"
     if by_id.is_dir():
-        for alias in sorted(by_id.iterdir()):
+        try:
+            entries = sorted(by_id.iterdir())
+        except OSError:
+            entries = []
+        for alias in entries:
             try:
                 target = alias.resolve(strict=False)
             except OSError:

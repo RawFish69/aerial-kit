@@ -157,3 +157,34 @@ def test_doctor_probe_failure_returns_nonzero(
 def test_probe_path_rejects_non_positive_or_non_finite_timeout(bad_timeout: float) -> None:
     with pytest.raises(ValueError, match="timeout"):
         doctor.probe_path("/dev/fake", timeout=bad_timeout)
+
+
+def test_doctor_json_schema_matches_contract(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(doctor, "build_report", lambda **_kwargs: _report())
+    assert doctor.main(["--json", "-"]) == 0
+    data = json.loads(capsys.readouterr().out)
+    assert set(data) == {"passed", "environment", "devices", "probe", "notes"}
+    assert set(data["environment"]) == {"python", "platform", "machine", "dependencies"}
+    assert set(data["devices"][0]) == {"path", "aliases", "readable", "writable"}
+    assert set(data["probe"]) == {"path", "kind", "product", "firmware", "details", "attempts", "passed"}
+    assert set(data["probe"]["attempts"][0]) == {"protocol", "ok", "detail"}
+
+
+def test_serial_devices_survives_unreadable_by_id_directory(tmp_path: Path, monkeypatch) -> None:
+    by_id = tmp_path / "serial" / "by-id"
+    by_id.mkdir(parents=True)
+    port = tmp_path / "ttyUSB0"
+    port.touch()
+
+    orig_iterdir = Path.iterdir
+
+    def guarded_iterdir(self: Path):
+        if self == by_id:
+            raise PermissionError("permission denied")
+        return orig_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", guarded_iterdir)
+    devices = doctor.serial_devices(tmp_path)
+    assert len(devices) == 1
+    assert devices[0].path == str(port)
+    assert devices[0].aliases == ()
