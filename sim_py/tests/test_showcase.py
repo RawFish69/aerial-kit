@@ -148,6 +148,8 @@ def test_twin_turn_coastal_slalom_reverses_bank_and_loops(monkeypatch):
     flight, i0, i1 = twin_turn.fly_slalom("twin", circuit)
     banks = np.array([flight.bank_deg(k) for k in range(i0, i1, 4)])
     assert banks.min() < -30.0 and banks.max() > 15.0
+    z_lap = flight.position[i0:i1, 2]
+    assert (float(z_lap.max()) - float(z_lap.min())) > 12.0
     agls = [p[2] - max(twin_turn.SEA_LEVEL_M, terrain.height_at(float(p[0]), float(p[1])))
             for p in flight.position[i0:i1:8]]
     assert min(agls) > 2.0

@@ -1,15 +1,15 @@
-"""The CAD twin-pusher flying wing carving a closed-loop coastal slalom with L1/TECS.
+"""The CAD AK W2 Mk1 twin-pusher flying wing carving a coastal dive-and-climb slalom with L1/TECS.
 
     python examples/showcase/twin_turn.py
 
 The aircraft flies itself on the 6-DOF MuJoCo fixed-wing backend under L1/TECS
-guidance and control allocation around a closed coastal ridge-and-cove circuit
-with concave S-turn roll reversals (banking ~50 deg around the ridge saddle and
-turquoise bay, then rolling crisply past wings-level into an opposite-bank S-turn
-along the shoreline). Recording one steady-state periodic lap produces a true
-closed-loop clip with no cross-fade. Mass, inertia and aerodynamics in
-``twin_1104.yaml`` are design estimates, so this is not a prediction of how the
-real aircraft will fly.
+guidance and control allocation around a dramatic closed coastal circuit:
+cresting the headland ridge, diving toward the turquoise cove, skimming low
+past the channel buoy in a high-bank (~60 deg) S-reversal, then pulling up into
+a climbing Chandelle back over the ridge. Recording one steady-state periodic
+lap produces a true closed-loop clip with no cross-fade. Mass, inertia and
+aerodynamics in ``twin_1104.yaml`` are design estimates, so this is not a
+prediction of how the real aircraft will fly.
 
 Writes ``docs/showcase/twin_turn_loop.webp`` (and ``twin_turn.webp`` with ``--still``).
 """
@@ -77,7 +77,7 @@ TRAIL_HISTORY_S = 2.1
 
 @dataclass
 class RidgeSlalomCircuit:
-    """Closed 3D coastal ridge-to-cove S-carve curve tracked monotonically by L1/TECS."""
+    """Closed 3D coastal ridge-dive, low cove buzz, and Chandelle climb circuit."""
 
     samples: np.ndarray         # (M, 3) uniform-parameter samples
     s_grid: np.ndarray          # (M + 1,) cumulative arc-length
@@ -90,18 +90,23 @@ class RidgeSlalomCircuit:
     def build(cls, kind: str = "twin") -> "RidgeSlalomCircuit":
         th = np.linspace(0.0, 2.0 * math.pi, 420, endpoint=False)
         if kind == "twin":
-            r0, amp, squash, speed, lead = 41.5, 12.2, 0.92, 16.3, 11.5
-            z_base, z_amp = 22.6, 1.4
+            r0, amp, squash, speed, lead = 45.0, 14.0, 0.92, 17.0, 13.0
+            z_base, z_amp = 20.5, 8.0
         else:
-            r0, amp, squash, speed, lead = 58.0, 14.5, 0.93, 19.2, 19.0
-            z_base, z_amp = 25.0, 1.6
+            r0, amp, squash, speed, lead = 58.0, 15.0, 0.92, 19.2, 19.0
+            z_base, z_amp = 23.0, 6.5
 
+        # Concave pinched-peanut loop oriented along the NE headland -> SW cove axis (34 deg):
+        # th ~ 0 crests high over the NE headland (+x, +y), th ~ pi dives low over the SW cove (-x, -y),
+        # with crisp concave S-turn pinch reversals at th ~ pi/2 and 3*pi/2.
         r = r0 - amp * np.cos(2.0 * th)
         ux, uy = r * np.cos(th), squash * r * np.sin(th)
         rot = math.radians(34.0)
         cx = ux * math.cos(rot) - uy * math.sin(rot) - 1.5
         cy = ux * math.sin(rot) + uy * math.cos(rot) + 1.5
-        cz = z_base + z_amp * np.sin(th + 0.40)
+        # High crest (~28.5 m) over NE headland -> steep dive down to ~9.5 m MSL (~4.1 m AGL)
+        # over the SW turquoise cove & channel buoy -> steep Chandelle climb back over the ridge.
+        cz = z_base + z_amp * np.cos(th - 0.15)
 
         pts = np.column_stack([cx, cy, cz])
         ds = np.linalg.norm(np.diff(np.vstack([pts, pts[0:1]]), axis=0), axis=1)
@@ -135,8 +140,8 @@ def fly_slalom(kind: str, circuit: RidgeSlalomCircuit, laps: float = 2.45) -> tu
         cfg = twin_config(speed)
         cfg["controller"]["l1_tecs"].update({
             "l1_distance_m": circuit.lead_m,
-            "max_bank_rad": math.radians(51.0),
-            "max_pitch_rad": math.radians(18.0),
+            "max_bank_rad": math.radians(60.0),
+            "max_pitch_rad": math.radians(24.0),
         })
         cfg["simulation"] = {"mujoco": {"airframe_spec": str(TWIN_SPEC), "timestep": 0.002}}
         airframe = TwinWingAirframe(
@@ -353,15 +358,18 @@ def build_periodic_wing_camera(flight: Flight, i0: int, i1: int) -> tuple[np.nda
 
 def wing_shot(flight: Flight, i: int, i0: int, smooth_v: np.ndarray,
               smooth_bank: np.ndarray, kind: str) -> Shot:
-    """Dynamic chase camera swinging smoothly with the wing's carving bank reversals."""
+    """Dynamic chase camera swinging with the wing's bank reversals, dives, and climbs."""
     k = (i - i0) % len(smooth_v)
     v = smooth_v[k]
+    horiz = max(1e-3, math.hypot(v[0], v[1]))
     heading = math.atan2(v[1], v[0])
-    az_offset = float(np.clip(0.30 * smooth_bank[k], -16.0, 16.0)) - 14.0
-    dist = 0.72 if kind == "twin" else 1.12
+    climb_deg = math.degrees(math.atan2(v[2], horiz))
+    az_offset = float(np.clip(0.32 * smooth_bank[k], -18.0, 18.0)) - 15.0
+    elev = float(np.clip(-18.5 + 0.55 * climb_deg, -28.0, -9.0))
+    dist = 0.76 if kind == "twin" else 1.16
     fwd = np.array([math.cos(heading), math.sin(heading), 0.0])
-    look = flight.position[i] + (0.09 if kind == "twin" else 0.14) * fwd
-    return Shot(look, distance=dist, azimuth=math.degrees(heading) + az_offset, elevation=-19.5, fovy=42.0)
+    look = flight.position[i] + (0.10 if kind == "twin" else 0.15) * fwd
+    return Shot(look, distance=dist, azimuth=math.degrees(heading) + az_offset, elevation=elev, fovy=44.0)
 
 
 def update_wing_trail(studio: Studio, flight: Flight, i: int) -> None:

@@ -11,16 +11,16 @@ controller flies the simulated vehicle, and the camera and props follow its
 state.
 
 <p align="center">
-  <img src="docs/showcase/twin_turn_loop.webp" alt="Grey and orange 240 mm twin-pusher flying wing carving an S-turn over a coastal ridge and turquoise bay" width="100%">
+  <img src="docs/showcase/twin_turn_loop.webp" alt="AK W2 Mk1 240 mm twin-pusher flying wing diving off a coastal ridge into a low bay skim and climbing Chandelle reversal" width="100%">
 </p>
 
-*240 mm twin-pusher flying wing carving a closed-loop coastal ridge-to-cove slalom under L1/TECS guidance.*
+***AK W2 Mk1** (240 mm twin-pusher flying wing) diving off a coastal headland into a low cove skim and climbing Chandelle reversal under L1/TECS guidance.*
 
 <p align="center">
-  <img src="docs/showcase/quad_racing_loop.webp" alt="5-inch deadcat FPV quadrotor banking through air-race gates and slalom pylons along a dashed blue minimum-snap line" width="100%">
+  <img src="docs/showcase/quad_racing_loop.webp" alt="AK Q5 Mk1 5-inch deadcat FPV quadrotor banking through air-race gates and slalom pylons along a dashed blue minimum-snap line" width="100%">
 </p>
 
-*5" deadcat FPV quadrotor running a 5-gate and slalom circuit: A\* clears the posts and pylons, minimum-snap smooths the racing line (dashed blue), and the geometric SE(3) controller flies the lap.*
+***AK Q5 Mk1** (5" deadcat FPV quadrotor) running a 5-gate and slalom circuit: A\* clears the posts and pylons, minimum-snap smooths the racing line (dashed blue), and the geometric SE(3) controller flies the lap.*
 
 Both aircraft are drawn from their CAD designs. Their mass, inertia,
 aerodynamic and thrust values are estimates rather than measurements, so these

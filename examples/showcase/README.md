@@ -30,9 +30,9 @@ rendering pipeline:
 
 | Script | Vehicle and closed-loop stack | Output |
 | --- | --- | --- |
-| `twin_turn.py` | 240 mm twin-pusher CAD wing (`--wing single` for 434 mm single wing), L1/TECS coastal ridge-to-cove S-carve with roll reversals | `twin_turn_loop.webp` (`--still` adds `twin_turn.webp`) |
-| `quad_racing.py` | 5" deadcat FPV quad (`dc5` CAD visual mesh, `fpv_quad_5in` physics), A* gate/slalom route, 3-lap periodic minimum-snap trajectory, geometric SE(3) control | `quad_racing_loop.webp` (`--still` adds `quad_racing.webp`) |
-| `single_climb.py` | 434 mm single-pusher wing, L1/TECS, climbing helix | `single_climb.webp` |
+| `twin_turn.py` | **AK W2 Mk1** (240 mm twin-pusher CAD wing; `--wing single` for **AK W1 Mk1** 434 mm single wing), L1/TECS coastal ridge-dive, low cove buzz, and climbing Chandelle S-reversal | `twin_turn_loop.webp` (`--still` adds `twin_turn.webp`) |
+| `quad_racing.py` | **AK Q5 Mk1** (5" deadcat FPV quad, `dc5` CAD visual mesh, `fpv_quad_5in` physics), A* gate/slalom route, 3-lap periodic minimum-snap trajectory, geometric SE(3) control | `quad_racing_loop.webp` (`--still` adds `quad_racing.webp`) |
+| `single_climb.py` | **AK W1 Mk1** (434 mm single-pusher wing), L1/TECS, climbing helix | `single_climb.webp` |
 | `forest_flight.py` | 5" quad, A* conifer route, minimum-snap trajectory, geometric SE(3) control | `forest_flight.webp`, `forest_flight_loop.webp` |
 
 Output goes to `docs/showcase/` (`--out DIR` writes elsewhere). Looping clips

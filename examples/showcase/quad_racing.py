@@ -1,4 +1,4 @@
-"""A 5" FPV quadrotor flying an autonomous closed-loop lap on an air-race circuit.
+"""AK Q5 Mk1 (5" deadcat FPV quadrotor) flying an autonomous closed-loop lap on an air-race circuit.
 
     python examples/showcase/quad_racing.py
 
