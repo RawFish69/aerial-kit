@@ -31,7 +31,7 @@ cad:
   # lr_drone_alignment.yaml gives Prop_CW_2 a zero mesh offset, but that STL
   # has the same geometry as Prop_CW: its hub (vertex centroid) is at
   # x = +0.092 m in mesh coordinates. Use Prop_CW's offset so the prop sits on
-  # its motor. (The Gazebo lr_drone model reads the alignment file as-is.)
+  # its motor.
   mesh_origin_overrides:
     prop_cw_2_fl_joint: [-0.09258758687542626, -1.588095178977313e-06, -0.003159652129567827]
 

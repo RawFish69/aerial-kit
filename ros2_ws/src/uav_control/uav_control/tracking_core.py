@@ -289,10 +289,10 @@ def yaw_from_quat(x: float, y: float, z: float, w: float) -> Optional[float]:
 def heading_for_velocity(vx: float, vy: float, nose_axis: str = "+y") -> float:
     """Yaw that points the nose along ``(vx, vy)``.
 
-    The Gazebo multicopter models in this repo fly nose-forward along body +Y
-    (see ``mission_executor_node``), so at yaw ``psi`` the nose points to
-    ``(-sin psi, cos psi)`` and the yaw that faces ``(vx, vy)`` is
-    ``atan2(-vx, vy)``. A conventional body +X nose gives ``atan2(vy, vx)``.
+    With ``nose_axis="+y"`` (matching ``mission_executor_node``), at yaw
+    ``psi`` the nose points to ``(-sin psi, cos psi)`` and the yaw that faces
+    ``(vx, vy)`` is ``atan2(-vx, vy)``. A conventional body +X nose gives
+    ``atan2(vy, vx)``.
     """
     vxf, vyf = float(vx), float(vy)
     if not (math.isfinite(vxf) and math.isfinite(vyf)):
@@ -308,8 +308,8 @@ def world_to_body(v: np.ndarray, yaw: float, nose_axis: str = "+y", lateral: boo
     """Rotate a world velocity into the body frame (yaw only; z unchanged).
 
     With ``lateral=False`` the sideways component is dropped and only the
-    nose-axis component kept - the behaviour ``mission_executor_node`` uses for
-    the Gazebo velocity controller, which tracks forward speed and yaw rate.
+    nose-axis component kept - matching ``mission_executor_node`` for forward-
+    speed + yaw-rate velocity controllers.
     """
     if nose_axis not in ("+x", "+y"):
         raise ValueError("nose_axis must be '+x' or '+y'")

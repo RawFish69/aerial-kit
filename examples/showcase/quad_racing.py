@@ -38,7 +38,7 @@ if str(REPO) not in sys.path:
 
 from aerial_kit.airframes.multirotor_specs import load_multirotor_spec  # noqa: E402
 from aerial_kit.controllers.nmpc import NMPCController, NMPCGains  # noqa: E402
-from aerial_kit.dynamics.rotations import quat_to_rotmat  # noqa: E402
+from aerial_kit.dynamics.rotations import quat_to_rotmat, yaw_of  # noqa: E402
 from aerial_kit.sim.terrain import CylinderObstacle  # noqa: E402
 from aerial_kit.trajectory.min_snap import Limits, MinSnapTrajectory, thin_waypoints  # noqa: E402
 from aerial_kit.types import SimState, Waypoint  # noqa: E402
@@ -226,6 +226,19 @@ class RaceFlight:
     def bank_deg(self, i: int) -> float:
         b3 = quat_to_rotmat(self.quat[i])[:, 2]
         return math.degrees(math.acos(float(np.clip(b3[2], -1.0, 1.0))))
+
+    def yaw_error_deg(self, i0: int = 0, i1: int | None = None, min_speed_mps: float = 0.5) -> np.ndarray:
+        """Signed nose-to-velocity heading error (deg) over ``[i0, i1)`` above ``min_speed_mps``."""
+        vel = self.velocity[i0:i1]
+        quat = self.quat[i0:i1]
+        speed_xy = np.hypot(vel[:, 0], vel[:, 1])
+        indices = np.flatnonzero(speed_xy > min_speed_mps)
+        errors = np.empty(indices.size, dtype=float)
+        for out_k, idx in enumerate(indices):
+            nose = yaw_of(quat_to_rotmat(quat[idx]))
+            course = math.atan2(float(vel[idx, 1]), float(vel[idx, 0]))
+            errors[out_k] = math.degrees(math.atan2(math.sin(nose - course), math.cos(nose - course)))
+        return errors
 
 
 def fly_circuit(traj: MinSnapTrajectory, t_end_sim: float) -> RaceFlight:

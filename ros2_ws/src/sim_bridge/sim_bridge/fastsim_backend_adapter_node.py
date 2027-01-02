@@ -26,7 +26,7 @@ from aerial_kit.dynamics.pointmass import PointMassDynamics, PointMassParams  # 
 
 
 class FastSimBackendAdapterNode(Node):
-    """Headless point-mass backend exposing the same backend topics as Gazebo mode."""
+    """Headless point-mass backend exposing the shared /uav/backend/* topics."""
 
     def __init__(self) -> None:
         super().__init__('fastsim_backend_adapter_node')

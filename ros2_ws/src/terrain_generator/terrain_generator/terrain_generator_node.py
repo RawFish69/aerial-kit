@@ -60,7 +60,7 @@ class TerrainGeneratorNode(Node):
         republish_period_sec = float(self.get_parameter('republish_period_sec').value)
         self.republish_timer = None
         if republish_period_sec > 0.0:
-            # Republish terrain periodically to ensure RViz/Gazebo visual bridges still receive it.
+            # Republish terrain periodically so late-joining RViz visualizers still receive it.
             self.republish_timer = self.create_timer(republish_period_sec, self.republish_terrain)
         else:
             self.get_logger().info('Terrain periodic republish disabled (republish_period_sec <= 0)')

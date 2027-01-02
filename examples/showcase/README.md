@@ -62,7 +62,7 @@ SHOWCASE_RENDERER=classic MUJOCO_GL=egl python examples/showcase/quad_racing.py
 - **5" Deadcat FPV Quadrotor (`assets/meshes/dc5/` and `quad_visual.py`):**
   Resolved in order from an explicit override / `$QUAD_MESH_BUNDLE`, the
   canonical in-repo `.msh` + `.png` bundle at `assets/meshes/dc5/`, or
-  `/media/data/CAD/SC_Projects/Multirotors/dc5/sim_export/` when present on the
+  `/media/data/CAD/SC_Projects/Multirotors/ak_q5_mk1/sim_export/` when present on the
   workstation, with an automatic sculpted procedural fallback if no bundle is
   found.
 - **Flying Wings (`assets/meshes/twin_1104/` and `assets/meshes/single_2205/`):**

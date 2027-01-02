@@ -53,7 +53,7 @@ class MissionExecutorNode(Node):
         self.declare_parameter('default_terrain_profile', 'plains')
         self.declare_parameter('planner_collision_inflation_m', 1.0)
         # Output command frame expected by the backend velocity controller.
-        # Gazebo multicopter velocity control expects body-frame twist commands.
+        # Default is body frame (+y nose); sim_fast overrides to world frame.
         self.declare_parameter('command_frame', 'body')  # body | world
 
         self.mission_topic = self.get_parameter('mission_topic').value

@@ -53,7 +53,13 @@ CONTINUITY = 4  # derivatives continuous through interior waypoints: vel, acc, j
 
 def _deriv_coeffs(r: int) -> np.ndarray:
     """``k! / (k - r)!`` for k = 0..7 (zero where k < r)."""
-    return np.array([factorial(k) / factorial(k - r) if k >= r else 0.0 for k in range(NC)])
+    return _DERIV_COEFFS[r]
+
+
+_DERIV_COEFFS = tuple(
+    np.array([factorial(k) / factorial(k - r) if k >= r else 0.0 for k in range(NC)])
+    for r in range(NC)
+)
 
 
 def _basis_row(tau: float, r: int) -> np.ndarray:
@@ -331,6 +337,39 @@ class MinSnapTrajectory:
 
     def evaluate(self, t, derivative: int = 0) -> np.ndarray:
         """The ``derivative``-th time derivative at ``t`` (scalar or array); clamped to the ends."""
+        if isinstance(t, (int, float, np.floating, np.integer)) and not isinstance(t, bool):
+            tf = float(t)
+            if not math.isfinite(tf):
+                raise ValueError("trajectory query time t must be finite")
+            if derivative >= NC:
+                return np.zeros(3)
+            times = self.times
+            t0, t1 = float(times[0]), float(times[-1])
+            if derivative > 0 and (tf < t0 or tf > t1):
+                return np.zeros(3)
+            tc = t0 if tf < t0 else (t1 if tf > t1 else tf)
+            n_seg = len(self.durations)
+            seg = 0
+            while seg + 1 < n_seg and tc >= times[seg + 1]:
+                seg += 1
+            T = float(self.durations[seg])
+            tau = (tc - float(times[seg])) / T
+            d = _DERIV_COEFFS[derivative]
+            c = self.coeffs[seg]
+            ox = oy = oz = 0.0
+            tau_p = 1.0
+            for k in range(derivative, NC):
+                w = float(d[k]) * tau_p
+                ox += w * float(c[k, 0])
+                oy += w * float(c[k, 1])
+                oz += w * float(c[k, 2])
+                tau_p *= tau
+            if derivative:
+                inv_td = 1.0 / (T ** derivative)
+                ox *= inv_td
+                oy *= inv_td
+                oz *= inv_td
+            return np.array([ox, oy, oz])
         t_arr = np.atleast_1d(np.asarray(t, dtype=float))
         if not np.all(np.isfinite(t_arr)):
             raise ValueError("trajectory query time t must be finite")

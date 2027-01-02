@@ -77,7 +77,7 @@ def twin_wing_mjcf(
 
     ``params`` is accepted for backwards compatibility and only contributes
     gravity; geometry and mass come from ``spec`` (the bundled YAML by
-    default) so they cannot diverge from the Gazebo model.
+    default) so the dynamics and MJCF stay in sync.
     """
     spec = spec or load_twin_wing_spec()
     gravity = float(params.gravity_mps2) if params is not None else 9.81

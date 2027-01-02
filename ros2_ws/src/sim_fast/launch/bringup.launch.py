@@ -7,7 +7,7 @@ from launch_ros.parameter_descriptions import ParameterValue
 from launch_ros.substitutions import FindPackageShare
 
 # The fastsim backend integrates /uav/backend/cmd_twist as a *world-frame*
-# velocity and has no yaw. Both mission followers default to the Gazebo
+# velocity and has no yaw. Both mission followers default to the body-frame
 # convention instead - body frame, forward-only, turn to face the goal - which
 # here never turns and so never moves: the stock executor sat at the origin for
 # the whole mission. World frame, no heading control.

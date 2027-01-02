@@ -105,7 +105,7 @@ class CommandManagerNode(Node):
         self.takeoff_confirmed_count = 0
         self.land_confirmed_count = 0
         self._last_armed_state: bool | None = None  # track to suppress redundant enable publishes
-        self._enable_republish_tick: int = 0  # periodic republish when armed so backend/Gazebo get it
+        self._enable_republish_tick: int = 0  # periodic republish when armed so the backend gets it
         self._hover_target_altitude: Optional[float] = None
         self._home_xy: tuple[float, float] | None = None
         self._prev_mode = self.mode
@@ -175,7 +175,7 @@ class CommandManagerNode(Node):
         enable.data = bool(self.armed)
         cmd = Twist()
         # Publish enable on state change; also republish periodically when armed so
-        # late-joining bridge or Gazebo reliably receive it (avoids drone never taking off).
+        # a late-joining backend reliably receives it (avoids drone never taking off).
         _publish_enable = (self._last_armed_state != enable.data)
         self._last_armed_state = enable.data
         self._enable_republish_tick += 1

@@ -351,8 +351,8 @@ class GroundStationDemoMission(Node):
         return False
 
     def run(self) -> None:
-        # Wait until the drone and ROS↔Gazebo bridge are confirmed up before issuing any commands.
-        # This prevents the demo from racing ahead before Gazebo finishes loading.
+        # Wait until telemetry confirms the vehicle backend is up before issuing any commands.
+        # This prevents the demo from racing ahead before the simulator finishes starting.
         self._wait_for_telemetry()
         # For planner demos, also wait for terrain to be published so takeoff/plan timing is sane.
         self._wait_for_terrain()

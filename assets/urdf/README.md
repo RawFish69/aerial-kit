@@ -24,13 +24,10 @@ assets/urdf/
 - **Meshes**: referenced with relative `meshes/<file>.obj` paths (no absolute
   paths or `package://` lock-in) so the same file loads cleanly in ROS 2,
   Gazebo, PyBullet, MuJoCo, and Isaac Sim.
-- **Gazebo variants**: if a model needs Gazebo-specific plugin tags, keep the
-  clean description and the Gazebo variant as separate files
-  (`<airframe>.urdf` / `<airframe>_gazebo.urdf`), the way
-  `ros2_ws/src/sim_gazebo/models/lr_drone_urdf` already does.
+- **Simulator-specific variants**: keep the clean description free of
+  simulator-specific plugin tags so it stays portable across tools.
 
-## Existing ROS/Gazebo models
+## Legacy CAD URDF assets
 
-The older Gazebo-specific models live under `ros2_ws/src/sim_gazebo/models/`
-(`lr_drone_urdf`, `lr_drone_controlled`, `x3_velocity_control`). They stay
-there for now while airframe consolidation continues.
+The `lr_drone_urdf` CAD export (used by `micro_lr_quad.yaml`) lives under
+`assets/meshes/lr_drone_urdf/` after legacy Gazebo packages were removed.

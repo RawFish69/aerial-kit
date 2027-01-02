@@ -109,7 +109,7 @@ class PlannerServerNode(Node):
         self.srv = self.create_service(PlanPath, service_name, self._handle_plan_path)
         self.pub_path_markers = self.create_publisher(MarkerArray, path_marker_topic, _durable_qos)
         self.create_subscription(MissionStatus, mission_status_topic, self._on_mission_status, 20)
-        # Periodic re-publish so Gazebo spawner always has fresh path even if it restarts.
+        # Periodic re-publish so late-joining visualizers always have the latest path.
         if republish_hz > 0.0:
             period = 1.0 / republish_hz
             self.create_timer(period, self._republish_path_markers)
@@ -312,7 +312,7 @@ class PlannerServerNode(Node):
         complete: bool = False,
     ) -> None:
         if points:
-            self.get_logger().info(f'Publishing path markers: {len(points)} points (path finder -> RViz/Gazebo)')
+            self.get_logger().info(f'Publishing path markers: {len(points)} points (path finder -> RViz)')
         marker_array = MarkerArray()
         stamp = self.get_clock().now().to_msg()
         header = Header(frame_id='map', stamp=stamp)

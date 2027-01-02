@@ -10,7 +10,7 @@ terrain_generator:
       radius_range: [0.5, 1.5]  # Tree radius range (m)
       height_range: [5.0, 15.0]  # Tree height range (m)
       density: 0.9  # Probability of tree in each grid cell (0-1)
-      local_cluster_radius: 90.0  # 0 disables; place trees near start_pos for Gazebo demos
+      local_cluster_radius: 90.0  # 0 disables; place trees near start_pos for local demos
       local_cluster_num_trees: 120  # Extra dense local patch around start_pos
     
     # Mountains parameters

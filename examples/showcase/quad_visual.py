@@ -5,7 +5,7 @@ Supports two visual backends behind one interface:
 1. **Bundled or external CAD mesh export** (``manifest.json`` + ``.msh`` + ``.png``,
    resolved in order from an explicit override / ``$QUAD_MESH_BUNDLE``, the
    canonical in-repo bundle ``assets/meshes/dc5/``, or
-   ``/media/data/CAD/SC_Projects/Multirotors/dc5/sim_export/``).
+   ``/media/data/CAD/SC_Projects/Multirotors/ak_q5_mk1/sim_export/``).
 2. **Sculpted 5" FPV quadrotor procedural visual** (chamfered plates, tapered
    arms, CNC camera cage, copper-coil brushless motors, rounded 6S LiPo with
    dual straps & XT60, rear V-antenna pod, and swept 3-blade twisted props) so
@@ -48,7 +48,7 @@ def resolve_cad_bundle(override: Path | str | None = None) -> Path | None:
     1. Explicit ``override`` argument
     2. ``$QUAD_MESH_BUNDLE`` environment variable
     3. Canonical in-repo bundle ``assets/meshes/dc5/`` (``QUAD_REPO_BUNDLE``)
-    4. Workstation CAD export ``/media/data/CAD/SC_Projects/Multirotors/dc5/sim_export`` (``QUAD_CAD_BUNDLE``)
+    4. Workstation CAD export ``/media/data/CAD/SC_Projects/Multirotors/ak_q5_mk1/sim_export`` (``QUAD_CAD_BUNDLE``)
     """
     candidates = []
     if override is not None:
@@ -74,7 +74,7 @@ def _inline_mesh(name: str, mesh: Mesh) -> str:
 
 
 def _load_from_manifest(folder: Path, airframe: str = "fpv_quad_5in") -> tuple[list[str], str, str]:
-    """Build ``(assets_xml, body_xml, source_label)`` from a ``dc5/sim_export`` bundle."""
+    """Build ``(assets_xml, body_xml, source_label)`` from an ``ak_q5_mk1/sim_export`` bundle."""
     spec = load_multirotor_spec(airframe)
     manifest = json.loads((folder / "manifest.json").read_text())
 
@@ -199,7 +199,7 @@ def _rounded_battery(center, size) -> Mesh:
 
 
 def _build_sculpted_quad(airframe: str = "fpv_quad_5in") -> tuple[list[str], str, str]:
-    """High-detail sculpted 5-inch FPV quadrotor when ``dc5/sim_export`` is not yet present."""
+    """High-detail sculpted 5-inch FPV quadrotor when ``ak_q5_mk1/sim_export`` is not yet present."""
     spec = load_multirotor_spec(airframe)
     rz = float(np.mean([r.position_m[2] for r in spec.rotors]))
     motor_h = float(spec.geometry["motor"]["height_m"])
@@ -264,7 +264,7 @@ def _build_sculpted_quad(airframe: str = "fpv_quad_5in") -> tuple[list[str], str
             body_parts.append((f"standoff_{sx:+.3f}_{sy:+.3f}", "q_titanium",
                                cylinder_between(p + [0, 0, arm_z + 0.003], p + [0, 0, top_z - 0.001], 0.0024, 10)))
 
-    # Sculpted 6S 1100mAh LiPo pack + side label + dual woven Velcro straps + XT60 connector
+    # Sculpted 6S 1300mAh LiPo pack + side label + dual woven Velcro straps + XT60 connector
     bpos = np.array([-0.004, 0.0, top_z + 0.0185])
     bsize = np.array([0.076, 0.036, 0.032])
     body_parts.append(("lipo_pack", "q_lipo", _rounded_battery(bpos, bsize)))
@@ -277,9 +277,9 @@ def _build_sculpted_quad(airframe: str = "fpv_quad_5in") -> tuple[list[str], str
     body_parts.append(("xt60_plug", "q_xt60",
                        oriented_box([-0.050, 0.016, top_z + 0.008], [0.008, 0.0045, 0.0045], yaw=0.25)))
 
-    # Beveled CNC anodized aluminum FPV camera cage + 30-deg tilted camera barrel & glass lens
+    # Beveled CNC anodized aluminum FPV camera cage + spec-uptilt camera barrel & glass lens
     cpos = np.array([0.068, 0.0, arm_z + 0.0145])
-    tilt = math.radians(30.0)
+    tilt = math.radians(float(spec.data.get("camera", {}).get("uptilt_deg", 25.0)))
     for sy in (-1, 1):
         tag = "l" if sy > 0 else "r"
         body_parts.append((f"cam_plate_{tag}", "q_cnc_accent",

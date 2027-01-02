@@ -414,13 +414,18 @@ class ActuatorPlant:
         accel_world = (non_contact + self._ground_force(position, non_contact)) \
             / p.mass_kg + np.array([0.0, 0.0, p.gravity_mps2])
 
-        inertia = np.asarray(p.inertia_kgm2, dtype=float)
-        omega = np.asarray(omega, dtype=float)
+        ix, iy, iz = p.inertia_kgm2
+        wx, wy, wz = float(omega[0]), float(omega[1]), float(omega[2])
+        m = rotor.moment_body
+        iwx, iwy, iwz = ix * wx, iy * wy, iz * wz
         # Euler's equations, diagonal inertia: I wdot + w x (I w) = M
-        alpha = (rotor.moment_body - np.cross(omega, inertia * omega)) / inertia
+        alpha = np.array([
+            (float(m[0]) - (wy * iwz - wz * iwy)) / ix,
+            (float(m[1]) - (wz * iwx - wx * iwz)) / iy,
+            (float(m[2]) - (wx * iwy - wy * iwx)) / iz,
+        ])
 
         w, x, y, z = quat
-        wx, wy, wz = omega
         qdot = 0.5 * np.array(
             [
                 -x * wx - y * wy - z * wz,

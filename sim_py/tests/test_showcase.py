@@ -43,6 +43,8 @@ import scenery  # noqa: E402
 import studio  # noqa: E402
 import twin_turn  # noqa: E402
 import wings  # noqa: E402
+from aerial_kit.airframes.multirotor_specs import load_multirotor_spec  # noqa: E402
+from aerial_kit.dynamics.rotations import quat_to_rotmat  # noqa: E402
 
 
 class _Render:
@@ -100,17 +102,44 @@ def test_quad_visual_loader_cad_and_fallback(monkeypatch, tmp_path):
     monkeypatch.delenv("QUAD_MESH_BUNDLE")
 
     # Canonical dc5 CAD bundle loader (assets/meshes/dc5/manifest.json)
+    manifest = json.loads((expected_repo / "manifest.json").read_text())
+    spec = load_multirotor_spec("fpv_quad_5in")
+    expected_inertia = np.array([0.002161, 0.002083, 0.003795])
+    assert manifest["mass_properties"]["total_mass_kg"] == pytest.approx(0.6432, abs=1e-6)
+    np.testing.assert_allclose(manifest["mass_properties"]["inertia_kg_m2"], expected_inertia, atol=1e-6)
+    assert spec.total_mass_kg == pytest.approx(0.6432, abs=1e-6)
+    np.testing.assert_allclose(spec.inertia_diag, expected_inertia, atol=1e-6)
+    assert "strap_black" in manifest["materials"]
+    assert "strap_weave" in manifest["textures"]
+    rotor_z = float(np.mean([r["position_m"][2] for r in manifest["rotors"]]))
+    cam_pos = np.asarray(manifest["camera"]["position_m"], dtype=float)
+    np.testing.assert_allclose(cam_pos, spec.data["camera"]["position_m"], atol=1e-6)
+    assert cam_pos[2] - rotor_z == pytest.approx(-0.00850, abs=1e-5)
+    assert manifest["camera"]["uptilt_deg"] == pytest.approx(float(spec.data["camera"]["uptilt_deg"]), abs=1e-5)
+
+    def _body_inertia_diag(m) -> np.ndarray:
+        bid = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, "body")
+        rot = quat_to_rotmat(m.body_iquat[bid])
+        return np.diag(rot @ np.diag(m.body_inertia[bid]) @ rot.T)
+
     assets, body, source = quad_visual.load_quad_visual()
     assert source == f"cad:{expected_repo}"
     model = mujoco.MjModel.from_xml_string(
         f"<mujoco><asset>{''.join(assets)}</asset><worldbody>{body}</worldbody></mujoco>")
     assert model.nmesh >= 10
+    assert mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MATERIAL, "q_strap_black") >= 0
+    body_id = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "body")
+    assert model.body_mass[body_id] == pytest.approx(0.6432, abs=1e-6)
+    np.testing.assert_allclose(_body_inertia_diag(model), expected_inertia, atol=1e-6)
 
     # Procedural sculpted fallback
     f_assets, f_body, f_source = quad_visual._build_sculpted_quad()
     assert f_source == "sculpted_fpv_quad_5in"
-    mujoco.MjModel.from_xml_string(
+    f_model = mujoco.MjModel.from_xml_string(
         f"<mujoco><asset>{''.join(f_assets)}</asset><worldbody>{f_body}</worldbody></mujoco>")
+    f_body_id = mujoco.mj_name2id(f_model, mujoco.mjtObj.mjOBJ_BODY, "body")
+    assert f_model.body_mass[f_body_id] == pytest.approx(0.6432, abs=1e-6)
+    np.testing.assert_allclose(_body_inertia_diag(f_model), expected_inertia, atol=1e-6)
 
 
 def test_quad_racing_circuit_plans_and_flies_cleanly(monkeypatch):
@@ -122,8 +151,13 @@ def test_quad_racing_circuit_plans_and_flies_cleanly(monkeypatch):
     flight = quad_racing.fly_circuit(traj, t_end + 0.2)
     i0 = int(round(t_start / flight.dt))
     i1 = int(round(t_end / flight.dt))
-    assert quad_racing.check_course_clearance(flight, i0, i1) > 0.0
+    assert quad_racing.check_course_clearance(flight, i0, i1) > 0.15
     assert np.linalg.norm(flight.position[i1] - flight.position[i0]) < 0.08
+    assert np.linalg.norm(flight.position[i0:i1] - flight.reference[i0:i1], axis=1).max() < 0.15
+    yaw_err = flight.yaw_error_deg(i0, i1, min_speed_mps=0.5)
+    assert yaw_err.size > 1000
+    assert float(np.sqrt(np.mean(yaw_err ** 2))) < 7.0
+    assert float(np.abs(yaw_err).max()) < 25.0
     banks = [flight.bank_deg(k) for k in range(i0, i1, 8)]
     assert max(banks) > 25.0
 
@@ -131,7 +165,8 @@ def test_quad_racing_circuit_plans_and_flies_cleanly(monkeypatch):
     q_assets, q_body, _ = quad_visual.load_quad_visual()
     xml = (f"<mujoco><asset>{''.join(scenery.forest_assets() + env_assets + q_assets)}</asset>"
            f"<worldbody>{''.join(env_geoms)}{q_body}</worldbody></mujoco>")
-    mujoco.MjModel.from_xml_string(xml, extra_files)
+    model = mujoco.MjModel.from_xml_string(xml, extra_files)
+    assert mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_MATERIAL, "q_strap_black") >= 0
 
 
 def test_twin_turn_coastal_slalom_reverses_bank_and_loops(monkeypatch):
@@ -186,7 +221,7 @@ def test_forest_course_is_flown_clear_of_the_trees():
     trees = forest_flight.plant()
     trajectory = forest_flight.plan(trees)
     flight = forest_flight.fly(trajectory)
-    assert forest_flight.clearance(flight, trees) > 0.0
+    assert forest_flight.clearance(flight, trees) > 0.15
     assert np.linalg.norm(flight.position[-1] - trajectory.waypoints[-1]) < 0.3
     assert np.linalg.norm(flight.position - flight.reference, axis=1).max() < 0.15
     yaw_err = flight.yaw_error_deg(min_speed_mps=0.5)
@@ -194,8 +229,19 @@ def test_forest_course_is_flown_clear_of_the_trees():
     assert float(np.sqrt(np.mean(yaw_err ** 2))) < 2.0
     assert float(np.abs(yaw_err).max()) < 5.0
     assets, body = forest_flight.quad_xml()
-    mujoco.MjModel.from_xml_string(
+    model = mujoco.MjModel.from_xml_string(
         f"<mujoco><asset>{''.join(assets)}</asset><worldbody>{body}</worldbody></mujoco>")
+    data = mujoco.MjData(model)
+    mujoco.mj_forward(model, data)
+    root = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, "body")
+    assert model.body_subtreemass[root] == pytest.approx(0.6432, abs=1e-6)
+    composite = np.zeros((3, 3))
+    for b in range(1, model.nbody):
+        rot = data.ximat[b].reshape(3, 3)
+        r = data.xipos[b] - data.subtree_com[root]
+        composite += rot @ np.diag(model.body_inertia[b]) @ rot.T
+        composite += model.body_mass[b] * (float(r @ r) * np.eye(3) - np.outer(r, r))
+    np.testing.assert_allclose(np.diag(composite), [0.002161, 0.002083, 0.003795], atol=1e-6)
 
 
 def test_wing_fractional_interpolation_and_loop_wrap():

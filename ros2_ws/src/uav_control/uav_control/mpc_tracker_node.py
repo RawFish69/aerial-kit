@@ -97,7 +97,7 @@ class MpcTrackerNode(Node):
         self.declare_parameter('frame_id', 'map')
         self.declare_parameter('control_rate_hz', 20.0)
         self.declare_parameter('command_frame', 'body')  # body | world
-        self.declare_parameter('nose_axis', '+y')  # +y (Gazebo models here) | +x
+        self.declare_parameter('nose_axis', '+y')  # +y | +x
         self.declare_parameter('body_lateral_enabled', False)
         self.declare_parameter('heading_control_enabled', True)
         self.declare_parameter('yaw_kp', 1.5)

@@ -3,8 +3,8 @@
 Every part is built from :class:`~aerial_kit.airframes.twin_wing.spec.TwinWingSpec`
 with numpy only: lofted airfoil sections for the wing, elevons, fins and prop
 blades, revolved profiles for the nacelles and spinners, and a superellipse
-loft for the equipment pod. The same :class:`VisualPart` list feeds both the
-MuJoCo MJCF and the Gazebo SDF, so the two cannot drift apart.
+loft for the equipment pod. The same :class:`VisualPart` list feeds the
+MuJoCo MJCF model.
 
 Each mesh is closed and outward-wound. Vertices are in the frame of the body
 that carries the part (root for fixed parts, hinge point for elevons, prop

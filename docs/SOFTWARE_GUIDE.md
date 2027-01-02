@@ -30,7 +30,7 @@ aerial_kit/        ROS-free control library (pip install aerial-kit): airframes 
                    specs, dynamics, controllers, guidance, estimation, simulator API
 sim_py/            Standalone simulator: planners, backends (incl. MuJoCo), visualizer, tests
 ros2_ws/src/       ROS 2 packages (uav_msgs, air_unit, uav_control, sim_fast,
-                   sim_gazebo, sim_bridge, planner, ground_station, hw_bridge,
+                   sim_bridge, planner, ground_station, hw_bridge,
                    mavlink_bridge, terrain_generator, uav_algorithms)
 scripts/           Run / build / test / render / asset-generation helpers
 examples/          Runnable quadrotor, fixed-wing, single-wing and firmware examples
@@ -41,8 +41,9 @@ Two ways to fly the same algorithms:
 
 ```
 Python only:   planner -> controller -> dynamics backend -> Matplotlib 3D (or MuJoCo)
+Browser sim:   interactive 6-DOF web simulator (/sim/) with NMPC, Geometric, Cascade PID, MPPI, L1/TECS
 ROS 2:         ground station -> /uav/mission -> mission follower -> command manager
-               -> backend (sim_fast | MuJoCo | Gazebo | CRSF/Betaflight | MAVLink/PX4/ArduPilot)
+               -> backend (sim_fast | MuJoCo | CRSF/Betaflight | MAVLink/PX4/ArduPilot)
 ```
 
 ---
@@ -50,7 +51,7 @@ ROS 2:         ground station -> /uav/mission -> mission follower -> command man
 ## Vehicles: how to run each
 
 Every vehicle below is simulation-only; nothing here claims flight readiness. Airframe
-numbers live in one spec file per vehicle, and the MuJoCo and Gazebo models are generated
+numbers live in one spec file per vehicle, and the MuJoCo models are generated
 from it.
 
 | Vehicle | Spec | Detail |
@@ -93,7 +94,6 @@ ros2 launch sim_fast fixed_wing_demo.launch.py                       # twin wing
 ros2 launch sim_fast fixed_wing_mujoco_demo.launch.py \
     [airframe:=single_wing] [viewer:=true] [wind_x_mps:=3.0 wind_y_mps:=1.0] \
     [estimator_mode:=ekf estimator_seed:=7]
-ros2 launch sim_gazebo fixed_wing_gazebo_demo.launch.py [headless:=true]   # twin wing, Gazebo visual
 
 # Multirotors, autonomous planned mission (takeoff, fly, land, disarm)
 ros2 launch sim_fast bringup.launch.py start_demo:=true               # original point mass
@@ -189,11 +189,8 @@ the estimator under-read the tilt (`docs/evidence/fc-sil-estimator-finding-2026-
 ### Regenerating models and review images
 
 ```bash
-python3 scripts/generate_twin_wing_assets.py [--check]       # Gazebo twin-wing model from its YAML
-python3 scripts/generate_multirotor_assets.py [--check]      # Gazebo multirotor visuals from specs
 sim_py/.venv/bin/python scripts/render_twin_wing.py --flight  # MuJoCo twin-wing images
 sim_py/.venv/bin/python scripts/render_multirotor.py          # MuJoCo multirotor images
-python3 scripts/render_gazebo_twin_wing.py                    # Gazebo twin-wing images (ROS sourced)
 python examples/showcase/quad_racing.py                       # AK Q5 Mk1 NMPC air-race showcase
 python examples/showcase/twin_turn.py                         # AK W2 Mk1 alpine figure-8 showcase
 ```
@@ -527,14 +524,11 @@ and RTL. In mission mode it forwards the follower's velocity setpoint to the bac
 |---|---|---|
 | `sim_fast bringup.launch.py` | `fastsim_backend_adapter_node` or (`sim_backend:=mujoco`) `multirotor_backend_adapter_node` | point mass, or a MuJoCo multirotor |
 | `sim_fast fixed_wing_*` | `fixedwing_backend_adapter_node` | twin or single wing, analytic or MuJoCo |
-| `sim_gazebo bringup.launch.py` | `gazebo_backend_adapter_node` | Gazebo quad (`lr_drone` / `x3`) |
-| `sim_gazebo fixed_wing_gazebo_demo.launch.py` | wing backend + `gazebo_fixedwing_pose_node` | analytic twin wing, Gazebo as a kinematic visual |
 
-Gazebo forest / mountains demos and the ground station are in
-[ros2_ws/README.md](../ros2_ws/README.md):
+Ground station demo launch:
 
 ```bash
-ros2 launch sim_gazebo bringup.launch.py [mission_tracker:=mppi]
+ros2 launch sim_fast bringup.launch.py [sim_backend:=mujoco] [mission_tracker:=mppi]
 ros2 launch ground_station ground.launch.py start_planner:=true
 ros2 run ground_station ground_station_demo_mission
 ```
@@ -559,8 +553,8 @@ velocity loop needs: `v + a * velocity_loop_tau_s`. The `sim_fast` bringup sets 
 backend: 0.67 s for the point mass, `1 / velocity_kp` of the airframe spec for MuJoCo. More
 detail is in [uav_control/README.md](../ros2_ws/src/uav_control/README.md).
 
-Frames: Gazebo's models fly nose along body +Y and take body-frame twists, so both
-followers default to `command_frame: body`, `nose_axis: +y`. `sim_fast` takes world-frame
+Frames: both followers default to `command_frame: body`, `nose_axis: +y` for
+forward-speed + yaw-rate velocity controllers. `sim_fast` takes world-frame
 velocity, so its launch runs them with `command_frame: world` and heading control off.
 
 ---
@@ -647,7 +641,6 @@ RADIO_SIL_TIMEOUT_SEC=600 ./scripts/run_radio_sil_mission.sh research_hex 0 8 15
 ```bash
 sim_py/.venv/bin/python -m pytest -q sim_py/tests     # library + simulator (MuJoCo tests skip without mujoco)
 ./scripts/test_ros2.sh                                # builds the workspace, runs every ROS package's tests
-python3 scripts/generate_twin_wing_assets.py --check  # Gazebo twin-wing model matches its YAML
 
 # ROS packages' pure logic without a ROS install (from each package directory)
 cd ros2_ws/src/uav_control && python -m pytest test -q
@@ -698,7 +691,6 @@ In RViz, add `Path` on `/uav/control/predicted_path` to see the tracker's plan, 
 | Airframe specs (mass, geometry, motors, battery, materials) | `aerial_kit/airframes/multirotor_specs/*.yaml`, `twin_wing/twin_wing.yaml`, `single_wing/single_wing.yaml` |
 | Terrain (shared with ROS) | `ros2_ws/src/terrain_generator/config/terrain_params.yaml` |
 | Predictive tracker | `ros2_ws/src/uav_control/config/mpc_tracker.yaml`, `mppi_tracker.yaml` |
-| Executor / command manager (Gazebo) | `ros2_ws/src/sim_gazebo/config/mission_executor_safe_tracking.yaml`, `command_manager_safe_custom.yaml` |
 | MuJoCo / teleop launch arguments | `ros2_ws/src/sim_fast/launch/*.launch.py` (`ros2 launch ... --show-args`) |
 | CRSF adapter, estimator | `ros2_ws/src/hw_bridge/config/crsf_adapter.yaml`, `hw_estimator.yaml` |
 | MAVLink | `ros2_ws/src/mavlink_bridge/config/mavlink_bridge_default.yaml` |
@@ -736,6 +728,3 @@ point-mass backend; use the provided launch, which sets `command_frame: world`.
 
 **Processes left behind after Ctrl-C.** `ros2 launch` signals its nodes; if a launch was
 killed hard, check with `ps -eo args | grep _node` and stop leftovers before the next run.
-
-**`gz: command not found`, or Gazebo topics missing.** See the troubleshooting section of
-[ros2_ws/README.md](../ros2_ws/README.md).

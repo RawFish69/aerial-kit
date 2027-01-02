@@ -240,10 +240,18 @@ class InsEkf:
         # piecewise-continuous form), random walks on the biases.
         q = cfg.accel_noise**2
         Q = np.zeros((NX, NX))
-        blk = q * np.array([[dt**3 / 3.0, dt**2 / 2.0], [dt**2 / 2.0, dt]])
+        q_pp = q * (dt * dt * dt / 3.0)
+        q_pv = q * (dt * dt / 2.0)
+        q_vv = q * dt
         for i in range(3):
-            Q[np.ix_([i, 3 + i], [i, 3 + i])] = blk
-        Q[6:9, 6:9] = (cfg.accel_bias_walk**2) * dt * np.eye(3)
+            Q[i, i] = q_pp
+            Q[i, 3 + i] = q_pv
+            Q[3 + i, i] = q_pv
+            Q[3 + i, 3 + i] = q_vv
+        q_ba = (cfg.accel_bias_walk**2) * dt
+        Q[6, 6] = q_ba
+        Q[7, 7] = q_ba
+        Q[8, 8] = q_ba
         Q[9, 9] = (cfg.baro_bias_walk**2) * dt
         self.P = F @ self.P @ F.T + Q
         self.P = 0.5 * (self.P + self.P.T)

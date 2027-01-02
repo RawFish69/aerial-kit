@@ -1,6 +1,6 @@
 """TrackingCore against a velocity-controlled plant, no ROS required.
 
-The backends this node drives (Gazebo's multicopter velocity controller, the
+The backends this node drives (sim_fast, MuJoCo, and the
 PX4/CRSF adapters) accept a velocity setpoint and close their own loop on it.
 ``VelocityPlant`` stands in for that: a first-order lag on velocity with an
 acceleration limit, integrated finer than the control rate.

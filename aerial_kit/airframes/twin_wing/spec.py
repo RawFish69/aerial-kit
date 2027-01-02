@@ -3,7 +3,7 @@
 ``twin_wing.yaml`` next to this module is the single source of truth for the
 twin wing's mass, planform, fins, elevons, motors, props, materials and
 collision simplification. Everything that needs those numbers -- the MuJoCo
-model, the Gazebo visual, :class:`FixedWingParams` construction in the ROS
+model and :class:`FixedWingParams` construction in the ROS
 adapter -- goes through :class:`TwinWingSpec` rather than restating them.
 
 Frame: body FRD (x forward, y right, z down), origin at the reference CG.

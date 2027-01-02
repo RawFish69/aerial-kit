@@ -13,7 +13,7 @@ def generate_launch_description():
         ),
     )
     # Real-hardware bringup deliberately omits telemetry_adapter_node and every
-    # sim_bridge/sim_gazebo node -- mavlink_bridge_node plays both the
+    # sim_bridge/sim_fast node -- mavlink_bridge_node plays both the
     # backend-adapter and telemetry-adapter roles when talking to a real FC.
     # To change the connection string/baud/thresholds, copy config/mavlink_bridge_default.yaml
     # and pass mavlink_bridge_params_file:=/path/to/your_config.yaml

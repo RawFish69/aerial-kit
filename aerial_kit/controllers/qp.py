@@ -137,7 +137,7 @@ class BoxQP:
         it = 0
         for it in range(1, self.max_iter + 1):
             rhs = sigma * x - q2 + C.T @ (rho * z - y)
-            x_tilde = cho_solve(self._factor, rhs)
+            x_tilde = cho_solve(self._factor, rhs, check_finite=False)
             z_tilde = C @ x_tilde
             x = alpha * x_tilde + (1.0 - alpha) * x
             z_relaxed = alpha * z_tilde + (1.0 - alpha) * z

@@ -3,9 +3,6 @@
 # Consumed by:
 #   aerial_kit.airframes.twin_wing.spec       (loader, derived geometry, mass split)
 #   aerial_kit.airframes.twin_wing.mjcf       (MuJoCo model, generated at runtime)
-#   aerial_kit.airframes.twin_wing.sdf        (Gazebo visual model)
-#   scripts/generate_twin_wing_assets.py      (writes the Gazebo model + meshes;
-#                                              `--check` fails on drift)
 #
 # Frame: body FRD (x forward, y right, z down). The origin is the reference
 # centre of gravity and the aerodynamic moment reference of

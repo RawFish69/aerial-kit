@@ -49,7 +49,7 @@ mpc_tracker_node:
     replan_min_interval_s: 5.0
     # Output
     command_frame: body        # body | world
-    nose_axis: "+y"            # +y for the Gazebo models in this repo, +x otherwise
+    nose_axis: "+y"            # +y for legacy nose-along-+Y frames, +x otherwise
     body_lateral_enabled: false
     heading_control_enabled: true
     yaw_kp: 1.5

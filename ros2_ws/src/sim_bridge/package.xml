@@ -2,7 +2,7 @@
       <package format="3">
         <name>sim_bridge</name>
         <version>0.1.0</version>
-        <description>Simulation backend adapters for Gazebo and fast sim</description>
+        <description>Simulation backend adapters for MuJoCo and fast sim</description>
         <maintainer email="maintainer@example.com">Maintainer</maintainer>
         <license>MIT</license>
 
@@ -14,7 +14,6 @@
   <exec_depend>std_msgs</exec_depend>
   <exec_depend>uav_msgs</exec_depend>
   <exec_depend>builtin_interfaces</exec_depend>
-  <exec_depend>ros_gz_interfaces</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
 
         <test_depend>ament_flake8</test_depend>

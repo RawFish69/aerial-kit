@@ -78,45 +78,66 @@ def _check_finite_non_negative(name: str, value: float) -> float:
 # ---------------------------------------------------------------------------
 
 
-def _rot_e3(q: np.ndarray) -> np.ndarray:
-    """``R(q) e3`` - the body z axis in world - for quaternions ``(..., 4)``."""
-    w, x, y, z = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
-    return np.stack([2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y)], axis=-1)
-
-
 def quad_dynamics(x: np.ndarray, u: np.ndarray, gravity: float = G, rate_tau: float = 1.0 / 15.0) -> np.ndarray:
     """Continuous-time ``x' = f(x, u)``, batched over leading dimensions."""
-    v = x[..., 3:6]
+    if x.ndim == 1:
+        qw, qx, qy, qz = float(x[6]), float(x[7]), float(x[8]), float(x[9])
+        wx, wy, wz = float(x[10]), float(x[11]), float(x[12])
+        c = float(u[0])
+        inv_tau = 1.0 / rate_tau
+        return np.array([
+            float(x[3]),
+            float(x[4]),
+            float(x[5]),
+            c * (2.0 * (qx * qz + qy * qw)),
+            c * (2.0 * (qy * qz - qx * qw)),
+            c * (1.0 - 2.0 * (qx * qx + qy * qy)) - gravity,
+            0.5 * (-qx * wx - qy * wy - qz * wz),
+            0.5 * (qw * wx + qy * wz - qz * wy),
+            0.5 * (qw * wy - qx * wz + qz * wx),
+            0.5 * (qw * wz + qx * wy - qy * wx),
+            (float(u[1]) - wx) * inv_tau,
+            (float(u[2]) - wy) * inv_tau,
+            (float(u[3]) - wz) * inv_tau,
+        ])
+    out = np.empty(x.shape, dtype=float)
+    out[..., 0:3] = x[..., 3:6]
     q = x[..., 6:10]
     w = x[..., 10:13]
-    c = u[..., 0:1]
-    wx, wy, wz = w[..., 0], w[..., 1], w[..., 2]
-    acc = c * _rot_e3(q)
-    acc[..., 2] -= gravity
+    c = u[..., 0]
     qw, qx, qy, qz = q[..., 0], q[..., 1], q[..., 2], q[..., 3]
+    wx, wy, wz = w[..., 0], w[..., 1], w[..., 2]
+    out[..., 3] = c * (2.0 * (qx * qz + qy * qw))
+    out[..., 4] = c * (2.0 * (qy * qz - qx * qw))
+    out[..., 5] = c * (1.0 - 2.0 * (qx * qx + qy * qy)) - gravity
     # q' = 0.5 * q (x) (0, w): the body-rate form, because w is in body axes.
-    dq = 0.5 * np.stack(
-        [
-            -qx * wx - qy * wy - qz * wz,
-            qw * wx + qy * wz - qz * wy,
-            qw * wy - qx * wz + qz * wx,
-            qw * wz + qx * wy - qy * wx,
-        ],
-        axis=-1,
-    )
-    dw = (u[..., 1:4] - w) / rate_tau
-    return np.concatenate([v, acc, dq, dw], axis=-1)
+    out[..., 6] = 0.5 * (-qx * wx - qy * wy - qz * wz)
+    out[..., 7] = 0.5 * (qw * wx + qy * wz - qz * wy)
+    out[..., 8] = 0.5 * (qw * wy - qx * wz + qz * wx)
+    out[..., 9] = 0.5 * (qw * wz + qx * wy - qy * wx)
+    out[..., 10:13] = (u[..., 1:4] - w) / rate_tau
+    return out
 
 
 def rk4_step(x: np.ndarray, u: np.ndarray, dt: float, gravity: float = G, rate_tau: float = 1.0 / 15.0) -> np.ndarray:
     """One RK4 step with the input held, and the quaternion renormalised."""
-    k1 = quad_dynamics(x, u, gravity, rate_tau)
-    k2 = quad_dynamics(x + 0.5 * dt * k1, u, gravity, rate_tau)
-    k3 = quad_dynamics(x + 0.5 * dt * k2, u, gravity, rate_tau)
-    k4 = quad_dynamics(x + dt * k3, u, gravity, rate_tau)
-    out = x + (dt / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
-    q = out[..., 6:10]
-    out[..., 6:10] = q / np.linalg.norm(q, axis=-1, keepdims=True)
+    x_arr = np.asarray(x, dtype=float)
+    u_arr = np.asarray(u, dtype=float)
+    k1 = quad_dynamics(x_arr, u_arr, gravity, rate_tau)
+    k2 = quad_dynamics(x_arr + 0.5 * dt * k1, u_arr, gravity, rate_tau)
+    k3 = quad_dynamics(x_arr + 0.5 * dt * k2, u_arr, gravity, rate_tau)
+    k4 = quad_dynamics(x_arr + dt * k3, u_arr, gravity, rate_tau)
+    out = x_arr + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+    if out.ndim == 1:
+        qw, qx, qy, qz = float(out[6]), float(out[7]), float(out[8]), float(out[9])
+        inv_n = 1.0 / math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
+        out[6] = qw * inv_n
+        out[7] = qx * inv_n
+        out[8] = qy * inv_n
+        out[9] = qz * inv_n
+    else:
+        q = out[..., 6:10]
+        out[..., 6:10] = q / np.linalg.norm(q, axis=-1, keepdims=True)
     return out
 
 
@@ -342,22 +363,25 @@ class QuadrotorNMPC:
 
     def _backward(self, X, U, Xr, A, B, mu):
         N = self.horizon
-        Q, R, Qf = self.Q, self.R, self.Qf
+        two_Q = 2.0 * self.Q
+        two_R = 2.0 * self.R
+        two_Qf = 2.0 * self.Qf
+        reg = mu * np.eye(NX)
         gN, HN = self._tilt_terms(X[-1])
-        Vx = 2.0 * Qf @ (X[-1] - Xr[-1]) + gN
-        Vxx = 2.0 * Qf + HN
+        Vx = two_Qf @ (X[-1] - Xr[-1]) + gN
+        Vxx = two_Qf + HN
         k_ff = np.zeros((N, NU))
         K_fb = np.zeros((N, NU, NX))
         for k in range(N - 1, -1, -1):
             gk, Hk = self._tilt_terms(X[k])
-            lx = 2.0 * Q @ (X[k] - Xr[k]) + gk
-            lu = 2.0 * R @ (U[k] - self.u_hover)
+            lx = two_Q @ (X[k] - Xr[k]) + gk
+            lu = two_R @ (U[k] - self.u_hover)
             Ak, Bk = A[k], B[k]
             Qx = lx + Ak.T @ Vx
             Qu = lu + Bk.T @ Vx
-            Qxx = 2.0 * Q + Hk + Ak.T @ Vxx @ Ak
-            Vreg = Vxx + mu * np.eye(NX)
-            Quu = 2.0 * R + Bk.T @ Vreg @ Bk
+            Qxx = two_Q + Hk + Ak.T @ Vxx @ Ak
+            Vreg = Vxx + reg
+            Quu = two_R + Bk.T @ Vreg @ Bk
             Qux = Bk.T @ Vreg @ Ak
             Quu = 0.5 * (Quu + Quu.T)
             try:
@@ -556,8 +580,14 @@ class NMPCController(Controller):
         q_ref = (1.0 - frac) * q_a + frac * q_b
         R_ref = quat_to_rotmat(q_ref / np.linalg.norm(q_ref))
         omega_des = omega_ff - g.k_att * attitude_error(R_ref, R)
-        J = np.diag(np.asarray(g.inertia_kgm2, dtype=float))
-        moment = J @ (g.k_rate * (omega_des - omega)) + np.cross(omega, J @ omega)
+        jx, jy, jz = g.inertia_kgm2
+        ox, oy, oz = float(omega[0]), float(omega[1]), float(omega[2])
+        jox, joy, joz = jx * ox, jy * oy, jz * oz
+        moment = np.array([
+            jx * g.k_rate * (float(omega_des[0]) - ox) + (oy * joz - oz * joy),
+            jy * g.k_rate * (float(omega_des[1]) - oy) + (oz * jox - ox * joz),
+            jz * g.k_rate * (float(omega_des[2]) - oz) + (ox * joy - oy * jox),
+        ])
         thrust = g.mass_kg * c
         accel_cmd = c * (R @ np.array([0.0, 0.0, 1.0])) - np.array([0.0, 0.0, G])
         return ControlTarget(

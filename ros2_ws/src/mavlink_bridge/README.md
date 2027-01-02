@@ -2,8 +2,8 @@
 
 Real-flight-controller backend adapter for aerial-kit: talks MAVLink to
 PX4 or ArduPilot and implements the same `/uav/backend/*` contract as the
-sim adapters in `sim_bridge` (`gazebo_backend_adapter_node`,
-`fastsim_backend_adapter_node`), so `command_manager_node` /
+sim adapters in `sim_bridge` (`fastsim_backend_adapter_node`,
+`multirotor_backend_adapter_node`), so `command_manager_node` /
 `mission_executor_node` fly a real vehicle with no changes upstream.
 
 ## Wiring
