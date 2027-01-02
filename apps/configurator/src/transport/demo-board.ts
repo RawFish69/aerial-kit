@@ -629,6 +629,9 @@ export class DemoBoard {
   /** What this board hears from its ESCs, or null for a board with no
    *  telemetry path — which is every firmware board in the tree. */
   private readonly motors: readonly DemoMotorReading[] | null;
+  /** True when `options.motors` was omitted, so default demo telemetry matches
+   *  the active airframe's motor count instead of always reporting four. */
+  private readonly motorsFollowAirframe: boolean;
   private readonly motorPoles: number;
   /** Whether a mission has been asked for and not stopped. **Not** whether one
    *  is flying — this board has no flight loop, which is the point. */
@@ -714,6 +717,7 @@ export class DemoBoard {
     // `undefined` and `null` are different answers here and the distinction is
     // the point: omitted means "the shipped demo reading", and `null` means
     // "this board has no telemetry path", which is what every real board says.
+    this.motorsFollowAirframe = options.motors === undefined;
     this.motors =
       options.motors === undefined
         ? Array.from({ length: DEMO_OUTPUT_MOTORS }, () => ({}))
@@ -1250,7 +1254,10 @@ export class DemoBoard {
       return new Uint8Array([MotorStatus.NONE]);
     }
 
-    const count = Math.min(this.motors.length, MOTOR_MAX);
+    const activeCap = this.motorsFollowAirframe
+      ? DEMO_AIRFRAME_MIXES[this.airframeIndex()]!.motors
+      : this.motors.length;
+    const count = Math.min(this.motors.length, activeCap, MOTOR_MAX);
     const out = new Uint8Array(3 + count * MOTOR_ENTRY_BYTES);
     let at = 0;
     out[at++] = MotorStatus.OK;

@@ -182,14 +182,25 @@ function buildMaterial(def: ManifestMaterial | undefined, textures: Map<string, 
   });
 }
 
+export function disposeTexture(texture: THREE.Texture): void {
+  const img = texture.image as { close?: () => void } | undefined;
+  if (typeof img?.close === 'function') img.close();
+  texture.dispose();
+}
+
 async function loadTexture(url: string, signal?: AbortSignal): Promise<THREE.Texture | null> {
   if (typeof createImageBitmap === 'undefined' && typeof Image === 'undefined') return null;
   try {
     const resp = await fetch(url, { signal });
     if (!resp.ok) return null;
     const blob = await resp.blob();
+    if (signal?.aborted) return null;
     if (typeof createImageBitmap === 'function') {
       const bitmap = await createImageBitmap(blob);
+      if (signal?.aborted) {
+        bitmap.close();
+        return null;
+      }
       const tex = new THREE.Texture(bitmap);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.wrapS = THREE.RepeatWrapping;
@@ -356,7 +367,7 @@ export async function loadCadAirframe(
     }),
   );
   if (signal?.aborted) {
-    textures.forEach((t) => t.dispose());
+    textures.forEach((t) => disposeTexture(t));
     return null;
   }
 
@@ -376,89 +387,101 @@ export async function loadCadAirframe(
     );
   } catch {
     materials.forEach((m) => m.dispose());
-    textures.forEach((t) => t.dispose());
+    textures.forEach((t) => disposeTexture(t));
     return null;
   }
   if (signal?.aborted) {
     materials.forEach((m) => m.dispose());
-    textures.forEach((t) => t.dispose());
+    textures.forEach((t) => disposeTexture(t));
     return null;
   }
 
   const group = new THREE.Group();
+  const disposeBuilt = () => {
+    group.traverse((obj) => {
+      (obj as THREE.Mesh).geometry?.dispose();
+    });
+    materials.forEach((m) => m.dispose());
+    textures.forEach((t) => disposeTexture(t));
+  };
 
-  if (target.bundle === 'dc5' && manifest.rotors && target.rotorOrder) {
-    const rotorMap = new Map<string, { group: THREE.Group; spin: 1 | -1; hubThree: [number, number, number] }>();
-    for (const rotor of manifest.rotors) {
-      const [hx, hy, hz] = toThreeCoords(
-        rotor.position_m[0],
-        rotor.position_m[1],
-        rotor.position_m[2],
-        target.frame,
-      );
-      const hubThree: [number, number, number] = [hx * target.scale, hy * target.scale, hz * target.scale];
-      const rGroup = new THREE.Group();
-      rGroup.position.set(hubThree[0], hubThree[1], hubThree[2]);
-      group.add(rGroup);
-      rotorMap.set(`${rotor.name}_rotor`, {
-        group: rGroup,
-        spin: rotor.spin === 'ccw' ? 1 : -1,
-        hubThree,
-      });
+  try {
+    if (target.bundle === 'dc5' && manifest.rotors && target.rotorOrder) {
+      const rotorMap = new Map<string, { group: THREE.Group; spin: 1 | -1; hubThree: [number, number, number] }>();
+      for (const rotor of manifest.rotors) {
+        const [hx, hy, hz] = toThreeCoords(
+          rotor.position_m[0],
+          rotor.position_m[1],
+          rotor.position_m[2],
+          target.frame,
+        );
+        const hubThree: [number, number, number] = [hx * target.scale, hy * target.scale, hz * target.scale];
+        const rGroup = new THREE.Group();
+        rGroup.position.set(hubThree[0], hubThree[1], hubThree[2]);
+        group.add(rGroup);
+        rotorMap.set(`${rotor.name}_rotor`, {
+          group: rGroup,
+          spin: rotor.spin === 'ccw' ? 1 : -1,
+          hubThree,
+        });
+      }
+
+      for (const part of manifest.parts) {
+        const buf = buffers.get(part.name);
+        if (!buf) continue;
+        const mat = materials.get(part.material) ?? buildMaterial(undefined, textures);
+        const rotorEntry = rotorMap.get(part.body);
+        if (rotorEntry) {
+          const geom = parseMujocoMesh(buf, target.frame, target.scale, [
+            -rotorEntry.hubThree[0],
+            -rotorEntry.hubThree[1],
+            -rotorEntry.hubThree[2],
+          ]);
+          const mesh = new THREE.Mesh(geom, mat);
+          if (
+            part.material === 'rotor_disc' ||
+            part.material === 'prop_disc' ||
+            part.name.includes('rotor_disc') ||
+            part.name.includes('prop_disc')
+          ) {
+            rotorEntry.group.userData.disc = mesh;
+          }
+          rotorEntry.group.add(mesh);
+        } else {
+          const geom = parseMujocoMesh(buf, target.frame, target.scale);
+          group.add(new THREE.Mesh(geom, mat));
+        }
+      }
+
+      const props: THREE.Object3D[] = [];
+      const spins: (1 | -1)[] = [];
+      for (const rName of target.rotorOrder) {
+        const entry = rotorMap.get(`${rName}_rotor`);
+        if (entry) {
+          props.push(entry.group);
+          spins.push(entry.spin);
+        }
+      }
+      return { group, props, spins, label: target.label };
     }
 
+    // Fixed-wing CAD bundles (`twin_1104`, `single_2205`)
     for (const part of manifest.parts) {
       const buf = buffers.get(part.name);
       if (!buf) continue;
       const mat = materials.get(part.material) ?? buildMaterial(undefined, textures);
-      const rotorEntry = rotorMap.get(part.body);
-      if (rotorEntry) {
-        const geom = parseMujocoMesh(buf, target.frame, target.scale, [
-          -rotorEntry.hubThree[0],
-          -rotorEntry.hubThree[1],
-          -rotorEntry.hubThree[2],
-        ]);
-        const mesh = new THREE.Mesh(geom, mat);
-        if (
-          part.material === 'rotor_disc' ||
-          part.material === 'prop_disc' ||
-          part.name.includes('rotor_disc') ||
-          part.name.includes('prop_disc')
-        ) {
-          rotorEntry.group.userData.disc = mesh;
-        }
-        rotorEntry.group.add(mesh);
-      } else {
-        const geom = parseMujocoMesh(buf, target.frame, target.scale);
-        group.add(new THREE.Mesh(geom, mat));
-      }
+      const geom = parseMujocoMesh(buf, target.frame, target.scale);
+      group.add(new THREE.Mesh(geom, mat));
     }
 
-    const props: THREE.Object3D[] = [];
-    const spins: (1 | -1)[] = [];
-    for (const rName of target.rotorOrder) {
-      const entry = rotorMap.get(`${rName}_rotor`);
-      if (entry) {
-        props.push(entry.group);
-        spins.push(entry.spin);
-      }
-    }
+    const { props, spins } = attachWingBoughtParts(
+      group,
+      target.bundle as 'twin_1104' | 'single_2205',
+      target.scale,
+    );
     return { group, props, spins, label: target.label };
+  } catch {
+    disposeBuilt();
+    return null;
   }
-
-  // Fixed-wing CAD bundles (`twin_1104`, `single_2205`)
-  for (const part of manifest.parts) {
-    const buf = buffers.get(part.name);
-    if (!buf) continue;
-    const mat = materials.get(part.material) ?? buildMaterial(undefined, textures);
-    const geom = parseMujocoMesh(buf, target.frame, target.scale);
-    group.add(new THREE.Mesh(geom, mat));
-  }
-
-  const { props, spins } = attachWingBoughtParts(
-    group,
-    target.bundle as 'twin_1104' | 'single_2205',
-    target.scale,
-  );
-  return { group, props, spins, label: target.label };
 }

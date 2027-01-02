@@ -128,5 +128,29 @@ describe('configurator theme defaults', () => {
     expect(classicCss).toContain('.viewport .bp5-tag.bp5-intent-warning');
     expect(modernCss).toContain('table.grid tr.output-held td');
     expect(modernCss).toContain(':is(.preflight-lines, .preflight-count) code');
+
+    // Demo airframe switcher stays styled and legible in dark Modern, Light, Classic, and OG.
+    expect(modernCss).toContain("[data-theme~='modern'] .viewport .viewport-demo-switcher");
+    expect(modernCss).toContain("[data-theme~='modern'] .viewport .viewport-demo-switcher .bp5-button.bp5-active");
+    expect(modernCss).toContain("[data-theme~='modern'] .viewport .viewport-demo-switcher .bp5-button:not(.bp5-active):not(:disabled):not(.bp5-disabled)");
+    expect(modernCss).toContain("[data-theme~='light'] .viewport .viewport-demo-switcher");
+    expect(modernCss).toContain("[data-theme~='light'] .viewport .viewport-demo-switcher .bp5-button.bp5-active");
+    expect(modernCss).toContain("[data-theme~='light'] .viewport .viewport-demo-switcher .bp5-button:not(.bp5-active):not(:disabled):not(.bp5-disabled)");
+    expect(classicCss).toContain('[data-theme~="classic"] .viewport .viewport-demo-switcher');
+    expect(classicCss).toContain('[data-theme~="classic"] .viewport .viewport-demo-switcher .bp5-button.bp5-active');
+    expect(classicCss).toContain('html[data-theme~="og"] .viewport .viewport-demo-switcher');
+    expect(classicCss).toContain('html[data-theme~="og"] .viewport .viewport-demo-switcher .bp5-button.bp5-active');
+
+    // Switcher foreground/background contrast >= 4.5 across all four themes.
+    expect(contrastRatio('#c8d0dc', '#101215')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#eceef2', '#101215')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#06294d', '#8fc0ff')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#444a54', '#ffffff')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#17191d', '#ffffff')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#ffffff', '#0b5cad')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#000000', '#ece9d8')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#000000', '#c1d2ee')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#000000', '#c0c0c0')).toBeGreaterThanOrEqual(4.5);
+    expect(contrastRatio('#ffffff', '#000080')).toBeGreaterThanOrEqual(4.5);
   });
 });

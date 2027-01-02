@@ -1007,17 +1007,61 @@ hr.rule {
   position: absolute;
   top: 10px;
   left: 10px;
+  right: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.viewport-hud-status {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
-  max-width: calc(100% - 20px);
-  pointer-events: none;
 }
 
 .viewport-hud .viewport-model {
   font-weight: 500;
   letter-spacing: 0.01em;
+}
+
+.viewport-demo-switcher {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: var(--radius);
+  background: rgba(20, 23, 29, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+}
+
+.viewport-demo-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  padding: 0 5px;
+  color: #c8d0dc;
+  white-space: nowrap;
+}
+
+.viewport-demo-options {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.viewport-demo-switcher .bp5-button {
+  min-height: 26px;
+  padding: 2px 8px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .viewport-tools {

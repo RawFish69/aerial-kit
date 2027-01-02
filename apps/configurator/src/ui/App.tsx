@@ -22,6 +22,7 @@ import { TabRail } from './TabRail';
 import { useAging, useMavAging, useSession } from './useSession';
 import { useMediaQuery } from './useMediaQuery';
 import { applyTheme, isModernTheme, loadTheme, THEMES, type Theme } from './theme';
+import { DEMO_AIRFRAME_PRESETS } from './views/Attitude';
 import { Desktop, Notepad, Taskbar, TitleBar, useWindowDrag, type WindowState } from './xp';
 
 /**
@@ -241,6 +242,28 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
   const onWatchMotors = useCallback((on: boolean) => session?.watchMotors(on), [session]);
   const onReadMotors = useCallback(() => void session?.refreshMotors(), [session]);
   const onWatchAttitude = useCallback((on: boolean) => session?.watchAttitude(on), [session]);
+  const onSelectDemoAirframe = useCallback(
+    (airframe: number) => {
+      if (session === null) return;
+      const current = session.snapshot;
+      if (current.identity?.isDemo !== true) return;
+      if (!DEMO_AIRFRAME_PRESETS.some((preset) => preset.airframe === airframe)) return;
+      const row = current.parameters.find((candidate) => candidate.name === 'airframe');
+      if (row === undefined) return;
+      const next = String(airframe);
+      if (row.boardValue === next && row.edited === null) return;
+      void (async () => {
+        session.edit(row.index, next);
+        await session.write(row.index);
+        const after = session.snapshot;
+        const updated = after.parameters.find((candidate) => candidate.index === row.index);
+        if (updated?.boardValue === next && after.preflight.atMs !== null) {
+          await session.readPreflight();
+        }
+      })();
+    },
+    [session],
+  );
   // The checklist is read, not watched: it is a record the board builds when
   // asked rather than a number that moves, so there is no timer here and this
   // is a plain one-shot like the outputs' listing.
@@ -572,6 +595,7 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
           onWatchMotors={onWatchMotors}
           onReadMotors={onReadMotors}
           onWatchAttitude={onWatchAttitude}
+          onSelectDemoAirframe={onSelectDemoAirframe}
           onReadPreflight={onReadPreflight}
           onCalibrate={onCalibrate}
           onAbortCalibration={onAbortCalibration}

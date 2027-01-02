@@ -480,6 +480,23 @@
   color: #ffc968;
   box-shadow: inset 0 0 0 1px rgba(255, 201, 104, 0.4);
 }
+[data-theme~='modern'] .viewport .viewport-demo-switcher {
+  background: rgba(16, 18, 21, 0.8);
+  border-color: rgba(255, 255, 255, 0.14);
+  border-radius: 10px;
+}
+[data-theme~='modern'] .viewport .viewport-demo-label { color: #c8d0dc; }
+[data-theme~='modern'] .viewport .viewport-demo-switcher .bp5-button:not(.bp5-active):not(:disabled):not(.bp5-disabled) {
+  background: transparent;
+  color: #eceef2;
+  box-shadow: none;
+}
+[data-theme~='modern'] .viewport .viewport-demo-switcher .bp5-button.bp5-active {
+  background: #8fc0ff;
+  color: #06294d;
+  font-weight: 600;
+  box-shadow: none;
+}
 
 /* Light Modern uses a light drafting studio floor so dark carbon and UI cards harmonize. */
 [data-theme~='light'] .viewport {
@@ -510,6 +527,22 @@
   background: var(--warn-bg);
   color: var(--warn-ink);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn-ink) 35%, transparent);
+}
+[data-theme~='light'] .viewport .viewport-demo-switcher {
+  background: rgba(255, 255, 255, 0.88);
+  border-color: rgba(23, 25, 29, 0.14);
+}
+[data-theme~='light'] .viewport .viewport-demo-label { color: #444a54; }
+[data-theme~='light'] .viewport .viewport-demo-switcher .bp5-button:not(.bp5-active):not(:disabled):not(.bp5-disabled) {
+  background: transparent;
+  color: #17191d;
+  box-shadow: none;
+}
+[data-theme~='light'] .viewport .viewport-demo-switcher .bp5-button.bp5-active {
+  background: #0b5cad;
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: none;
 }
 
 /* ---- words that must not be skimmed past -------------------------------- */

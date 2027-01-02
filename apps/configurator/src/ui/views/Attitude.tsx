@@ -6,7 +6,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { LiveView } from '../../session/types';
 import { motorLevel } from '../units';
 import { AIRFRAME_NAMES, buildAirframe, type AirframeModel } from './airframes';
-import { loadCadAirframe } from './cad-airframes';
+import { disposeTexture, loadCadAirframe } from './cad-airframes';
 
 /**
  * The attitude, drawn three ways: the airframe in 3D, a horizon and heading
@@ -38,6 +38,18 @@ export interface AttitudeModelInfo {
   readonly label: string;
   readonly source: 'cad' | 'fallback';
 }
+
+export interface DemoAirframePreset {
+  readonly airframe: number;
+  readonly name: string;
+  readonly detail: string;
+}
+
+export const DEMO_AIRFRAME_PRESETS: readonly DemoAirframePreset[] = [
+  { airframe: 0, name: 'AK Q5 Mk1', detail: '5" quad (Quad X, airframe 0)' },
+  { airframe: 1, name: 'AK W2 Mk1', detail: 'Twin flying wing (airframe 1)' },
+  { airframe: 7, name: 'AK W1 Mk1', detail: 'Single flying wing (airframe 7)' },
+];
 
 export interface ViewportThemePalette {
   readonly id: 'modern-dark' | 'modern-light' | 'classic';
@@ -129,10 +141,17 @@ export function AttitudeView({
   live,
   airframe,
   onWatch,
+  onSelectDemoAirframe,
+  demoSwitchDisabled = false,
+  demoSwitchReason,
 }: {
   live: LiveView;
   airframe: number | null;
   onWatch: (on: boolean) => void;
+  /** Provided only when connected to the built-in Demo board. */
+  onSelectDemoAirframe?: (airframe: number) => void;
+  demoSwitchDisabled?: boolean;
+  demoSwitchReason?: string;
 }) {
   const status = live.status;
   const [yawZero, setYawZero] = useState(0);
@@ -182,22 +201,53 @@ export function AttitudeView({
           onModelChange={setModelInfo}
         />
         <div className="viewport-hud">
-          <Tag intent={live.stale || status === null ? 'warning' : 'success'} minimal round>
-            {status === null ? 'No attitude yet' : live.stale ? 'Board stopped answering' : 'Live, 20 Hz'}
-          </Tag>
-          <Tag
-            minimal
-            round
-            className="viewport-model"
-            data-model-source={modelInfo.source}
-            title={
-              modelInfo.source === 'cad'
-                ? `Active 3D model: ${modelInfo.label} (CAD mesh)`
-                : `Active 3D model: ${modelInfo.label} (procedural model)`
-            }
-          >
-            {modelInfo.label}
-          </Tag>
+          <div className="viewport-hud-status">
+            <Tag intent={live.stale || status === null ? 'warning' : 'success'} minimal round>
+              {status === null ? 'No attitude yet' : live.stale ? 'Board stopped answering' : 'Live, 20 Hz'}
+            </Tag>
+            <Tag
+              minimal
+              round
+              className="viewport-model"
+              data-model-source={modelInfo.source}
+              title={
+                modelInfo.source === 'cad'
+                  ? `Active 3D model: ${modelInfo.label} (CAD mesh)`
+                  : `Active 3D model: ${modelInfo.label} (procedural model)`
+              }
+            >
+              {modelInfo.label}
+            </Tag>
+          </div>
+          {onSelectDemoAirframe !== undefined && (
+            <div className="viewport-demo-switcher" role="group" aria-label="Demo airframe preview">
+              <span className="viewport-demo-label">Demo airframe</span>
+              <div className="viewport-demo-options">
+                {DEMO_AIRFRAME_PRESETS.map((preset) => {
+                  const active = airframe === preset.airframe;
+                  return (
+                    <Button
+                      key={preset.airframe}
+                      type="button"
+                      small
+                      minimal
+                      active={active}
+                      aria-pressed={active}
+                      disabled={demoSwitchDisabled}
+                      title={
+                        demoSwitchDisabled && demoSwitchReason !== undefined
+                          ? demoSwitchReason
+                          : `Preview ${preset.name} — ${preset.detail}`
+                      }
+                      onClick={() => onSelectDemoAirframe(preset.airframe)}
+                    >
+                      {preset.name}
+                    </Button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </div>
         <div className="viewport-tools">
           <Button type="button" icon="locate" onClick={() => setYawZero(status?.yawDeg ?? 0)} disabled={status === null}>
@@ -244,8 +294,46 @@ function Readout({ label, value, unit, hint }: { label: string; value: number; u
   );
 }
 
-/** The 3D viewport. Owns its renderer; reads the latest angles from a ref so a
- *  new reading never re-creates the scene. */
+function disposeObjectTree(root: THREE.Object3D): void {
+  const geometries = new Set<THREE.BufferGeometry>();
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  root.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (mesh.geometry) geometries.add(mesh.geometry);
+    const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
+    const collect = (m: THREE.Material) => {
+      materials.add(m);
+      const map = (m as THREE.MeshStandardMaterial).map;
+      if (map) textures.add(map);
+    };
+    if (Array.isArray(mat)) mat.forEach(collect);
+    else if (mat !== undefined) collect(mat);
+  });
+  textures.forEach((t) => disposeTexture(t));
+  materials.forEach((m) => m.dispose());
+  geometries.forEach((g) => g.dispose());
+}
+
+function computeModelFraming(group: THREE.Object3D): { radius: number; home: THREE.Vector3 } {
+  const r = new THREE.Box3().setFromObject(group).getSize(new THREE.Vector3()).length() / 2;
+  const radius = Math.max(r, 0.5);
+  return {
+    radius,
+    home: new THREE.Vector3(1.9, 1.45, 2.5).normalize().multiplyScalar(radius * 2.25),
+  };
+}
+
+interface SceneSlot {
+  activeModel: AirframeModel | null;
+  framing: { radius: number; home: THREE.Vector3 };
+  readonly pivot: THREE.Group;
+  readonly camera: THREE.PerspectiveCamera;
+  readonly controls: OrbitControls;
+}
+
+/** The 3D viewport. Owns one WebGL renderer and swaps airframe meshes inside
+ *  its pivot so switching Demo airframes never churns WebGL contexts. */
 function Scene({
   roll,
   pitch,
@@ -264,6 +352,7 @@ function Scene({
   onModelChange: (info: AttitudeModelInfo) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
+  const slotRef = useRef<SceneSlot | null>(null);
   const target = useRef({ roll, pitch, yaw, motors, spinPreview });
   target.current = { roll, pitch, yaw, motors, spinPreview };
   const modelCallback = useRef(onModelChange);
@@ -367,76 +456,31 @@ function Scene({
       attributeFilter: ['data-theme'],
     });
 
-    const disposeObjectTree = (root: THREE.Object3D) => {
-      root.traverse((object) => {
-        const mesh = object as THREE.Mesh;
-        mesh.geometry?.dispose();
-        const mat = mesh.material as THREE.Material | THREE.Material[] | undefined;
-        const free = (m: THREE.Material) => {
-          (m as THREE.MeshStandardMaterial).map?.dispose();
-          m.dispose();
-        };
-        if (Array.isArray(mat)) mat.forEach(free);
-        else if (mat !== undefined) free(mat);
-      });
-    };
-
-    let activeModel: AirframeModel = buildAirframe(airframe);
-    modelCallback.current({ label: activeModel.label, source: 'fallback' });
     const pivot = new THREE.Group();
-    pivot.add(activeModel.group);
     scene.add(pivot);
-
-    // Frame the model by its size: a wing is twice as wide as a quad, and one
-    // fixed camera cannot suit both.
-    const computeHome = (group: THREE.Object3D) => {
-      const r = new THREE.Box3().setFromObject(group).getSize(new THREE.Vector3()).length() / 2;
-      return {
-        radius: Math.max(r, 0.5),
-        home: new THREE.Vector3(1.9, 1.45, 2.5).normalize().multiplyScalar(Math.max(r, 0.5) * 2.25),
-      };
-    };
-    let framing = computeHome(activeModel.group);
-    camera.position.copy(framing.home);
-    camera.lookAt(0, 0, 0);
 
     // Drag to orbit, scroll or pinch to zoom, right-drag to pan; double-click
     // puts the camera back where it started.
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = true;
     controls.dampingFactor = 0.12;
-    controls.minDistance = framing.radius * 0.9;
-    controls.maxDistance = framing.radius * 6;
     controls.target.set(0, 0, 0);
-    controls.update();
+
+    const slot: SceneSlot = {
+      activeModel: null,
+      framing: { radius: 1, home: new THREE.Vector3(1.9, 1.45, 2.5) },
+      pivot,
+      camera,
+      controls,
+    };
+    slotRef.current = slot;
+
     const resetView = () => {
-      camera.position.copy(framing.home);
+      camera.position.copy(slot.framing.home);
       controls.target.set(0, 0, 0);
       controls.update();
     };
     renderer.domElement.addEventListener('dblclick', resetView);
-
-    // Upgrade to the real CAD airframe mesh (AK Q5 Mk1, AK W2 Mk1, AK W1 Mk1)
-    // once its binary .msh bundle loads; the procedural model renders immediately
-    // until then and stays as the fallback if assets are unavailable.
-    const abort = new AbortController();
-    void loadCadAirframe(airframe, import.meta.env.BASE_URL, abort.signal).then((cadModel) => {
-      if (cadModel === null || abort.signal.aborted) {
-        if (cadModel !== null) disposeObjectTree(cadModel.group);
-        return;
-      }
-      const previous = activeModel;
-      pivot.remove(previous.group);
-      disposeObjectTree(previous.group);
-      activeModel = cadModel;
-      pivot.add(cadModel.group);
-      modelCallback.current({ label: cadModel.label, source: 'cad' });
-      framing = computeHome(cadModel.group);
-      controls.minDistance = framing.radius * 0.9;
-      controls.maxDistance = framing.radius * 6;
-      camera.position.copy(framing.home);
-      controls.update();
-    });
 
     const current = new THREE.Quaternion();
     const wanted = new THREE.Quaternion();
@@ -468,14 +512,17 @@ function Scene({
       current.slerp(wanted, reduceMotion ? 1 : 1 - Math.exp(-dt * 18));
       pivot.quaternion.copy(current);
 
-      activeModel.props.forEach((prop, i) => {
-        const reported = motorLevel(t.motors[i] ?? 0);
-        const level = t.spinPreview ? Math.max(reported, 0.35) : reported;
-        if (level > 0 && !reduceMotion) prop.rotateY((activeModel.spins[i] ?? 1) * level * dt * 60);
-        // The disc fills in as a prop speeds up, the way a spinning prop reads.
-        const disc = prop.userData.disc as THREE.Mesh | undefined;
-        if (disc !== undefined) (disc.material as THREE.MeshBasicMaterial).opacity = 0.05 + level * 0.18;
-      });
+      const activeModel = slot.activeModel;
+      if (activeModel !== null) {
+        activeModel.props.forEach((prop, i) => {
+          const reported = motorLevel(t.motors[i] ?? 0);
+          const level = t.spinPreview ? Math.max(reported, 0.35) : reported;
+          if (level > 0 && !reduceMotion) prop.rotateY((activeModel.spins[i] ?? 1) * level * dt * 60);
+          // The disc fills in as a prop speeds up, the way a spinning prop reads.
+          const disc = prop.userData.disc as THREE.Mesh | undefined;
+          if (disc !== undefined) (disc.material as THREE.MeshBasicMaterial).opacity = 0.05 + level * 0.18;
+        });
+      }
 
       controls.update();
 
@@ -485,7 +532,8 @@ function Scene({
     frame = requestAnimationFrame(tick);
 
     return () => {
-      abort.abort();
+      slotRef.current = null;
+      slot.activeModel = null;
       themeObserver.disconnect();
       cancelAnimationFrame(frame);
       renderer.domElement.removeEventListener('dblclick', resetView);
@@ -496,6 +544,46 @@ function Scene({
       pmrem.dispose();
       renderer.dispose();
       element.removeChild(renderer.domElement);
+    };
+  }, []);
+
+  useEffect(() => {
+    const slot = slotRef.current;
+    if (slot === null) return;
+
+    const mountModel = (nextModel: AirframeModel, source: 'cad' | 'fallback') => {
+      if (slot.activeModel !== null) {
+        slot.pivot.remove(slot.activeModel.group);
+        disposeObjectTree(slot.activeModel.group);
+      }
+      slot.activeModel = nextModel;
+      slot.pivot.add(nextModel.group);
+      slot.framing = computeModelFraming(nextModel.group);
+      slot.controls.minDistance = slot.framing.radius * 0.9;
+      slot.controls.maxDistance = slot.framing.radius * 6;
+      slot.controls.target.set(0, 0, 0);
+      slot.camera.position.copy(slot.framing.home);
+      slot.controls.update();
+      modelCallback.current({ label: nextModel.label, source });
+    };
+
+    mountModel(buildAirframe(airframe), 'fallback');
+
+    // Upgrade to the real CAD airframe mesh (AK Q5 Mk1, AK W2 Mk1, AK W1 Mk1)
+    // once its binary .msh bundle loads; the procedural model renders immediately
+    // until then and stays as the fallback if assets are unavailable.
+    const abort = new AbortController();
+    void loadCadAirframe(airframe, import.meta.env.BASE_URL, abort.signal).then((cadModel) => {
+      if (cadModel === null) return;
+      if (abort.signal.aborted || slotRef.current !== slot) {
+        disposeObjectTree(cadModel.group);
+        return;
+      }
+      mountModel(cadModel, 'cad');
+    });
+
+    return () => {
+      abort.abort();
     };
   }, [airframe]);
 

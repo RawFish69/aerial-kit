@@ -121,6 +121,9 @@ export interface WorkspaceProps {
   /** Whether a view is drawing the attitude live (speeds up the status poll).
    *  Memoised by `App`, for the same reason as `onWatchRc`. */
   readonly onWatchAttitude: (on: boolean) => void;
+  /** Switches the built-in Demo board's `airframe` parameter via the real
+   *  protocol. Only honoured when `snapshot.identity?.isDemo === true`. */
+  readonly onSelectDemoAirframe?: (airframe: number) => void;
   /**
    * Read the board's preflight checklist. A one-shot read, not a watch — see
    * `PreflightView` for why a checklist is asked for rather than polled.
@@ -235,9 +238,22 @@ export const TABS: readonly Tab[] = [
     // Opens for any board: STATUS is in every protocol version, so there is no
     // capability to wait for. Without an IMU the board reports level, and the
     // Sensors tab is where that is explained.
-    render: ({ snapshot, onWatchAttitude }) => (
-      <AttitudeView live={snapshot.live} airframe={airframeOf(snapshot)} onWatch={onWatchAttitude} />
-    ),
+    render: ({ snapshot, busy, onWatchAttitude, onSelectDemoAirframe }) => {
+      const canSwitchDemo =
+        snapshot.identity?.isDemo === true &&
+        onSelectDemoAirframe !== undefined &&
+        snapshot.parameters.some((candidate) => candidate.name === 'airframe');
+      return (
+        <AttitudeView
+          live={snapshot.live}
+          airframe={airframeOf(snapshot)}
+          onWatch={onWatchAttitude}
+          onSelectDemoAirframe={canSwitchDemo ? onSelectDemoAirframe : undefined}
+          demoSwitchDisabled={busy || !snapshot.permission.allowed}
+          demoSwitchReason={snapshot.permission.allowed ? undefined : snapshot.permission.reason}
+        />
+      );
+    },
   },
   {
     id: 'live',

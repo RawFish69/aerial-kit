@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   cadTargetForAirframe,
+  disposeTexture,
   loadCadAirframe,
   parseMujocoMesh,
   toThreeCoords,
@@ -119,5 +120,35 @@ describe('CAD airframe meshes for the 3D attitude view', () => {
 
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('nope', { status: 404 }));
     expect(await loadCadAirframe(0, '/')).toBeNull();
+  });
+
+  it('closes ImageBitmap textures on disposal and handles aborted or truncated mesh loads cleanly', async () => {
+    const close = vi.fn();
+    const tex = new THREE.Texture({ close } as unknown as ImageBitmap);
+    const disposeSpy = vi.spyOn(tex, 'dispose');
+    disposeTexture(tex);
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(disposeSpy).toHaveBeenCalledTimes(1);
+
+    mockAssetFetch();
+    const abort = new AbortController();
+    abort.abort();
+    expect(await loadCadAirframe(1, '/', abort.signal)).toBeNull();
+
+    vi.restoreAllMocks();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith('manifest.json')) {
+        return new Response(
+          JSON.stringify({
+            parts: [{ name: 'bad', body: 'frame', material: 'mat', faces: 1 }],
+            materials: { mat: { rgba: [0.5, 0.5, 0.5, 1] } },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(new Uint8Array(8), { status: 200 });
+    });
+    expect(await loadCadAirframe(7, '/')).toBeNull();
   });
 });
