@@ -1507,7 +1507,8 @@ hr.rule {
 /* The verdict is carried by the colour of the whole line rather than by the
    marker alone: a person scanning for something to act on should not have to
    read three six-character columns to find it. */
-.preflight-lines li.verdict-0 .marker, .preflight-count.verdict-0 { color: var(--danger-ink); font-weight: 600; }
+.preflight-lines li.verdict-0 .marker, .preflight-count.verdict-0:not(.is-zero) { color: var(--danger-ink); font-weight: 600; }
+.preflight-count.verdict-0.is-zero { color: var(--ink-soft); }
 .preflight-lines li.verdict-1 .marker { color: var(--ok-ink); }
 .preflight-lines li.verdict-2 .sentence, .preflight-count.verdict-2 { color: var(--ink-soft); }
 

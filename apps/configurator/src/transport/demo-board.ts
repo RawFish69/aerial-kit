@@ -495,12 +495,28 @@ const DEMO_RC_CHANNELS = 8;
  * that is not a contradiction.** `output info` describes what the *board* is
  * doing, not what its parameter table contains: the pads exist, they are driven,
  * and their linkage sits at `ak_servo_trim_defaults` — nothing has moved it. The
- * demo table is a capture of a 33-row subset; a real F405 serves 92 rows
- * including `servo1_trim_us`. The two files disagree about the table for a
- * reason recorded against the table, and this one is the board's own fact.
+ * demo table is a subset of the board's full parameter table; a real F405 serves
+ * servo rows such as `servo1_trim_us` too. The two files disagree about the
+ * table for a reason recorded against the table, and this one is the board's
+ * own fact.
  */
 const DEMO_OUTPUT_MOTORS = 4;
 const DEMO_OUTPUT_SERVOS = 2;
+
+/** Mix shapes matching `ak_mixer_for_airframe` in `firmware/src/core/flight/ak_mixer.c`,
+ *  so preflight and status motor slots follow the board's `airframe` parameter. */
+const DEMO_AIRFRAME_MIXES: Readonly<
+  Record<number, { readonly name: string; readonly motors: number; readonly servos: number; readonly fixedWing: boolean }>
+> = {
+  0: { name: 'quad-x', motors: 4, servos: 0, fixedWing: false },
+  1: { name: 'elevon-wing', motors: 2, servos: 2, fixedWing: true },
+  2: { name: 'quad-x-1234', motors: 4, servos: 0, fixedWing: false },
+  3: { name: 'quad-p', motors: 4, servos: 0, fixedWing: false },
+  4: { name: 'y4', motors: 4, servos: 0, fixedWing: false },
+  5: { name: 'vtail4', motors: 4, servos: 0, fixedWing: false },
+  6: { name: 'tri', motors: 3, servos: 1, fixedWing: false },
+  7: { name: 'elevon-wing-single', motors: 1, servos: 2, fixedWing: true },
+};
 
 /**
  * **Fourteen, and this is the one number in the file that is a stand-in for a
@@ -1756,6 +1772,9 @@ export class DemoBoard {
     const seconds = Math.round(since);
     const armed = this.flightState !== 0;
     const fitted = (topic: Sensor) => this.sensors[topic] !== false;
+    const airframe = this.airframeIndex();
+    const mix = DEMO_AIRFRAME_MIXES[airframe]!;
+    const mixFits = mix.motors <= DEMO_OUTPUT_MOTORS && mix.servos <= DEMO_OUTPUT_SERVOS;
 
     // The names, in the firmware's order, with the sentences this board's state
     // gives them. Written as one literal so the order is visible rather than
@@ -1776,9 +1795,9 @@ export class DemoBoard {
       { name: 'fault', verdict: PreflightVerdict.PASS,
         detail: 'no fault recorded since power on' },
       { name: 'airframe', verdict: PreflightVerdict.PASS,
-        detail: 'airframe 0: the quad-x mix and a quadrotor return' },
-      { name: 'mix', verdict: PreflightVerdict.PASS,
-        detail: `outputs: ${DEMO_OUTPUT_MOTORS} motors, ${DEMO_OUTPUT_SERVOS} servos on this board, and the mix needs ${DEMO_OUTPUT_MOTORS} and 0` },
+        detail: `airframe ${airframe}: the ${mix.name} mix and a ${mix.fixedWing ? 'fixed wing' : 'quadrotor'} return` },
+      { name: 'mix', verdict: mixFits ? PreflightVerdict.PASS : PreflightVerdict.FAIL,
+        detail: `outputs: ${DEMO_OUTPUT_MOTORS} motors, ${DEMO_OUTPUT_SERVOS} servos on this board, and the mix needs ${mix.motors} and ${mix.servos}` },
       { name: 'gyro bias', verdict: PreflightVerdict.FACT,
         detail: 'gyro bias: not measured yet - the stored bias stands' },
       { name: 'imu', verdict: PreflightVerdict.FACT,
@@ -1974,10 +1993,10 @@ export class DemoBoard {
    * scales only exist once all six are in.
    *
    * **It never writes a parameter.** The firmware's calibration ends by setting
-   * `gyro_bias_dps` and its siblings; this board's table is a 33-row subset of
-   * `ak_flight.c`'s ninety-two and may not carry them, so a write would be a
-   * no-op that silently disagreed with the firmware. The results are reported
-   * and stop there, and the panel says so rather than implying the numbers went
+   * `gyro_bias_roll` and its siblings; this board's table is a subset of the
+   * firmware's full table and does not carry them, so a write would be a no-op
+   * that silently disagreed with the firmware. The results are reported and
+   * stop there, and the panel says so rather than implying the numbers went
    * anywhere.
    */
   private calibrateBody(args: Uint8Array): Uint8Array {
@@ -2220,11 +2239,11 @@ export class DemoBoard {
    * through any.
    *
    * **`count` comes out of this board's own table.** `wp_count` is a
-   * `main.c` registration and this board's table is a 33-row subset of
-   * `ak_flight.c`, so the honest answer here is zero — a mission with nothing in
-   * it, which is what `START` is then refused for. A test that needs a board
-   * with waypoints builds one with `parameters`, and this reads whatever it put
-   * there rather than a number this file decided.
+   * `main.c` registration and this board's table is a subset that omits it, so
+   * the honest answer here is zero — a mission with nothing in it, which is
+   * what `START` is then refused for. A test that needs a board with waypoints
+   * builds one with `parameters`, and this reads whatever it put there rather
+   * than a number this file decided.
    *
    * The order of the checks is the dispatch's, copied deliberately, because each
    * is a sentence the panel shows: a short frame is `NO_VERB` with `0xFF` echoed
@@ -2304,6 +2323,11 @@ export class DemoBoard {
 
   private get missionChannel(): number {
     return this.numberParam('mission_channel');
+  }
+
+  private airframeIndex(): number {
+    const raw = this.numberParam('airframe');
+    return raw in DEMO_AIRFRAME_MIXES ? raw : 0;
   }
 
   /** A whole-number row's value, or zero when the row is absent or is not a
@@ -2555,8 +2579,9 @@ export class DemoBoard {
     view.setInt16(8, Math.round(((seconds * 12) % 360) * 10), true);
     view.setInt32(10, Math.round(DEMO_LAT_E7), true);
     view.setInt32(14, Math.round(DEMO_LON_E7), true);
+    const activeMotors = DEMO_AIRFRAME_MIXES[this.airframeIndex()]!.motors;
     for (let motor = 0; motor < 4; motor++) {
-      out[18 + motor] = this.isArmed ? 128 + motor * 6 : 0;
+      out[18 + motor] = this.isArmed && motor < activeMotors ? 128 + motor * 6 : 0;
     }
     if (tail !== 0) {
       // This board's aircraft has nothing in the way: its receiver speaks, its

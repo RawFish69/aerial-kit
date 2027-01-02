@@ -24,9 +24,17 @@ import { MASK, exportText, fileNameFor, parseText, stageRestore } from '../src/u
 import { BLURBS } from '../src/ui/views/Group';
 import { TABS } from '../src/ui/tabs';
 import { MissionView } from '../src/ui/views/Mission';
-import { MissionStatus, MissionVerb } from '../src/protocol/constants';
-import type { MissionState as MissionReply, Status } from '../src/protocol/messages';
-import type { MissionView as MissionViewState } from '../src/session/types';
+import { PreflightView } from '../src/ui/views/Preflight';
+import { CalibrationView } from '../src/ui/views/Calibration';
+import {
+  CalibrateStatus,
+  CalibrateVerb,
+  MissionStatus,
+  MissionVerb,
+  PreflightVerdict,
+} from '../src/protocol/constants';
+import type { CalibrationState, MissionState as MissionReply, Status } from '../src/protocol/messages';
+import type { CalibrationView as CalibrationViewState, MissionView as MissionViewState, PreflightView as PreflightViewState } from '../src/session/types';
 import type { OutputList } from '../src/protocol/messages';
 import {
   OUTPUT_TEST_MAX_MS,
@@ -1941,5 +1949,229 @@ describe('the mission panel', () => {
     for (const name of [/^Start$/, /^Stop$/, /^Set home$/, /^Clear home$/]) {
       expect(screen.queryByRole('button', { name })).toBeNull();
     }
+  });
+});
+
+describe('the preflight fail count styling', () => {
+  function preflightWith(verdicts: readonly PreflightVerdict[]): PreflightViewState {
+    return {
+      lines: verdicts.map((verdict, index) => ({
+        index,
+        name: `check${index}`,
+        verdict,
+        detail: `check${index}: reading`,
+      })),
+      declared: verdicts.length,
+      error: null,
+      atMs: 900,
+      reading: false,
+    };
+  }
+
+  it('marks 0 FAIL with is-zero and clears it when failures are present', () => {
+    const { container, rerender } = render(
+      <PreflightView
+        preflight={preflightWith([PreflightVerdict.PASS, PreflightVerdict.FACT])}
+        nowMs={1000}
+        busy={false}
+        reason={null}
+        onRead={() => {}}
+      />,
+    );
+    const zeroFail = container.querySelector('.preflight-count.verdict-0');
+    expect(zeroFail).not.toBeNull();
+    expect(zeroFail).toHaveClass('is-zero');
+    expect(zeroFail?.textContent).toContain('0 FAIL');
+
+    rerender(
+      <PreflightView
+        preflight={preflightWith([PreflightVerdict.FAIL, PreflightVerdict.PASS])}
+        nowMs={1000}
+        busy={false}
+        reason={null}
+        onRead={() => {}}
+      />,
+    );
+    const oneFail = container.querySelector('.preflight-count.verdict-0');
+    expect(oneFail).not.toHaveClass('is-zero');
+    expect(oneFail?.textContent).toContain('1 FAIL');
+  });
+});
+
+describe('the calibration panel wording', () => {
+  function calState(over: Partial<CalibrationState> = {}): CalibrationState {
+    return {
+      status: CalibrateStatus.OK,
+      verb: CalibrateVerb.GYRO,
+      verbRaw: CalibrateVerb.GYRO,
+      active: false,
+      step: null,
+      faces: 0,
+      facesDone: 0,
+      samples: 500,
+      rejected: 0,
+      results: [0, 0, 0, 0, 0, 0],
+      resultNames: ['bias roll (mdps)', 'bias pitch (mdps)', 'bias yaw (mdps)'],
+      ...over,
+    };
+  }
+
+  function calView(state: CalibrationState | null): CalibrationViewState {
+    return { state, error: null, atMs: 900, reading: false, watching: false };
+  }
+
+  it('names the real firmware parameters and notes when running on the demo board', () => {
+    const { rerender } = render(
+      <CalibrationView
+        calibration={calView(null)}
+        nowMs={1000}
+        busy={false}
+        reason={null}
+        disarmed
+        isDemo
+        onCalibrate={() => {}}
+        onAbort={() => {}}
+        onRead={() => {}}
+        onWatch={() => {}}
+      />,
+    );
+    expect(screen.getByText(/gyro_bias_roll/)).toBeInTheDocument();
+    expect(screen.getByText(/gyro_bias_pitch/)).toBeInTheDocument();
+    expect(screen.getByText(/gyro_bias_yaw/)).toBeInTheDocument();
+    expect(screen.queryByText(/gyro_bias_dps/)).toBeNull();
+    expect(screen.getByText(/rc_mid/)).toBeInTheDocument();
+    expect(screen.queryByText(/rc_trim/)).toBeNull();
+    expect(screen.getAllByText(/Demo board:/).length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/no parameters are written/)).toBeInTheDocument();
+
+    rerender(
+      <CalibrationView
+        calibration={calView(null)}
+        nowMs={1000}
+        busy={false}
+        reason={null}
+        disarmed
+        onCalibrate={() => {}}
+        onAbort={() => {}}
+        onRead={() => {}}
+        onWatch={() => {}}
+      />,
+    );
+    expect(screen.queryByText(/Demo board:/)).toBeNull();
+    expect(screen.getByText(/Calibrations are lost at power-off until you save/)).toBeInTheDocument();
+  });
+
+  it('matches IMPLAUSIBLE and stop-session wording to the active verb', () => {
+    const { rerender } = render(
+      <CalibrationView
+        calibration={calView(
+          calState({ status: CalibrateStatus.IMPLAUSIBLE, verb: CalibrateVerb.GYRO }),
+        )}
+        nowMs={1000}
+        busy={false}
+        reason={null}
+        disarmed
+        onCalibrate={() => {}}
+        onAbort={() => {}}
+        onRead={() => {}}
+        onWatch={() => {}}
+      />,
+    );
+    expect(screen.getByText(/out of range/)).toBeInTheDocument();
+    expect(screen.queryByText(/six faces did not agree/)).toBeNull();
+
+    rerender(
+      <CalibrationView
+        calibration={calView(
+          calState({
+            status: CalibrateStatus.IMPLAUSIBLE,
+            verb: CalibrateVerb.ACCEL,
+            resultNames: [
+              'bias x (ug)',
+              'bias y (ug)',
+              'bias z (ug)',
+              'scale x (x1e6)',
+              'scale y (x1e6)',
+              'scale z (x1e6)',
+            ],
+          }),
+        )}
+        nowMs={1000}
+        busy={false}
+        reason={null}
+        disarmed
+        onCalibrate={() => {}}
+        onAbort={() => {}}
+        onRead={() => {}}
+        onWatch={() => {}}
+      />,
+    );
+    expect(screen.getByText(/six faces did not agree/)).toBeInTheDocument();
+
+    rerender(
+      <CalibrationView
+        calibration={calView(
+          calState({
+            verb: CalibrateVerb.ACCEL,
+            active: true,
+            step: 1,
+            faces: 0b000001,
+            facesDone: 1,
+            resultNames: [
+              'bias x (ug)',
+              'bias y (ug)',
+              'bias z (ug)',
+              'scale x (x1e6)',
+              'scale y (x1e6)',
+              'scale z (x1e6)',
+            ],
+          }),
+        )}
+        nowMs={1000}
+        busy={false}
+        reason={null}
+        disarmed
+        onCalibrate={() => {}}
+        onAbort={() => {}}
+        onRead={() => {}}
+        onWatch={() => {}}
+      />,
+    );
+    expect(screen.getByText(/Faces already measured are discarded/)).toBeInTheDocument();
+    expect(screen.queryByText(/Faces already measured are kept/)).toBeNull();
+  });
+
+  it('hides zeroed accel result slots until all six faces are measured', () => {
+    render(
+      <CalibrationView
+        calibration={calView(
+          calState({
+            verb: CalibrateVerb.ACCEL,
+            active: false,
+            faces: 0b000011,
+            facesDone: 2,
+            resultNames: [
+              'bias x (ug)',
+              'bias y (ug)',
+              'bias z (ug)',
+              'scale x (x1e6)',
+              'scale y (x1e6)',
+              'scale z (x1e6)',
+            ],
+          }),
+        )}
+        nowMs={1000}
+        busy={false}
+        reason={null}
+        disarmed
+        onCalibrate={() => {}}
+        onAbort={() => {}}
+        onRead={() => {}}
+        onWatch={() => {}}
+      />,
+    );
+    expect(screen.queryByText('bias x (ug)')).toBeNull();
+    expect(screen.getByText(/Accelerometer calibration in progress \(2 of 6 faces measured\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Stop is available only while a face is sampling/)).toBeInTheDocument();
   });
 });

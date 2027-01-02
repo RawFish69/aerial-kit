@@ -631,6 +631,7 @@ export const TABS: readonly Tab[] = [
         // armed since the last status frame would look exactly like one that had
         // not, so the buttons stay shut on both.
         disarmed={snapshot.live.armed === 'disarmed'}
+        isDemo={snapshot.identity?.isDemo ?? false}
         onCalibrate={onCalibrate}
         onAbort={onAbortCalibration}
         onRead={onReadCalibration}

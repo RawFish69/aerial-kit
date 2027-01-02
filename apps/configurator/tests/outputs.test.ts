@@ -10,6 +10,7 @@ import {
   OutputTestStatus,
 } from '../src/protocol/constants';
 import { Feature } from '../src/protocol/features';
+import { AerialKitClient } from '../src/protocol/client';
 import { parseOutputInfo, parseOutputTest, ProtocolError } from '../src/protocol/messages';
 import { AerialKitSession } from '../src/session/aerialkit';
 import { BoardLink, FakeClock, LinkTransport, makeBoard, settle } from './helpers';
@@ -320,6 +321,42 @@ describe('the demo board answers as the firmware does', () => {
     expect(list!.outputs[4]!.reversed).toBe(false);
     expect(list!.outputs[4]!.trimUs).toBe(0);
     expect(list!.outputs[4]!.travelUs).toBe(500);
+  });
+
+  it('keeps preflight mix and armed status motor slots aligned with the airframe parameter', async () => {
+    const { session, board } = await connect();
+    const airframeIndex = session.snapshot.parameters.findIndex((p) => p.name === 'airframe');
+    expect(airframeIndex).toBeGreaterThanOrEqual(0);
+
+    // Default airframe 0 (quad-x): 4 motors, 0 servos.
+    await session.readPreflight();
+    expect(session.snapshot.preflight.lines?.find((l) => l.name === 'airframe')?.detail).toBe(
+      'airframe 0: the quad-x mix and a quadrotor return',
+    );
+    expect(session.snapshot.preflight.lines?.find((l) => l.name === 'mix')?.detail).toBe(
+      'outputs: 4 motors, 2 servos on this board, and the mix needs 4 and 0',
+    );
+
+    // Switch to elevon-wing (airframe 1): 2 motors, 2 servos.
+    session.edit(airframeIndex, '1');
+    await session.write(airframeIndex);
+    await session.readPreflight();
+    expect(session.snapshot.preflight.lines?.find((l) => l.name === 'airframe')?.detail).toBe(
+      'airframe 1: the elevon-wing mix and a fixed wing return',
+    );
+    expect(session.snapshot.preflight.lines?.find((l) => l.name === 'mix')?.detail).toBe(
+      'outputs: 4 motors, 2 servos on this board, and the mix needs 2 and 2',
+    );
+
+    board.setArmed(true);
+    const statusClient = new AerialKitClient(new BoardLink(board));
+    try {
+      const status = await statusClient.status();
+      expect(status.motors.slice(0, 2).every((m) => m > 0)).toBe(true);
+      expect(status.motors.slice(2)).toEqual([0, 0]);
+    } finally {
+      statusClient.close();
+    }
   });
 
   it('stops, even while armed, and answers STOPPED before any other check', async () => {

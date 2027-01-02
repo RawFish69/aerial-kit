@@ -53,6 +53,7 @@ export function CalibrationView({
   busy,
   reason,
   disarmed,
+  isDemo = false,
   onCalibrate,
   onAbort,
   onRead,
@@ -68,6 +69,9 @@ export function CalibrationView({
    *  and "unknown", because unknown is not disarmed — and this panel is the one
    *  where that matters most. */
   disarmed: boolean;
+  /** True for the in-page demo board, which reports simulated readings without
+   *  writing any parameters. */
+  isDemo?: boolean;
   onCalibrate: (verb: CalibrateVerb, face?: number, mv?: number) => void;
   onAbort: () => void;
   onRead: () => void;
@@ -120,6 +124,14 @@ export function CalibrationView({
         </Notice>
       )}
 
+      {isDemo && (
+        <Notice intent="none" style={{ marginBottom: 12 }}>
+          <p style={{ margin: 0 }}>
+            <strong>Demo board:</strong> readings are simulated and no parameters are written.
+          </p>
+        </Notice>
+      )}
+
       {/* The board's answer, in the board's words. A refusal is drawn as a
           reading rather than as an error: `NO_SAMPLES` and `IMPLAUSIBLE` are
           things the aircraft said about itself, and a red box would send a
@@ -134,7 +146,9 @@ export function CalibrationView({
           )}
           {state.status === CalibrateStatus.IMPLAUSIBLE && (
             <p className="small" style={{ margin: '6px 0 0' }}>
-              The six faces did not agree. Nothing was written; start again from face 1.
+              {state.verb === CalibrateVerb.ACCEL
+                ? 'The six faces did not agree. Nothing was written; start again from face 1.'
+                : 'The board refused the measurement as out of range. Nothing was written; check the aircraft and try again.'}
             </p>
           )}
           {state.status === CalibrateStatus.ARMED && (
@@ -156,7 +170,10 @@ export function CalibrationView({
           with a next-step, because each is one command on the wire: the board
           holds the session and this page only watches it. */}
       <h3 className="sub-head">Gyroscope</h3>
-      <p className="muted small">Level and still, props off. Writes <code>gyro_bias_dps</code>; about half a second.</p>
+      <p className="muted small">
+        Level and still, props off. Writes <code>gyro_bias_roll</code>,{' '}
+        <code>gyro_bias_pitch</code> and <code>gyro_bias_yaw</code>; about half a second.
+      </p>
       <Button
         intent="primary"
         icon="rig"
@@ -167,7 +184,10 @@ export function CalibrationView({
       </Button>
 
       <h3 className="sub-head">Receiver</h3>
-      <p className="muted small">Transmitter on, sticks centred, throttle down. Writes <code>rc_mid</code> and <code>rc_trim</code>.</p>
+      <p className="muted small">
+        Transmitter on, sticks centred, throttle down. Writes <code>rc_mid</code> and reports roll,
+        pitch and yaw offsets off centre.
+      </p>
       <Button
         intent="primary"
         icon="feed"
@@ -194,11 +214,27 @@ export function CalibrationView({
           <Button intent="danger" icon="stop" disabled={busy} onClick={onAbort}>
             Stop the session
           </Button>
-          <p className="muted small">Writes nothing. Faces already measured are kept.</p>
+          <p className="muted small">
+            {state?.verb === CalibrateVerb.ACCEL
+              ? 'Writes nothing. Faces already measured are discarded.'
+              : 'Writes nothing.'}
+          </p>
         </div>
       )}
 
-      <p className="muted small"><strong>Calibrations are lost at power-off until you save</strong> on the Parameters tab.</p>
+      <p className="muted small">
+        {isDemo ? (
+          <>
+            <strong>Demo board:</strong> nothing is written here. On hardware, calibrations are lost
+            at power-off until you save on the Parameters tab.
+          </>
+        ) : (
+          <>
+            <strong>Calibrations are lost at power-off until you save</strong> on the Parameters
+            tab.
+          </>
+        )}
+      </p>
     </Panel>
   );
 }
@@ -227,7 +263,12 @@ function SessionReading({ calibration }: { calibration: CalibrationReading }) {
   const verbName = state.verb === null ? null : CALIBRATE_VERB_NAMES[state.verb];
   const target = state.verb === CalibrateVerb.RC ? 50 : 500;
   const names = state.resultNames;
-  const measured = state.status === CalibrateStatus.OK && !state.active && names.length > 0;
+  const accelDone = binCount(state.faces & CALIBRATE_ALL_FACES);
+  const accelComplete =
+    state.verb !== CalibrateVerb.ACCEL ||
+    (state.faces & CALIBRATE_ALL_FACES) === CALIBRATE_ALL_FACES;
+  const measured =
+    state.status === CalibrateStatus.OK && !state.active && names.length > 0 && accelComplete;
 
   return (
     <div style={{ marginBottom: 18 }}>
@@ -288,7 +329,17 @@ function SessionReading({ calibration }: { calibration: CalibrationReading }) {
       )}
 
       {!measured && verbName !== null && !state.active && (
-        <p className="muted small">The last session, <code>{verbName}</code>, did not finish.</p>
+        <p className="muted small">
+          {state.verb === CalibrateVerb.ACCEL &&
+          state.status === CalibrateStatus.OK &&
+          accelDone > 0
+            ? `Accelerometer calibration in progress (${accelDone} of ${CALIBRATE_FACES} faces measured).`
+            : (
+              <>
+                The last session, <code>{verbName}</code>, did not finish.
+              </>
+            )}
+        </p>
       )}
 
       {calibration.watching && (
@@ -379,7 +430,11 @@ function AccelFlow({
           : `Measure face ${next + 1} — ${FACE_POSITIONS[next]}`}
       </Button>
       {done > 0 && done < CALIBRATE_FACES && (
-        <p className="muted small">To start over, stop the session first.</p>
+        <p className="muted small">
+          {active
+            ? 'Stop the running session to start over — that discards the faces measured so far.'
+            : 'Measure the remaining faces to finish. Stop is available only while a face is sampling (and discards the faces measured so far).'}
+        </p>
       )}
     </>
   );

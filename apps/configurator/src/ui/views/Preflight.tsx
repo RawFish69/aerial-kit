@@ -152,7 +152,7 @@ function noteFor(preflight: PreflightState, fails: number, age: number | null): 
 
 function VerdictCount({ verdict, count }: { verdict: PreflightVerdict; count: number }) {
   return (
-    <span className={`preflight-count verdict-${verdict}`}>
+    <span className={`preflight-count verdict-${verdict}${count === 0 ? ' is-zero' : ''}`}>
       <code className="mono">{PREFLIGHT_MARKERS[verdict]}</code>
       {count} {PREFLIGHT_VERDICT_NAMES[verdict]}
     </span>
