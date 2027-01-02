@@ -302,17 +302,13 @@ console, and no command that sets an output to a value of your choosing. The
 only things that move an output are the flight core and `output test` walking
 them in turn, and the second refuses while the first is flying.
 
-**And the armed guard is exactly where it is needed, not everywhere.** `output
-test` and the calibrations refuse while armed, because they move an output or
-write what a control law flies on. `reboot`, `dfu`, `save` and `defaults` do
-not refuse: the first two end the flight rather than change it, the third stalls
-the CPU for the length of a flash erase, and the fourth sets parameters back to
-how they were built. None of them is something an aircraft in the air is being
-typed at - the console is a bench tool and the machine interface is the protocol
-([16-protocol.md](16-protocol.md)) - and the alternative, a reboot that a pilot
-cannot get from a console when the thing in front of them is misbehaving, is
-worse than the hazard it removes. It is written down here because a reader could
-reasonably assume the guard is wider than it is.
+**And the armed guard covers every command that mutates state or resets the
+board.** `output test`, the calibrations, `set`, `defaults`, `load`, `save`, and
+`log flash clear` all refuse while armed, because they drive outputs, change
+what the control law flies on, or stall the CPU erasing flash. `reboot` and
+`dfu` guard strictly on `disarmed()` (rather than `ak_flight_config_writable()`),
+so an armed aircraft refuses to reset or enter DFU mid-flight while disarmed
+failsafe or return-to-home states remain rebootable.
 
 ## The wire it shares
 

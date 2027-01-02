@@ -27,6 +27,7 @@
 #include "esp.h"
 
 #include "ak_dshot_timing.h"
+#include "ak_mixer.h"
 #include "ak_output.h"
 #include "host_esp32_output_model.h"
 #include "tests.h"
@@ -243,17 +244,33 @@ void test_arch_esp32_output(void)
 
     /*
      * And a board whose chip has fewer channels than the core carries, which
-     * is the ESP32-C3: two RMT transmit channels against the ESP32's eight, so
-     * four motors cannot be driven at all on that part. The board says two,
-     * the port drives two, and the report says two - a channel that silently
-     * did not come up is the failure this shape exists to prevent, and the
-     * preflight's mix-versus-board line is what tells a C3's owner that a
-     * quadrotor's mix needs four.
+     * is the ESP32-C3: two RMT transmit channels and two LEDC servo channels,
+     * so four motors cannot be driven at all on that part. The board says two
+     * and two, defaults its airframe to 1 (ak_mixer_elevon_wing: 2 motors +
+     * 2 servos, exact 1:1 hardware match), and drives two - while the
+     * preflight's mix-versus-board line refuses quad-X (airframe 0).
      */
     ak_host_idf_reset();
     ak_esp_output_init(motor_pins, 2u, servo_pins, AK_MAX_SERVOS);
     expect("a board with two motors' worth of channels drives exactly two",
-           ak_host_rmt_channels() == 2u);
+           ak_host_rmt_channels() == 2u && ak_host_ledc_channels() == 2u);
+    {
+        const ak_mixer_t *c3_default = ak_mixer_for_airframe(1u);
+        unsigned c3_motors = 0u;
+        unsigned c3_servos = 0u;
+        for (uint8_t i = 0u; i < c3_default->count; i++) {
+            if (c3_default->kind[i] == AK_OUT_SERVO) {
+                c3_servos++;
+            } else {
+                c3_motors++;
+            }
+        }
+        expect("2-motor 2-servo board matches airframe 1 (elevon-wing) 1:1",
+               c3_default == &ak_mixer_elevon_wing &&
+                   c3_motors == 2u && c3_servos == 2u);
+        expect("while quad-x (airframe 0) needs 4 motors and does not fit",
+               ak_mixer_for_airframe(0u)->count == 4u);
+    }
 
     report[0] = '\0';
     ak_esp_output_report(sink);

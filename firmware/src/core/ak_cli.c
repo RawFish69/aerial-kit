@@ -1338,6 +1338,14 @@ int ak_cli_run(ak_cli_t *cli, const char *line)
         return 0;
     }
     if (ak_str_eq(cmd, "reboot")) {
+        /* Guard strictly on the disarmed predicate (not
+         * ak_flight_config_writable()) so disarmed failsafe/RTH states remain
+         * rebootable while an armed aircraft refuses cleanly. */
+        if (cli->io.disarmed != 0 && !cli->io.disarmed()) {
+            cli->io.out("reboot: refusing - the aircraft is armed; disarm "
+                        "before resetting\n");
+            return 1;
+        }
         if (cli->io.reboot == 0) {
             cli->io.out("reboot is not wired on this board\n");
             return 1;
@@ -1347,6 +1355,11 @@ int ak_cli_run(ak_cli_t *cli, const char *line)
         return 0;
     }
     if (ak_str_eq(cmd, "dfu")) {
+        if (cli->io.disarmed != 0 && !cli->io.disarmed()) {
+            cli->io.out("dfu: refusing - the aircraft is armed; disarm before "
+                        "entering its rom bootloader\n");
+            return 1;
+        }
         /*
          * The way back in to flash something else. The call does not return on
          * a board that can do it - the ROM takes the part over - so the only

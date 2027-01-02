@@ -222,6 +222,23 @@ static void test_single_motor_wing_has_no_yaw(void)
     expect("and a mixer that does not exist has no axes",
            !ak_mixer_has_axis(0, 0u));
 
+    /* A two-motor, two-servo board (ESP32-C3) matches airframe 1 (twin-motor
+     * elevon wing) 1:1, also fits airframe 7 (single-motor wing), and cannot
+     * satisfy airframe 0 (quad-X). */
+    const ak_mixer_t *twin = ak_mixer_for_airframe(1u);
+    unsigned twin_motors = 0u;
+    unsigned twin_servos = 0u;
+    for (uint8_t row = 0u; row < twin->count; row++) {
+        if (twin->kind[row] == AK_OUT_SERVO) {
+            twin_servos++;
+        } else {
+            twin_motors++;
+        }
+    }
+    expect("airframe 1 drives exactly 2 motors and 2 servos",
+           twin == &ak_mixer_elevon_wing &&
+               twin_motors == 2u && twin_servos == 2u);
+
     /* The elevons are the twin's, row for row: the same aircraft with the same
      * control surfaces must fly the same surfaces, or a wing would behave
      * differently depending on how many motors it had. */

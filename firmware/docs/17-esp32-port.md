@@ -108,9 +108,11 @@ claiming to be the family's.
 RMT transmit channel per motor, and the **ESP32-C3 has two of them** - against the ESP32's
 eight and the S2/S3's four. A C3 cannot drive a quadrotor's four motors at all.
 That is why the motor count is a *board* fact (`AK_BOARD_MOTORS`) rather than
-the core's maximum: a C3 board will say two, the port will drive two, and the
-preflight's mix-versus-board line is what tells its owner that a quadrotor's mix
-needs four. The host check covers that shape on this machine
+the core's maximum: a C3 board says two, the port drives two, `ESP32C3DEV`
+defaults `ak_board_default_airframe()` to `1` (twin-motor elevon wing: 2 motors
++ 2 servos), and the preflight's mix-versus-board line is what tells its owner
+if a four-motor airframe like quadrotor (`0`) is selected. The host check
+covers that shape on this machine
 (`tests/test_arch_esp32_output.c`: a board with two motors' worth of channels
 drives exactly two).
 

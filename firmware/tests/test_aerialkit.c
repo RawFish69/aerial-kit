@@ -4827,6 +4827,8 @@ static void group_esp32(void)
     test_arch_esp32_adc();
     printf("\nwhy it restarted, and the LED\n");
     test_arch_esp32_fault();
+    printf("\nthe ESP32C3DEV board file\n");
+    test_board_esp32c3();
 }
 
 /* The same self-test the board prints at boot. */

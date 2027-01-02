@@ -44,7 +44,8 @@ AT32_SRCS := $(addprefix src/arch/at32f435/,clk.c gpio.c usart.c systick.c \
 
 # The ESP32 port, run against the stand-in IDF headers in idf-stub/.
 ESP_SRCS := $(addprefix src/arch/esp32/,output.c spi.c i2c.c uart.c adc.c \
-    net.c fault.c led.c system.c)
+    net.c fault.c led.c system.c) \
+    src/boards/ESP32C3DEV/board.c
 
 # ------------------------------------------------------------------- objects ---
 TEST_SRCS := $(wildcard *.c)
@@ -167,6 +168,13 @@ $(OUT)/test_arch_esp32_output.o $(OUT)/test_arch_esp32_fault.o: EXTRA = $(ESPDEV
 $(OUT)/test_arch_esp32_adc.o: EXTRA = $(ESPDEV) -DAK_HOST_ADC
 $(OUT)/test_arch_esp32_net.o: EXTRA = $(ESP) -DCONFIG_AK_NET_WIFI=1
 $(OUT)/host_esp32_%.o: EXTRA = -Iidf-stub
+
+C3_BOARD := $(ESP) -I$(ROOT)/src/boards/ESP32C3DEV -Dak_arch_reset=ak_esp_arch_reset $(foreach n,\
+    $(shell grep -ohE '\bak_board_[a-z0-9_]+' $(ROOT)/src/core/ak_board.h \
+        $(ROOT)/src/boards/ESP32C3DEV/board.c | sort -u),\
+    -D$(n)=$(n:ak_board_%=ak_c3board_%))
+$(OUT)/fw/src/boards/ESP32C3DEV/board.o: EXTRA = $(C3_BOARD) -Wno-conversion
+$(OUT)/test_board_esp32c3.o: EXTRA = $(C3_BOARD)
 
 # Two ESP32 files are built a second time, renamed, for the other chips' shape:
 # a 14-bit LEDC timer, and an ADC without the original ESP32's line fitting.

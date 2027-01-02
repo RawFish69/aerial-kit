@@ -904,6 +904,82 @@ static void test_cli_commands(void)
     expect("and says so when the board cannot enter it",
            capture_has("cannot enter its rom bootloader"));
 
+    /* Armed-state guard for `reboot` and `dfu`: guarded strictly on
+     * cli->io.disarmed() (not ak_flight_config_writable()), so armed states
+     * refuse cleanly while disarmed (and disarmed failsafe/RTH) remain
+     * rebootable. */
+    {
+        ak_cli_io_t plain_io = cli.io;
+        ak_cli_io_t guarded_io = cli.io;
+        guarded_io.disarmed = fake_disarmed;
+        ak_cli_init(&cli, &guarded_io, &params, &flight);
+
+        flight.state = AK_FLIGHT_ARMED;
+        console_disarmed = 0;
+        reboot_count = 0;
+        capture_reset();
+        expect("armed, reboot returns nonzero",
+               ak_cli_run(&cli, "reboot") != 0);
+        expect("armed, reboot refuses without resetting",
+               reboot_count == 0 && capture_has("reboot: refusing"));
+
+        bootloader_attempts = 0;
+        bootloader_answers = 1;
+        capture_reset();
+        expect("armed, dfu returns nonzero",
+               ak_cli_run(&cli, "dfu") != 0);
+        expect("armed, dfu refuses without entering bootloader",
+               bootloader_attempts == 0 && capture_has("dfu: refusing"));
+
+        flight.state = AK_FLIGHT_DISARMED;
+        console_disarmed = 1;
+        reboot_count = 0;
+        capture_reset();
+        expect("disarmed, reboot succeeds",
+               ak_cli_run(&cli, "reboot") == 0 && reboot_count == 1 &&
+               capture_has("rebooting"));
+
+        bootloader_attempts = 0;
+        bootloader_answers = 1;
+        capture_reset();
+        expect("disarmed, dfu enters bootloader when supported",
+               ak_cli_run(&cli, "dfu") == 0 && bootloader_attempts == 1);
+
+        bootloader_answers = 0;
+        capture_reset();
+        expect("disarmed, dfu returns nonzero when board has no rom bootloader",
+               ak_cli_run(&cli, "dfu") != 0 && bootloader_attempts == 2 &&
+               capture_has("cannot enter its rom bootloader"));
+
+        /* Disarmed failsafe and RTH remain rebootable/dfu-able when
+         * disarmed() permits them. */
+        flight.state = AK_FLIGHT_FAILSAFE;
+        reboot_count = 0;
+        bootloader_attempts = 0;
+        bootloader_answers = 1;
+        capture_reset();
+        expect("disarmed failsafe still allows reboot",
+               ak_cli_run(&cli, "reboot") == 0 && reboot_count == 1);
+        capture_reset();
+        expect("disarmed failsafe still allows dfu",
+               ak_cli_run(&cli, "dfu") == 0 && bootloader_attempts == 1);
+
+        flight.state = AK_FLIGHT_RTH;
+        reboot_count = 0;
+        bootloader_attempts = 0;
+        capture_reset();
+        expect("disarmed RTH still allows reboot",
+               ak_cli_run(&cli, "reboot") == 0 && reboot_count == 1);
+        capture_reset();
+        expect("disarmed RTH still allows dfu",
+               ak_cli_run(&cli, "dfu") == 0 && bootloader_attempts == 1);
+
+        flight.state = AK_FLIGHT_DISARMED;
+        console_disarmed = 1;
+        bootloader_answers = 0;
+        ak_cli_init(&cli, &plain_io, &params, &flight);
+    }
+
     output_reports = 0;
     run("output");
     expect("output asks the board to report", output_reports == 1 &&

@@ -63,7 +63,7 @@ the answer is a board contract entry and not a weaker check:
 | --- | --- | --- |
 | `FEATHER_F405` | `7` - the single-motor elevon wing | brings out 2 motor pads (PA6/PA7) and 2 servo pads (PC6/PB9) |
 | `ESP32DEV`, `ESP32S3DEV` | `0` - the quad-X, the core's own default | four motor pads, which is what the quad-X mix needs |
-| `ESP32C3DEV` | `0` - the quad-X | only 2 motor pads, so it will not arm until `airframe` is set |
+| `ESP32C3DEV` | `1` - the twin-motor elevon wing | two RMT motor channels and two LEDC servo channels, matching 2 motors + 2 servos (`set airframe 7` also fits; `0` is refused) |
 
 It is a *default* and not an override: a saved configuration still wins, and
 `set airframe 7` moves to the same place from anywhere. The parameter's own

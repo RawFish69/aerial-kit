@@ -62,6 +62,7 @@ void test_arch_esp32_adc(void);
 void test_arch_esp32_net(void);
 void test_fault(void);
 void test_arch_esp32_fault(void);
+void test_board_esp32c3(void);
 /* The Feather board file, and the fixed wing flown with its answers. */
 void test_board_feather(void);
 void test_feather_fixed_wing(void);
