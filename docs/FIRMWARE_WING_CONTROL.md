@@ -4,7 +4,7 @@
 > document the control/mixing conventions used by `firmware/legacy/wing`, with PX4,
 > ArduPilot and Betaflight as references rather than as code to copy. Nothing
 > here is a supported flight configuration. See
-> [`../firmware/README.md`](../firmware/legacy/README.md#airframe-demonstrations--not-flight-controllers)
+> [`firmware/legacy/README.md`](../firmware/legacy/README.md#airframe-demonstrations--not-flight-controllers)
 > for what that project lacks, with file and line.
 
 This is the working reference for `firmware/legacy/wing`. It documents the control/mixing

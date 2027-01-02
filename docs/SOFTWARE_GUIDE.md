@@ -34,7 +34,7 @@ ros2_ws/src/       ROS 2 packages (uav_msgs, air_unit, uav_control, sim_fast,
                    mavlink_bridge, terrain_generator, uav_algorithms)
 scripts/           Run / build / test / render / asset-generation helpers
 examples/          Runnable quadrotor, fixed-wing, single-wing and firmware examples
-firmware/          AerialKit flight controller firmware and legacy radio projects
+firmware/          AK Firmware, AK ESC (simulated), and legacy radio projects
 ```
 
 Two ways to fly the same algorithms:
@@ -56,13 +56,13 @@ from it.
 | Vehicle | Spec | Detail |
 |---|---|---|
 | Generic quad / hex / octo | `aerial_kit/airframes/multirotor.py` (ideal-polygon mixer) | this guide |
-| 5" FPV quad `fpv_quad_5in` | `aerial_kit/airframes/multirotor_specs/fpv_quad_5in.yaml` | [MULTIROTOR_MUJOCO.md](MULTIROTOR_MUJOCO.md) |
+| 5" FPV quad `fpv_quad_5in` (CAD visual: **AK Q5 Mk1**) | `aerial_kit/airframes/multirotor_specs/fpv_quad_5in.yaml` | [MULTIROTOR_MUJOCO.md](MULTIROTOR_MUJOCO.md) |
 | 3" micro long-range quad `micro_lr_quad` | `.../micro_lr_quad.yaml` (reads the `lr_drone` CAD) | [MULTIROTOR_MUJOCO.md](MULTIROTOR_MUJOCO.md) |
 | Research hexacopter `research_hex` | `.../research_hex.yaml` | [MULTIROTOR_MUJOCO.md](MULTIROTOR_MUJOCO.md) |
 | Research octocopter `research_octo` | `.../research_octo.yaml` | [MULTIROTOR_MUJOCO.md](MULTIROTOR_MUJOCO.md) |
 | Swarm quad `swarm_quad`, N in one scene | `.../swarm_quad.yaml` | [MULTIROTOR_MUJOCO.md](MULTIROTOR_MUJOCO.md#swarm-n-drones-in-one-scene) |
-| Twin-motor flying wing | `aerial_kit/airframes/twin_wing/twin_wing.yaml` | [TWIN_WING_AIRFRAME.md](TWIN_WING_AIRFRAME.md), [TWIN_WING_TELEOP.md](TWIN_WING_TELEOP.md) |
-| Single-motor flying wing | `aerial_kit/airframes/single_wing/single_wing.yaml` | [SINGLE_WING.md](SINGLE_WING.md) |
+| Twin-motor flying wing (`twin_wing` 1.40 m research; **AK W2 Mk1** 240 mm `twin_1104.yaml`) | `aerial_kit/airframes/twin_wing/{twin_wing,twin_1104}.yaml` | [TWIN_WING_AIRFRAME.md](TWIN_WING_AIRFRAME.md), [TWIN_WING_TELEOP.md](TWIN_WING_TELEOP.md) |
+| Single-motor flying wing (`single_wing` 1.20 m research; **AK W1 Mk1** 434 mm `single_2205.yaml`) | `aerial_kit/airframes/single_wing/{single_wing,single_2205}.yaml` | [SINGLE_WING.md](SINGLE_WING.md) |
 
 ### Python, no ROS
 
@@ -77,8 +77,8 @@ python examples/single_wing/run.py                                     # single 
 
 - MuJoCo multirotor: pick the airframe with `simulation.mujoco_multirotor.airframe` in
   `examples/quadrotor/mujoco.yaml` (`fpv_quad_5in`, `micro_lr_quad`, `research_hex`,
-  `research_octo`). The cascade controller takes its mass, inertia and bandwidths from the
-  spec.
+  `research_octo`, `swarm_quad`). The cascade controller takes its mass, inertia and
+  bandwidths from the spec.
 - Single wing on MuJoCo: set `simulation.backend: mujoco_singlewing` in
   `examples/single_wing/config.yaml`.
 - Matplotlib keyboard teleop (generic quad and twin wing): see [Keyboard teleop](#keyboard-teleop-matplotlib).
@@ -128,9 +128,9 @@ disarmed in the air, and idles on the ground. Closing the teleop window ends the
 `viewer:=true` never blocks a headless run: without a display or OpenGL the plant keeps
 flying.
 
-### Flying the AK firmware itself (firmware-in-the-loop)
+### Flying AK Firmware itself (firmware-in-the-loop)
 
-`sim_py/fc_sil/` compiles the unmodified AK flight core (`firmware/src/core/flight`,
+`sim_py/fc_sil/` compiles the unmodified AK Firmware flight core (`firmware/src/core/flight`,
 `filter`, `sensors`) into a host library on first use (`python3 sim_py/fc_sil/build.py`,
 needs `cc`) and runs it at 1 kHz against MuJoCo: the plant's state becomes an IMU sample in
 the firmware's convention (FRD, rad/s, g with +1 on z when level), the sticks become receiver
@@ -190,9 +190,12 @@ the estimator under-read the tilt (`docs/evidence/fc-sil-estimator-finding-2026-
 
 ```bash
 python3 scripts/generate_twin_wing_assets.py [--check]       # Gazebo twin-wing model from its YAML
+python3 scripts/generate_multirotor_assets.py [--check]      # Gazebo multirotor visuals from specs
 sim_py/.venv/bin/python scripts/render_twin_wing.py --flight  # MuJoCo twin-wing images
 sim_py/.venv/bin/python scripts/render_multirotor.py          # MuJoCo multirotor images
 python3 scripts/render_gazebo_twin_wing.py                    # Gazebo twin-wing images (ROS sourced)
+python examples/showcase/quad_racing.py                       # AK Q5 Mk1 NMPC air-race showcase
+python examples/showcase/twin_turn.py                         # AK W2 Mk1 alpine figure-8 showcase
 ```
 
 ---
@@ -376,7 +379,7 @@ re-solve.
 
 `GeometricController`, `NMPCController` and `CascadeController` return a body wrench (thrust
 and moment), not an acceleration, so they fly a motor-level plant: `--backend actuator`
-(the firmware-matched quad-X `ActuatorPlant`) or `mujoco_multirotor` (the four MuJoCo
+(the firmware-matched quad-X `ActuatorPlant`) or `mujoco_multirotor` (the five MuJoCo
 airframes), or in code with `aerial_kit.dynamics.actuator_loop.fly`.
 
 ```bash
@@ -409,6 +412,29 @@ On the test airframe (1 kg quad, 30 ms motor lag), for a 4.2 m step, the time to
 10 cm is 2.4 s for the geometric controller (39 degrees peak tilt) and 1.6 s for the NMPC
 (53 degrees). Both recover from 150 degrees of roll; the geometric one loses 2.5 m of
 altitude, the cascade 7 m.
+
+#### `nmpc` (`NMPCGains` and `NMPCController`)
+
+`NMPCController` plans over `[thrust, wx_cmd, wy_cmd, wz_cmd]` with iLQR (`QuadrotorNMPC`)
+and closes an attitude-tracking rate loop underneath. All settings live in `NMPCGains`
+(or `controller.nmpc` in YAML; `mass_kg` is required):
+
+| Field | Default | Meaning |
+|---|---|---|
+| `mass_kg`, `inertia_kgm2` | required, `(0.01, 0.01, 0.02)` | mass [kg] and body inertia diagonal [kg m^2] |
+| `k_rate`, `k_att` | `15.0`, `6.0` | inner rate-loop and attitude-feedback bandwidths [1/s] |
+| `dt`, `horizon` | `0.05`, `20` | planner step [s] and horizon length |
+| `q_pos`, `q_vel`, `q_tilt`, `q_yaw` | `10.0`, `1.0`, `2.0`, `2.0` | state tracking weights |
+| `r_thrust`, `r_rate` | `0.05`, `0.3` | thrust and roll/pitch body-rate effort penalties |
+| `r_yaw_rate` | `1.0` | yaw-rate (`wz_cmd`) effort penalty, separate from `r_rate` |
+| `max_tilt_deg`, `thrust_max` | `45.0`, `None` (`2 g`) | soft tilt bound [deg] and thrust ceiling [m/s^2] |
+| `rate_max_xy`, `rate_max_z`, `max_iter` | `4.0`, `1.5`, `8` | body-rate box bounds [rad/s] and max iLQR iterations |
+
+Separating `r_yaw_rate` from `r_rate` lets agile flights track velocity-aligned heading
+tightly without softening roll/pitch rate damping. For example,
+[`examples/showcase/quad_racing.py`](../examples/showcase/quad_racing.py) flies the **AK Q5 Mk1**
+racing circuit with `r_yaw_rate=0.03`, `q_yaw=100.0`, `r_rate=0.08`, and `rate_max_z=6.0`
+to hold nose-forward yaw through sharp slalom turns.
 
 #### Wind
 

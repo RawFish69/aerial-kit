@@ -1,8 +1,10 @@
 # Twin-wing airframe model
 
-The twin-motor flying wing has one description,
-`aerial_kit/airframes/twin_wing/twin_wing.yaml`. Everything else is generated
-from it or reads it:
+The 1.40 m research twin-motor flying wing is defined by
+`aerial_kit/airframes/twin_wing/twin_wing.yaml` (the 240 mm **AK W2 Mk1**
+micro twin-pusher wing uses `aerial_kit/airframes/twin_wing/twin_1104.yaml`
+and `assets/meshes/twin_1104/` for the showcase and configurator 3D CAD view).
+Everything else is generated from the spec or reads it:
 
 | Consumer | How |
 |---|---|

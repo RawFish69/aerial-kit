@@ -73,9 +73,9 @@ Arm with the throttle down. Flip the mode switch for angle (self-level) or acro.
 
 | `--airframe` | Flown by (default) | Also |
 |---|---|---|
-| `fpv_quad_5in`, `micro_lr_quad`, `swarm_quad` | AK firmware: angle, acro | `--controller builtin` |
+| `fpv_quad_5in`, `micro_lr_quad`, `swarm_quad` | AK Firmware: angle, acro | `--controller builtin` |
 | `research_hex`, `research_octo` | simulator modes: angle, velocity (mid switch), acro | |
-| `twin_wing`, `single_wing` | AK firmware: angle, acro | `--controller direct` |
+| `twin_wing`, `single_wing` | AK Firmware: angle, acro | `--controller direct` |
 
 On the firmware the throttle stick is raw motor throttle, as on the aircraft:
 `fpv_quad_5in` hovers near 34 %, `swarm_quad` near 52 %, `micro_lr_quad` near

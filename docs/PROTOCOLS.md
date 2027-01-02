@@ -114,11 +114,11 @@ setup. The normal live-control path remains CRSF through `ak radio`.
 | host to ELRS transmitter module | USB CDC or USB-UART | CRSF |
 | ELRS transmitter to receiver | RF, opaque to this layer | CRSF-compatible control/telemetry |
 | receiver to flight controller | UART | CRSF |
-| host to Aerial Kit flight controller | USB serial | AKP |
+| host to AK Firmware flight controller | USB serial | AKP |
 | host to Betaflight/INAV flight controller | USB serial | MSP |
 | host to simulator or bridge | TCP or UDP | AKP, MAVLink |
 | host to PX4/ArduPilot companion link | serial, TCP or UDP | MAVLink |
-| host to Aerial Kit FC through ELRS | RF via CRSF envelopes | AKP tunnel plus RC |
+| host to AK Firmware FC through ELRS | RF via CRSF envelopes | AKP tunnel plus RC |
 | tests | memory/loopback | any supported protocol |
 
 ## Aerial Kit over the radio

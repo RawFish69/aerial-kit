@@ -23,4 +23,4 @@ The name is **Aerial Kit**, with a space. The symbol is a rocket-style drone lea
 
 Keep the shapes, proportions and lean as they are, and leave clear space of at least one rotor's width around the logo. In one colour, fill every part with that colour.
 
-Use **AK Firmware** for the flight-controller component in `firmware/` and **web configurator** for the browser app in `apps/configurator/`. Existing board names, protocol identifiers and Python import paths retain their technical names.
+Use **AK Firmware** for the flight-controller component in `firmware/`, **AK ESC** for the ESC core in `firmware/esc/`, **AerialKit 2.4GHz LoRa Transceiver** for the radio hardware/firmware, and **web configurator** for the browser app in `apps/configurator/`. Existing board names, protocol identifiers and Python import paths retain their technical names.

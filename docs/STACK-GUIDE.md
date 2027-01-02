@@ -13,10 +13,9 @@ Everything below is simulation; nothing claims flight readiness.
 |----------|-----------|---------|
 | Quadcopter (generic) | ✅ point mass, 6-DOF, RotorPy, firmware-matched actuator plant | ✅ PID / LQR / MPC / MPPI; geometric / NMPC / cascade |
 | Hexa- / octocopter (generic) | ✅ mixer verified | ✅ same as quad |
-| 5" FPV quad, 3" micro long-range quad (`lr_drone` CAD), research hex, research octo | ✅ MuJoCo: spinning rotors, motor speed + battery sag + ground effect, contact; ROS autonomous + keyboard (velocity / angle / acro) | ✅ cascade and the wrench controllers; ROS executor / MPC / MPPI |
-| Twin-motor flying wing | ✅ 6-DOF Python, MuJoCo (articulated elevons and props), ROS autonomous + keyboard, Gazebo kinematic visual | ✅ L1/TECS |
-| Single-motor (pusher) flying wing | ✅ 6-DOF Python, MuJoCo, ROS autonomous + keyboard | ✅ L1/TECS (no yaw actuator) |
-| Swarm quad | ⏳ planned (one more multirotor spec) | ⏳ |
+| **AK Q5 Mk1** / `fpv_quad_5in`, `micro_lr_quad` (`lr_drone` CAD), `research_hex`, `research_octo`, `swarm_quad` | ✅ MuJoCo: spinning rotors, motor speed + battery sag + ground effect, contact; ROS autonomous + keyboard (velocity / angle / acro); generated Gazebo kinematic visuals; **AK Q5 Mk1** (`dc5`) CAD mesh in NMPC racing showcase & configurator | ✅ cascade, geometric SE(3), and iLQR NMPC (`NMPCController`); ROS executor / MPC / MPPI |
+| **AK W2 Mk1** (240 mm twin wing, `twin_1104.yaml`) & `twin_wing` (1.40 m) | ✅ 6-DOF Python, MuJoCo (articulated elevons and props), ROS autonomous + keyboard, Gazebo kinematic visual, alpine figure-8 showcase (`assets/meshes/twin_1104/`) | ✅ L1/TECS |
+| **AK W1 Mk1** (434 mm single wing, `single_2205.yaml`) & `single_wing` (1.20 m) | ✅ 6-DOF Python, MuJoCo, ROS autonomous + keyboard, climb showcase (`assets/meshes/single_2205/`) | ✅ L1/TECS (no yaw actuator) |
 | Monocopter, TVC | ⏳ no dynamics model yet | ⏳ |
 
 Aerodynamic, propulsion and battery numbers are research defaults, not fitted to real
@@ -24,14 +23,16 @@ aircraft. Per-vehicle detail: [MULTIROTOR_MUJOCO.md](MULTIROTOR_MUJOCO.md),
 [TWIN_WING_AIRFRAME.md](TWIN_WING_AIRFRAME.md), [SINGLE_WING.md](SINGLE_WING.md).
 
 Still quad-shaped: the `rotorpy` backend, the `hover_throttle` / velocity-to-stick mapping
-in `hw_bridge`, and the Gazebo `x3` / `lr_drone` models (Gazebo models for the new
-multirotors are in progress).
+in `hw_bridge`, and the physics-equipped Gazebo `x3` / `lr_drone` models (the five
+bundled MuJoCo multirotors have generated static Gazebo visual models under
+`ros2_ws/src/sim_gazebo/models/*_visual/`).
 
 ## Autopilot & firmware support
 
 | Platform | Link / scope | Package / source | Status |
 |----------|--------------|------------------|--------|
-| **AK Firmware** | Custom C flight controller (`FEATHER_F405`, `AERIALKIT_F405`, `AERIALKIT_GHF435`, `ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`) + web configurator | `firmware/`, `apps/configurator/` | 🧪 Build, image checks & SIL verified; partial bench checks (`AERIALKIT_F405` clock/USB, `AERIALKIT_GHF435` RX/GPS/IMU); **not yet flight-tested** |
+| **AK Firmware** | Custom C flight controller (`FEATHER_F405`, `AERIALKIT_F405`, `AERIALKIT_GHF435`, `ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`) + web configurator (dark Modern default theme, 3D CAD Attitude view for **AK Q5 Mk1**, **AK W2 Mk1**, **AK W1 Mk1**) | `firmware/`, `apps/configurator/` | 🧪 Build, image checks & SIL verified; partial bench checks (`AERIALKIT_F405` clock/USB, `AERIALKIT_GHF435` RX/GPS/IMU); **not yet flight-tested** |
+| **AK ESC** | Six-step sensorless ESC core, DShot150/300/600 & bidir telemetry, lock-free SPSC mailbox, `STM32G431` / `STM32G071` port contracts | `firmware/esc/` | 🧪 Simulation & Cortex-M0+/M4 QEMU checks only; **no hardware target yet** |
 | **AerialKit 2.4GHz LoRa Transceiver** | Dual-role ExpressLRS today (built for AerialKit protocols too); direct CRSF over host UART / USB-CDC and RF | `ros2_ws/src/hw_bridge` (`crsf_radio_backend_node`), `firmware/elrs-usb-tx-rev-a3/` | 🧪 SIL validated; RF bench in progress |
 | Betaflight | CRSF over ESP-NOW/UDP relay | `ros2_ws/src/hw_bridge` (`crsf_backend_adapter_node`) | ✅ Working |
 | PX4 | MAVLink over USB / UART / telemetry radio | `ros2_ws/src/mavlink_bridge` | ✅ Working |
@@ -137,45 +138,52 @@ The host-side live dashboard is `tools/gps_dashboard.py` (see `tools/GPS_DASHBOA
 | `ros2_ws/src/uav_control` | Python | Predictive mission tracker (constrained MPC / MPPI), fixed-wing guidance, keyboard teleop nodes |
 | `ros2_ws/src/uav_msgs` | ROS msgs/srvs | Command, telemetry, mission, planner, AirspeedNav, actuator and manual-stick interfaces |
 | `ros2_ws/src/terrain_generator` | Python | Terrain + obstacles (forest/mountains/plains) |
-| `firmware` | C | AK flight-controller firmware (`FEATHER_F405`, `AERIALKIT_F405`, `AERIALKIT_GHF435`, `ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`) + host SIL/tests |
+| `firmware` | C | AK Firmware (`FEATHER_F405`, `AERIALKIT_F405`, `AERIALKIT_GHF435`, `ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`) + host SIL/tests |
+| `firmware/esc` | C11 | AK ESC (simulated six-step sensorless core, DShot, `STM32G431`/`STM32G071` port contracts) |
 | `firmware/elrs-usb-tx-rev-a3` | C++ / PlatformIO | AerialKit 2.4GHz LoRa Transceiver firmware (dual-role ExpressLRS + RF-off diagnostic) |
-| `apps/configurator` | TypeScript / React | Web configurator over Web Serial or local bridge |
+| `apps/configurator` | TypeScript / React | Web configurator (dark Modern default theme + Light/Classic/OG, Web Serial / local bridge, 3D CAD Attitude view) |
+| `examples/showcase` | Python / MuJoCo | Closed-loop showcase renders (**AK Q5 Mk1** NMPC racing, **AK W2 Mk1** alpine figure-8, **AK W1 Mk1** climb) |
 | `firmware/legacy/espnow` | ESP32 | ESP-NOW TX/RX firmware + protocol bridging |
 | `firmware/legacy/elrs` | ESP32 | ExpressLRS-compatible SX1280 TX/RX (CRSF over the air) |
 | `firmware/legacy/lora` | ESP32 | LoRa point-to-point template (long-range telemetry) |
 | `firmware/legacy/gps` | ESP32 | GPS telemetry module (Adafruit_GPS / NMEA + PMTK + UBX) |
 | `firmware/legacy/wing` | Arduino / STM32 | Flying-wing bench demonstration — **not a flight controller** |
 | `tools` | Python | RC protocol decoders/monitors, 3D visualizer, GPS dashboard |
+| `assets/meshes` | `.msh`, `.png`, JSON | Shared CAD simulation meshes (`dc5` for **AK Q5 Mk1**, `twin_1104` for **AK W2 Mk1**, `single_2205` for **AK W1 Mk1**) |
 | `assets/urdf` | URDF/SDF | Airframe descriptions, one folder per airframe family |
 
 ## Docs
 
 - **[SOFTWARE_GUIDE.md](SOFTWARE_GUIDE.md)**: how to run everything (start here)
 - **[flight-controller-firmware.md](flight-controller-firmware.md)**: AK Firmware targets, build steps and SIL checks
+- **[firmware/esc/README.md](../firmware/esc/README.md)**: AK ESC simulated core and port contracts
 - **[web-configurator.md](web-configurator.md)**: web configurator, transceiver flashing and USB recovery
 - **[RADIO-BENCH.md](RADIO-BENCH.md)**: native-USB CRSF bench, binding and teleop acceptance
 - **[PROTOCOLS.md](PROTOCOLS.md)**: Python protocol clients (`aerial_kit.comms`) and safety gates
 - **[EXAMPLE_USAGE.md](EXAMPLE_USAGE.md)**: worked terrain + planner + controller examples
+- **[examples/showcase/README.md](../examples/showcase/README.md)**: MuJoCo NMPC racing & alpine wing showcases
 - **[MULTIROTOR_MUJOCO.md](MULTIROTOR_MUJOCO.md)**, **[TWIN_WING_AIRFRAME.md](TWIN_WING_AIRFRAME.md)**,
   **[TWIN_WING_TELEOP.md](TWIN_WING_TELEOP.md)**, **[SINGLE_WING.md](SINGLE_WING.md)**: per-vehicle models
 - **[evidence/](evidence/)**: measured test, mission and teleop results
-- **`ros2_ws/README.md`**: Gazebo demos, topic diagram, troubleshooting
-- **`sim_py/INFO.md`**: standalone simulator architecture
+- **[ros2_ws/README.md](../ros2_ws/README.md)**: Gazebo demos, topic diagram, troubleshooting
+- **[sim_py/INFO.md](../sim_py/INFO.md)**: standalone simulator architecture
 - **[HARDWARE.md](HARDWARE.md)**: TX integration for autonomous mode
 - **[FIRMWARE_WING_CONTROL.md](FIRMWARE_WING_CONTROL.md)**: firmware wing mixing
-- **`firmware/README.md`**, **`firmware/legacy/*/README.md`**: firmware and radio-link projects
-- **`ros2_ws/src/mavlink_bridge/README.md`**: PX4 / ArduPilot wiring and setup
-- **`tools/README.md`**, **`tools/GPS_DASHBOARD.md`**: protocol tools, GPS dashboard
-- **`docker/README.md`**, **`assets/urdf/README.md`**
+- **[firmware/README.md](../firmware/README.md)**, `firmware/legacy/*/README.md`: firmware and radio-link projects
+- **[ros2_ws/src/mavlink_bridge/README.md](../ros2_ws/src/mavlink_bridge/README.md)**: PX4 / ArduPilot wiring and setup
+- **[tools/README.md](../tools/README.md)**, **[tools/GPS_DASHBOARD.md](../tools/GPS_DASHBOARD.md)**: protocol tools, GPS dashboard
+- **[docker/README.md](../docker/README.md)**, **[assets/urdf/README.md](../assets/urdf/README.md)**
 
 ## Roadmap
 
 1. **Airframe abstraction** — done. `aerial_kit` provides `Airframe` / `Capabilities` /
    `Wrench` / `trim()`; a controller/airframe `CommandKind` mismatch fails at startup.
    Published on PyPI as [`aerial-kit`](https://pypi.org/project/aerial-kit/).
-2. **Multirotor family** — done in simulation: generic quad/hex/octo mixers, plus four
-   spec-driven MuJoCo airframes (FPV, micro long-range, research hex and octo) with ROS
-   autonomous and keyboard flight. Next: Gazebo models for them, a swarm quad.
+2. **Multirotor family** — done in simulation: generic quad/hex/octo mixers, plus five
+   spec-driven MuJoCo airframes (`fpv_quad_5in` / **AK Q5 Mk1**, `micro_lr_quad`,
+   `research_hex`, `research_octo`, `swarm_quad`) with generated static Gazebo visuals,
+   ROS autonomous/swarm and keyboard flight, and the NMPC racing showcase. Next: hardware-fitted
+   aerodynamics/propulsion and rotor-inflow fidelity.
 3. **Fixed wings** — simulation only, not flown. Twin and single-motor wings with L1/TECS,
    6-DOF and MuJoCo plants, ROS missions and keyboard teleop. Next: fitted aerodynamics,
    native Gazebo aerodynamics, flight test.

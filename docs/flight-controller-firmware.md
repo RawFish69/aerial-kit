@@ -1,8 +1,8 @@
-# AK firmware
+# AK Firmware
 
-[Source and quick start](../firmware/README.md) - [Web configurator](web-configurator.md)
+[Source and quick start](../firmware/README.md) · [Web configurator](web-configurator.md) · [AK ESC](../firmware/esc/README.md)
 
-AK firmware is the custom flight-controller runtime in `firmware/`. This public tree includes six profiles (none yet flight-tested on real hardware):
+**AK Firmware** is the custom flight-controller runtime in `firmware/`. This public tree includes six profiles (none yet flight-tested on real hardware):
 
 | Target | Build | Hardware status |
 | --- | --- | --- |
@@ -12,7 +12,7 @@ AK firmware is the custom flight-controller runtime in `firmware/`. This public 
 | ESP32 devkit (`ESP32DEV`) | ESP-IDF | ESP32 runtime port; physical devkit validation remains separate from recorded emulator results; not flown |
 | ESP32-C3 and S3 devkits (`ESP32C3DEV`, `ESP32S3DEV`) | ESP-IDF | Same port; built in CI, not run on hardware |
 
-The C runtime includes control, estimation, flight-state handling, parameters and the configuration protocol. The STM32F405, AT32F435 and ESP32 architecture ports are included. The older PlatformIO projects live in [firmware/legacy/](../firmware/legacy/README.md).
+The C runtime includes control, estimation, flight-state handling, parameters and the configuration protocol. The STM32F405, AT32F435 and ESP32 architecture ports are included. The simulated brushless ESC core (**AK ESC**) lives in [firmware/esc/](../firmware/esc/README.md), and the older PlatformIO projects live in [firmware/legacy/](../firmware/legacy/README.md).
 
 ## Feather F405
 
@@ -83,7 +83,5 @@ sanitize` repeats them under asan and ubsan, and `firmware/scripts/ci.sh` runs
 every stage and writes `ci-report/`. The simulator sources are in
 `firmware/tools/host/`.
 
-Ten sessions are known failures, marked in `firmware/scripts/sil.sh`: nine
-where a quadrotor does not confirm its heading in time, or at all, to fly a
-return or a mission, and one where a wing yaws harder in a turn than the check
-allows. They are reported as `KNOWN`, not as passes.
+All 46 sessions in `firmware/scripts/sil.sh` currently expect zero failing
+checks; any unexpected failure fails the run.

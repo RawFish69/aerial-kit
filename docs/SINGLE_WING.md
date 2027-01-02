@@ -1,9 +1,11 @@
 # Single-motor flying-wing model
 
-This is a research model of a small swept flying wing with one centreline
-pusher motor, two elevons and no rudder. It is sized for roughly 1.1 kg and
-1.2 m span. It is an analytic 6-DOF model for control and mission work, not a
-validated model of a physical aircraft.
+This is a 1.20 m research model of a small swept flying wing with one
+centreline pusher motor, two elevons and no rudder (the 434 mm **AK W1 Mk1**
+CAD wing uses `aerial_kit/airframes/single_wing/single_2205.yaml` and
+`assets/meshes/single_2205/` for the showcase and configurator 3D CAD view). It
+is sized for roughly 1.1 kg and 1.2 m span. It is an analytic 6-DOF model for
+control and mission work, not a validated model of a physical aircraft.
 
 Every dimensional, mass, aerodynamic and propulsion number in
 `aerial_kit/airframes/single_wing/single_wing.yaml` is a **research default,

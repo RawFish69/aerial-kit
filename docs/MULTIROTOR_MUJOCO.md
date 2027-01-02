@@ -1,18 +1,18 @@
-# MuJoCo multirotors: FPV quad, micro LR quad, research hex and octo
+# MuJoCo multirotors: FPV quad, micro LR quad, swarm quad, research hex and octo
 
 One shared spec system and one MuJoCo plant for every multirotor. The
 airframes:
 
 | name | role | rotors | mass | TWR | source |
 |---|---|---|---|---|---|
-| `fpv_quad_5in` | FPV freestyle | 4, stretched-X, 5.1" tri-blade | 0.65 kg | 8.8 | research defaults |
+| `fpv_quad_5in` | FPV freestyle (**AK Q5 Mk1** showcase/configurator CAD) | 4, stretched-X, 5.1" tri-blade | 0.65 kg | 8.8 | research defaults |
 | `micro_lr_quad` | FPV micro long-range | 4, 3" tri-blade | 0.38 kg | 3.0 | the `lr_drone` CAD (URDF + STLs) |
 | `research_hex` | research | 6, hexa-X, 15" | 3.2 kg | 4.8 | research defaults |
 | `research_octo` | research | 8, octo-X, 15" | 5.5 kg | 3.3 | research defaults |
 | `swarm_quad` | swarm (formation, multi-agent) | 4, quad-X, 4" | 0.40 kg | 3.7 | research defaults |
 
-The swarm quad is planned and not built yet. It will be one more YAML in
-`aerial_kit/airframes/multirotor_specs/`, with no code change needed.
+All five specs live in `aerial_kit/airframes/multirotor_specs/` and load through
+one shared spec loader and MuJoCo builder.
 
 ## Single source of truth
 
@@ -72,7 +72,7 @@ body (freejoint)              frame / hub, arms, battery, gear, camera, collisio
   `general` actuator on its site, with `gear = [0 0 1 0 0 k_yaw]`, so one
   control in newtons gives thrust along body +z and the matching reaction
   yaw torque. MuJoCo integrates them.
-- **Propulsion model** (`propulsion.model`; all four bundled airframes use `rpm`):
+- **Propulsion model** (`propulsion.model`; all five bundled airframes use `rpm`):
   - `rpm`: each MuJoCo substep, the backend integrates
     - motor speed, with a first-order lag on *speed*;
     - thrust = `T_max · ω²`, so thrust rises slower and falls faster than a
@@ -200,8 +200,24 @@ sim_py/.venv/bin/python examples/quadrotor/run.py --config examples/quadrotor/mu
 ```
 
 `simulation.backend: mujoco_multirotor`, with `simulation.mujoco_multirotor.airframe`
-set to one of the four names. The cascade controller gets its mass, inertia
+set to one of the five bundled names. The cascade controller gets its mass, inertia
 and bandwidths from the spec.
+
+## Showcase: AK Q5 Mk1 NMPC racing
+
+[`examples/showcase/quad_racing.py`](../examples/showcase/quad_racing.py) pairs the
+`fpv_quad_5in` MuJoCo multirotor plant with the **AK Q5 Mk1** (5" deadcat) CAD visual
+mesh bundle in `assets/meshes/dc5/` (via `examples/showcase/quad_visual.py`). It plans
+an A* gate and slalom route, compiles a periodic 3-lap piecewise 7th-order minimum-snap
+trajectory (`MinSnapTrajectory`), and flies it closed-loop with `NMPCController`
+(`NMPCGains` using `r_yaw_rate=0.03`, `q_yaw=100.0`, `max_tilt_deg=65.0`, `rate_max_z=6.0`)
+so the quad keeps its nose aligned along the racing line while diving and cornering.
+See [`examples/showcase/README.md`](../examples/showcase/README.md) to render
+`docs/showcase/quad_racing_loop.webp` or export 1080p MP4 clips.
+
+The same **AK Q5 Mk1** (`dc5`) CAD bundle also renders in the web configurator's
+3D Attitude view ([`web-configurator.md`](web-configurator.md)), where Quad X
+profiles load the `.msh` geometry directly over the default dark Modern interface.
 
 ## ROS
 
@@ -316,8 +332,8 @@ idles). `swarm_formation_node` reports on `/swarm/status`. Tests: `sim_py/tests/
   `velocity_loop_tau_s` per backend. Point mass uses 1/1.5 s; MuJoCo uses
   `1/velocity_kp` of the chosen airframe. Measured: the research hex with
   `mission_tracker:=mpc` finished the demo 0.01 m from the goal.
-- **Gazebo** models for these airframes are not generated yet (`lr_drone`
-  keeps its existing hand-made model).
+- **Gazebo** visuals exist as generated static models below (`lr_drone`
+  keeps its existing hand-made Gazebo model with full dynamics/sensors).
 - No hardware readiness is claimed.
 
 ## Gazebo visual

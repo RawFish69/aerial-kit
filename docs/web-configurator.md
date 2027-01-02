@@ -17,6 +17,10 @@ For a physical board:
 3. Close other applications using the serial port. Select **USB serial**, click **Connect via USB**, and choose the board in the browser's permission dialog.
 4. Confirm the board identity. Inspect attitude and sensor readings before editing parameters.
 
+### 3D CAD Attitude view
+
+The **Attitude** tab renders a Three.js 3D viewport alongside a primary-flight-display horizon and a 10 s trace chart. When `assets/meshes/` bundles are built (copied into `models/<bundle>/` by Vite), it loads the CAD `.msh` geometry for the active airframe — **AK Q5 Mk1** (`dc5`) for Quad X, **AK W2 Mk1** (`twin_1104`) for twin-wing, and **AK W1 Mk1** (`single_2205`) for single-wing — with motor-order prop spin and **Spin props** preview, falling back to procedural models if mesh assets are unavailable.
+
 The page requests a device only after you click Connect. It does not flash firmware automatically. A board in ROM DFU mode must first be flashed and booted into the firmware's USB console. Safari and Firefox users can explore the demo or use a supported browser for USB.
 
 ## Flash the AerialKit 2.4GHz LoRa Transceiver
@@ -60,7 +64,7 @@ and resynchronizes on `0xC8`.
 
 ## Design
 
-The default **Modern** theme takes one system from two references: Apple's
+The default **Modern** theme (dark by default, with a **Light** variant alongside **Classic** and **OG**) takes one system from two references: Apple's
 [Human Interface Guidelines](https://developer.apple.com/design/human-interface-guidelines)
 for look and hierarchy, and Material Design 3 for behaviour (window size
 classes as described for [Android](https://developer.android.com/develop/ui/compose/layouts/adaptive/use-window-size-classes),
