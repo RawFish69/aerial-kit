@@ -1,18 +1,18 @@
 :root,
 [data-theme='modern'] {
   --bg: #0e1116;
-  --surface: rgba(20, 24, 31, 0.88);
-  --surface-solid: #161b22;
-  --raised: rgba(34, 41, 52, 0.92);
-  --border: rgba(148, 163, 184, 0.2);
-  --border-strong: rgba(148, 163, 184, 0.38);
-  --ink: #eceef2;
-  --ink-soft: #b6c0ce;
-  --ink-faint: #8492a6;
+  --surface: rgba(15, 20, 28, 0.80);
+  --surface-solid: #141a24;
+  --raised: rgba(28, 35, 47, 0.86);
+  --border: rgba(148, 163, 184, 0.22);
+  --border-strong: rgba(148, 163, 184, 0.42);
+  --ink: #f1f5f9;
+  --ink-soft: #cbd5e1;
+  --ink-faint: #94a3b8;
   --accent: #38bdf8;
-  --accent-bg: rgba(56, 189, 248, 0.16);
+  --accent-bg: rgba(56, 189, 248, 0.18);
   --orange: #f97316;
-  --orange-bg: rgba(249, 115, 22, 0.18);
+  --orange-bg: rgba(249, 115, 22, 0.2);
   --ok: #34d399;
   --warn: #fbbf24;
   --danger: #f87171;
@@ -22,18 +22,18 @@
 
 [data-theme='light'] {
   --bg: #eef2f6;
-  --surface: rgba(255, 255, 255, 0.9);
+  --surface: rgba(255, 255, 255, 0.86);
   --surface-solid: #ffffff;
-  --raised: rgba(241, 245, 249, 0.94);
-  --border: rgba(15, 23, 42, 0.14);
-  --border-strong: rgba(15, 23, 42, 0.28);
-  --ink: #111827;
-  --ink-soft: #374151;
+  --raised: rgba(241, 245, 249, 0.92);
+  --border: rgba(15, 23, 42, 0.15);
+  --border-strong: rgba(15, 23, 42, 0.30);
+  --ink: #0f172a;
+  --ink-soft: #334155;
   --ink-faint: #64748b;
   --accent: #0284c7;
-  --accent-bg: rgba(2, 132, 199, 0.12);
+  --accent-bg: rgba(2, 132, 199, 0.14);
   --orange: #ea580c;
-  --orange-bg: rgba(234, 88, 12, 0.12);
+  --orange-bg: rgba(234, 88, 12, 0.14);
   --ok: #059669;
   --warn: #d97706;
   --danger: #dc2626;
@@ -72,21 +72,23 @@ body,
   height: 100%;
 }
 
-/* ---- Top Bar ------------------------------------------------------------ */
+/* ---- Slim Floating Top Bar ---------------------------------------------- */
 
 .topbar {
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
+  top: 10px;
+  left: 12px;
+  right: 12px;
   z-index: 20;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 12px;
+  padding: 6px 10px;
+  border-radius: 12px;
   background: var(--surface);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
   flex-wrap: wrap;
 }
 
@@ -94,29 +96,26 @@ body,
   display: flex;
   align-items: center;
   gap: 8px;
-  padding-right: 10px;
+  padding-right: 8px;
   border-right: 1px solid var(--border);
   font-weight: 700;
-  letter-spacing: 0.01em;
 }
 
 .topbar-brand img {
-  height: 22px;
+  height: 20px;
   width: auto;
 }
 
 .portal-link {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  padding: 4px 9px;
+  padding: 3px 8px;
   border-radius: 6px;
   border: 1px solid var(--border);
   color: var(--ink-soft);
   text-decoration: none;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
-  transition: background 0.15s, color 0.15s;
 }
 
 .portal-link:hover {
@@ -127,7 +126,7 @@ body,
 .topbar-group {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
 }
 
 .topbar-spacer {
@@ -136,7 +135,7 @@ body,
 
 .sim-select,
 .sim-btn {
-  height: 30px;
+  height: 28px;
   padding: 0 9px;
   border-radius: 7px;
   border: 1px solid var(--border);
@@ -149,7 +148,7 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  transition: border-color 0.15s, background 0.15s, color 0.15s;
+  transition: border-color 0.14s, background 0.14s, color 0.14s;
 }
 
 .sim-select:hover,
@@ -161,6 +160,7 @@ body,
   background: var(--accent-bg);
   border-color: var(--accent);
   color: var(--accent);
+  font-weight: 600;
 }
 
 .sim-btn.accent-solid {
@@ -170,13 +170,20 @@ body,
   font-weight: 600;
 }
 
+.sim-btn.ok-solid {
+  background: var(--ok);
+  border-color: var(--ok);
+  color: #06281e;
+  font-weight: 700;
+}
+
 .sim-btn.danger {
   border-color: rgba(248, 113, 113, 0.45);
   color: var(--danger);
 }
 
 .sim-btn.sm {
-  height: 26px;
+  height: 25px;
   padding: 0 8px;
   font-size: 11.5px;
 }
@@ -198,13 +205,135 @@ body,
   border-right: none;
 }
 
-/* ---- Right Control Drawer ----------------------------------------------- */
+/* ---- Floating Path Designer Ribbon -------------------------------------- */
+
+.planner-ribbon {
+  position: absolute;
+  top: 58px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 19;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--surface);
+  backdrop-filter: blur(14px);
+  border: 1px solid var(--accent);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  flex-wrap: wrap;
+}
+
+/* ---- Floating Bottom Controller Dock ------------------------------------ */
+
+.floating-dock {
+  position: absolute;
+  left: 12px;
+  bottom: 48px;
+  z-index: 17;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: auto;
+  max-width: calc(100vw - 24px);
+}
+
+.dock-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 5px 8px;
+  border-radius: 10px;
+  background: var(--surface);
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--border);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.25);
+}
+
+.dock-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--ink-faint);
+  padding: 0 4px;
+}
+
+/* ---- Manual Dual-Stick Overlay ------------------------------------------ */
+
+.sticks-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 108px;
+  z-index: 14;
+  display: flex;
+  justify-content: space-between;
+  padding: 0 28px;
+  pointer-events: none;
+}
+
+.stick-pad {
+  width: 96px;
+  height: 96px;
+  border-radius: 50%;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  position: relative;
+  backdrop-filter: blur(6px);
+}
+
+.stick-cross-h,
+.stick-cross-v {
+  position: absolute;
+  background: var(--border);
+}
+
+.stick-cross-h {
+  left: 10px;
+  right: 10px;
+  top: 50%;
+  height: 1px;
+}
+
+.stick-cross-v {
+  top: 10px;
+  bottom: 10px;
+  left: 50%;
+  width: 1px;
+}
+
+.stick-dot {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--orange);
+  border: 2px solid #fff;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+.stick-caption {
+  position: absolute;
+  bottom: -18px;
+  left: 0;
+  right: 0;
+  text-align: center;
+  font-size: 10px;
+  font-family: var(--mono);
+  color: var(--ink-soft);
+}
+
+/* ---- Right Control Drawer (Collapsed by default) ------------------------ */
 
 .drawer {
   position: absolute;
-  top: 52px;
-  right: 10px;
-  bottom: 54px;
+  top: 58px;
+  right: 12px;
+  bottom: 48px;
   width: 304px;
   z-index: 18;
   display: flex;
@@ -214,7 +343,7 @@ body,
   border: 1px solid var(--border);
   border-radius: 12px;
   overflow: hidden;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
 }
 
 .drawer-tabs {
@@ -225,11 +354,11 @@ body,
 }
 
 .drawer-tab {
-  padding: 9px 4px;
+  padding: 8px 4px;
   border: none;
   background: transparent;
   color: var(--ink-soft);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 600;
   cursor: pointer;
   border-bottom: 2px solid transparent;
@@ -244,10 +373,10 @@ body,
 .drawer-body {
   flex: 1;
   overflow-y: auto;
-  padding: 12px;
+  padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .section-card {
@@ -257,11 +386,11 @@ body,
   padding: 10px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .section-title {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -274,7 +403,7 @@ body,
 .slider-row {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
 }
 
 .slider-head {
@@ -311,16 +440,11 @@ input[type='range'] {
   cursor: pointer;
 }
 
-.chip-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-}
-
+.chip-grid,
 .btn-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
 }
 
 /* ---- HUD & FPV OSD ------------------------------------------------------ */
@@ -339,30 +463,12 @@ input[type='range'] {
   height: 100%;
 }
 
-.banner-center {
-  position: absolute;
-  bottom: 56px;
-  left: 50%;
-  transform: translateX(-50%);
-  pointer-events: auto;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 7px 14px;
-  border-radius: 999px;
-  background: var(--surface);
-  backdrop-filter: blur(10px);
-  border: 1px solid var(--border-strong);
-  font-size: 12px;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
-}
-
 .camera-hint {
   position: absolute;
   left: 12px;
   top: 58px;
-  padding: 4px 10px;
-  border-radius: 6px;
+  padding: 5px 10px;
+  border-radius: 8px;
   background: var(--surface);
   border: 1px solid var(--border);
   color: var(--ink-soft);
@@ -381,27 +487,27 @@ input[type='range'] {
   font-weight: 700;
   font-family: var(--mono);
   letter-spacing: 0.06em;
-  background: rgba(220, 38, 38, 0.88);
+  background: rgba(220, 38, 38, 0.9);
   color: #fff;
   box-shadow: 0 4px 16px rgba(220, 38, 38, 0.35);
 }
 
 .telemetry-bar {
   position: absolute;
-  left: 10px;
-  right: 10px;
+  left: 12px;
+  right: 12px;
   bottom: 8px;
   z-index: 16;
   display: flex;
   align-items: center;
   gap: 14px;
-  padding: 6px 14px;
+  padding: 5px 14px;
   border-radius: 10px;
   background: var(--surface);
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(12px);
   border: 1px solid var(--border);
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 11.5px;
   flex-wrap: wrap;
 }
 
@@ -413,7 +519,7 @@ input[type='range'] {
 
 .telem-label {
   color: var(--ink-faint);
-  font-size: 10.5px;
+  font-size: 10px;
   text-transform: uppercase;
 }
 
@@ -436,7 +542,7 @@ input[type='range'] {
 
 .toast {
   position: absolute;
-  top: 58px;
+  top: 104px;
   left: 50%;
   transform: translateX(-50%);
   z-index: 40;
@@ -518,12 +624,12 @@ input[type='range'] {
   border: 1px solid var(--border-strong);
   background: var(--surface-solid);
   font-family: var(--mono);
-  font-size: 11px;
+  font-size: 10.5px;
 }
 
 @media (max-width: 780px) {
   .drawer {
-    width: calc(100vw - 20px);
+    width: calc(100vw - 24px);
     max-height: 55vh;
     top: auto;
   }

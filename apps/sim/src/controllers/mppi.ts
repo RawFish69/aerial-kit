@@ -8,7 +8,7 @@ import {
   yawOfQuat,
   type Vec3,
 } from '../math/vec3';
-import type { FlatReference, Obstacle } from '../planner/types';
+import { obstacleSdf, type FlatReference } from '../planner/types';
 import { attitudeError, limitTilt, rotationFromThrustAndYaw } from './cascade';
 import type { ControllerContext, ControllerOutput, FlightController, GainDef } from './types';
 
@@ -24,12 +24,9 @@ const MPPI_GAINS: readonly GainDef[] = [
   { key: 'max_accel', label: 'Max Accel', unit: 'm/s²', min: 4, max: 24, step: 0.5, defaultValue: 14, description: 'Box bound on sampled accelerations' },
 ];
 
-/** Signed distance to a vertical cylinder obstacle (negative inside). */
-function cylinderSdf(x: number, y: number, z: number, obs: Obstacle): number {
-  const dh = Math.hypot(x - obs.centerXy[0], y - obs.centerXy[1]) - obs.radius;
-  const dv = Math.max(obs.zMin - z, z - obs.zMax);
-  const out = Math.hypot(Math.max(dh, 0), Math.max(dv, 0));
-  return out + Math.min(Math.max(dh, dv), 0);
+/** Signed distance to any scene obstacle (building box, tower/pylon cylinder). */
+function evalObsSdf(x: number, y: number, z: number, obs: Parameters<typeof obstacleSdf>[3]): number {
+  return obstacleSdf(x, y, z, obs);
 }
 
 /**
@@ -199,10 +196,10 @@ export class MPPIController implements FlightController {
             cost += 120 * pen * pen;
           }
 
-          // Cylinder obstacle SDF penalties
+          // Exact box + cylinder obstacle SDF penalties (hangars, towers, pylons)
           if (obsWeight > 0 && obstacles.length > 0) {
             for (let oi = 0; oi < obstacles.length; oi++) {
-              const d = cylinderSdf(px, py, pz, obstacles[oi]!);
+              const d = evalObsSdf(px, py, pz, obstacles[oi]!);
               if (d < obsMargin) {
                 const pen = obsMargin - d;
                 cost += obsWeight * pen * pen;

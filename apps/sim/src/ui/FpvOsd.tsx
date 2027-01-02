@@ -1,14 +1,22 @@
 import type { AirframeSpec } from '../airframes/specs';
+import type { ControllerId, FlightController, StickInput } from '../controllers/types';
 import { hudAngles, RAD2DEG } from '../math/vec3';
 import type { SimState } from '../physics/types';
-import type { CameraMode } from '../render/SimViewport';
+import type { CameraMode, EditTool } from '../render/SimViewport';
 
 interface Props {
   state: SimState;
   spec: AirframeSpec;
   cameraMode: CameraMode;
-  controllerName: string;
-  isManual: boolean;
+  controllers: readonly FlightController[];
+  activeController: FlightController;
+  onSelectController: (id: ControllerId) => void;
+  editTool: EditTool;
+  onToggleFlyToTool: () => void;
+  onDisturbFlip: () => void;
+  onRunBenchmark: () => void;
+  onSaveGhost: () => void;
+  onOpenTuner: () => void;
   trackErrorM: number;
   aglM: number;
   solveMs: number;
@@ -17,9 +25,8 @@ interface Props {
   gatesPassed: number;
   totalGates: number;
   gamepadName: string | null;
-  showDemoBanner: boolean;
   ghostLabel: string | null;
-  onTakeControl: () => void;
+  liveSticks: StickInput;
   onReset: () => void;
 }
 
@@ -27,8 +34,15 @@ export function FpvOsd({
   state,
   spec,
   cameraMode,
-  controllerName,
-  isManual,
+  controllers,
+  activeController,
+  onSelectController,
+  editTool,
+  onToggleFlyToTool,
+  onDisturbFlip,
+  onRunBenchmark,
+  onSaveGhost,
+  onOpenTuner,
   trackErrorM,
   aglM,
   solveMs,
@@ -37,9 +51,8 @@ export function FpvOsd({
   gatesPassed,
   totalGates,
   gamepadName,
-  showDemoBanner,
   ghostLabel,
-  onTakeControl,
+  liveSticks,
   onReset,
 }: Props) {
   const { roll, pitch, yaw } = hudAngles(state.quat, spec.frame);
@@ -51,14 +64,17 @@ export function FpvOsd({
     (state.motorOutputs.reduce((a, b) => a + b, 0) / Math.max(1, state.motorOutputs.length)) * 100,
   );
 
+  const isManual = activeController.isManual;
+  const visibleControllers = controllers.filter((c) => c.isManual === isManual);
+
   return (
     <div className="hud-layer">
-      {/* FPV artificial horizon reticle */}
+      {/* FPV cockpit horizon reticle */}
       {cameraMode === 'fpv' && (
         <svg className="osd-svg" viewBox="0 0 1000 600" preserveAspectRatio="xMidYMid slice">
           <g transform={`translate(500 300) rotate(${(-rollDeg).toFixed(1)}) translate(0 ${(pitchDeg * 4.5).toFixed(1)})`}>
-            <line x1={-130} y1={0} x2={-36} y2={0} stroke="rgba(255,255,255,0.72)" strokeWidth={2} />
-            <line x1={36} y1={0} x2={130} y2={0} stroke="rgba(255,255,255,0.72)" strokeWidth={2} />
+            <line x1={-130} y1={0} x2={-36} y2={0} stroke="rgba(255,255,255,0.78)" strokeWidth={2} />
+            <line x1={36} y1={0} x2={130} y2={0} stroke="rgba(255,255,255,0.78)" strokeWidth={2} />
             {[-20, -10, 10, 20].map((deg) => (
               <g key={deg} transform={`translate(0 ${-deg * 4.5})`}>
                 <line
@@ -66,7 +82,7 @@ export function FpvOsd({
                   y1={0}
                   x2={-22}
                   y2={0}
-                  stroke="rgba(255,255,255,0.45)"
+                  stroke="rgba(255,255,255,0.48)"
                   strokeWidth={1.4}
                   strokeDasharray={deg < 0 ? '4 4' : undefined}
                 />
@@ -75,14 +91,13 @@ export function FpvOsd({
                   y1={0}
                   x2={55}
                   y2={0}
-                  stroke="rgba(255,255,255,0.45)"
+                  stroke="rgba(255,255,255,0.48)"
                   strokeWidth={1.4}
                   strokeDasharray={deg < 0 ? '4 4' : undefined}
                 />
               </g>
             ))}
           </g>
-          {/* Fixed center boresight */}
           <path
             d="M 484 300 L 494 300 L 500 306 L 506 300 L 516 300"
             fill="none"
@@ -93,7 +108,14 @@ export function FpvOsd({
         </svg>
       )}
 
-      {/* Stall or Crash warnings */}
+      {/* Subtle interaction hint in top-left */}
+      {cameraMode !== 'fpv' && (
+        <div className="camera-hint">
+          Drag: Orbit · Scroll: Zoom · <strong>Right-Click anywhere: Fly Here (A*)</strong> · Dbl-Click: Recenter
+        </div>
+      )}
+
+      {/* Crash / Stall warnings */}
       {state.crashed && (
         <div className="alert-banner" style={{ pointerEvents: 'auto', display: 'flex', gap: 10, alignItems: 'center' }}>
           <span>IMPACT DETECTED</span>
@@ -106,30 +128,81 @@ export function FpvOsd({
         <div className="alert-banner">STALL WARNING — LOWER NOSE / ADD THROTTLE</div>
       )}
 
-      {/* Autopilot Demo Onboarding Pill */}
-      {showDemoBanner && !isManual && (
-        <div className="banner-center">
-          <span>
-            <strong>Autopilot Live</strong> ({controllerName}) — move <span className="kbd">WASD</span> / <span className="kbd">Arrows</span> or connect a controller to fly
-          </span>
-          <button className="sim-btn sm accent-solid" onClick={onTakeControl}>
-            Take Control
+      {/* Live dual-stick feedback overlay in Manual Fly mode */}
+      {isManual && (
+        <div className="sticks-overlay">
+          <div className="stick-pad">
+            <div className="stick-cross-h" />
+            <div className="stick-cross-v" />
+            <div
+              className="stick-dot"
+              style={{
+                left: `${50 + liveSticks.yaw * 38}%`,
+                top: `${88 - liveSticks.throttle * 76}%`,
+              }}
+            />
+            <div className="stick-caption">THR / YAW (WASD)</div>
+          </div>
+          <div className="stick-pad">
+            <div className="stick-cross-h" />
+            <div className="stick-cross-v" />
+            <div
+              className="stick-dot"
+              style={{
+                left: `${50 + liveSticks.roll * 38}%`,
+                top: `${50 - liveSticks.pitch * 38}%`,
+              }}
+            />
+            <div className="stick-caption">PITCH / ROLL (Arrows)</div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Bottom-Left 1-Click Controller & Action Dock */}
+      <div className="floating-dock">
+        <div className="dock-row">
+          <span className="dock-label">{isManual ? 'Pilot Mode' : 'Controller'}</span>
+          {visibleControllers.map((c) => (
+            <button
+              key={c.id}
+              className={`sim-btn sm ${c.id === activeController.id ? 'active' : ''}`}
+              title={c.summary}
+              onClick={() => onSelectController(c.id)}
+            >
+              {c.shortName}
+            </button>
+          ))}
+          <button
+            className={`sim-btn sm ${editTool === 'fly_to' ? 'ok-solid' : ''}`}
+            onClick={onToggleFlyToTool}
+            title="Click anywhere on the 600m map to route there avoiding all obstacles"
+          >
+            {editTool === 'fly_to' ? 'Click Map Target…' : 'Fly To Point'}
+          </button>
+          <button
+            className="sim-btn sm"
+            onClick={onDisturbFlip}
+            title="Apply a sudden roll disturbance to test controller recovery"
+          >
+            {spec.kind === 'multirotor' ? 'Tip 130°' : 'Upset 75°'}
+          </button>
+          <button className="sim-btn sm" onClick={onRunBenchmark} title="Benchmark all controllers on this path">
+            Benchmark
+          </button>
+          <button className="sim-btn sm" onClick={onSaveGhost} title="Save current flight as translucent ghost">
+            Save Ghost
+          </button>
+          <button className="sim-btn sm" onClick={onOpenTuner} title="Adjust controller gains & wind">
+            Tune…
           </button>
         </div>
-      )}
+      </div>
 
-      {/* Subtle camera & control hint */}
-      {cameraMode !== 'fpv' && (
-        <div className="camera-hint">
-          Drag: Orbit · Scroll: Zoom · Dbl-Click: Recenter
-        </div>
-      )}
-
-      {/* Compact Bottom Telemetry Bar */}
+      {/* Slim Bottom Telemetry Strip */}
       <div className="telemetry-bar">
         <div className="telem-item">
           <span className="telem-label">Mode</span>
-          <span className={`telem-val ${isManual ? 'warn' : 'ok'}`}>{controllerName}</span>
+          <span className={`telem-val ${isManual ? 'warn' : 'ok'}`}>{activeController.shortName}</span>
         </div>
         <div className="telem-item">
           <span className="telem-label">{spec.kind === 'fixed_wing' ? 'IAS' : 'SPD'}</span>
@@ -138,6 +211,12 @@ export function FpvOsd({
         <div className="telem-item">
           <span className="telem-label">AGL</span>
           <span className="telem-val">{aglM.toFixed(1)} m</span>
+        </div>
+        <div className="telem-item">
+          <span className="telem-label">POS</span>
+          <span className="telem-val">
+            {Math.round(state.position[0])}, {Math.round(state.position[1])} m
+          </span>
         </div>
         <div className="telem-item">
           <span className="telem-label">HDG</span>
@@ -161,7 +240,7 @@ export function FpvOsd({
         )}
         {!isManual && (
           <div className="telem-item">
-            <span className="telem-label">Track Err</span>
+            <span className="telem-label">Err</span>
             <span className="telem-val">{trackErrorM.toFixed(2)} m</span>
           </div>
         )}

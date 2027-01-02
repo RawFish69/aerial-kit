@@ -7,13 +7,13 @@ export interface SharePayload {
   vehicle: VehicleId;
   controller: ControllerId;
   gains: GainValues;
-  scene: 'race_arena' | 'alpine_valley';
+  scene: 'open_world';
   closedLoop: boolean;
   useAStar: boolean;
   vMax: number;
   aMax: number;
   waypoints: [number, number, number][];
-  obstacles: [number, number, number][]; // [x, y, radius]
+  obstacles: [number, number, number][];
 }
 
 function toBase64Url(text: string): string {
@@ -42,12 +42,13 @@ export function encodeShareHash(
   for (const [k, val] of Object.entries(gains)) {
     compactGains[k] = Number(val.toFixed(3));
   }
+  const cylObs = mission.obstacles.filter((o) => o.kind === 'cylinder');
   const payload: SharePayload = {
     v: 1,
     vehicle,
     controller,
     gains: compactGains,
-    scene: mission.scene,
+    scene: 'open_world',
     closedLoop: mission.closedLoop,
     useAStar: mission.useAStar,
     vMax: Number(mission.vMax.toFixed(1)),
@@ -57,7 +58,7 @@ export function encodeShareHash(
       Number(w.position[1].toFixed(1)),
       Number(w.position[2].toFixed(1)),
     ]),
-    obstacles: mission.obstacles.map((o) => [
+    obstacles: cylObs.map((o) => [
       Number(o.centerXy[0].toFixed(1)),
       Number(o.centerXy[1].toFixed(1)),
       Number(o.radius.toFixed(2)),
@@ -80,7 +81,7 @@ export function decodeShareHash(hash: string): SharePayload | null {
       vehicle: parsed.vehicle,
       controller: parsed.controller,
       gains: parsed.gains ?? {},
-      scene: parsed.scene === 'alpine_valley' ? 'alpine_valley' : 'race_arena',
+      scene: 'open_world',
       closedLoop: Boolean(parsed.closedLoop),
       useAStar: Boolean(parsed.useAStar),
       vMax: Number(parsed.vMax ?? 10),

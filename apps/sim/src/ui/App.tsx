@@ -32,20 +32,25 @@ import { v3Norm, v3Sub, type Vec3 } from '../math/vec3';
 import { FixedWingPlant } from '../physics/fixedWing';
 import { MultirotorPlant } from '../physics/multirotor';
 import { DEFAULT_REALISM, type RealismConfig, type SimState } from '../physics/types';
-import { routeWaypointsAStar } from '../planner/astar';
+import { planSegmentAStar, routeWaypointsAStar } from '../planner/astar';
 import { runControllerBenchmark, type BenchmarkRow } from '../planner/benchmark';
 import { MinSnapTrajectory } from '../planner/minSnap';
 import { cloneMission, defaultMissionForVehicle, PRESET_MISSIONS } from '../planner/presets';
 import type { MissionPlan } from '../planner/types';
 import { SimViewport, type CameraMode, type EditTool } from '../render/SimViewport';
-import { terrainHeightAt, type SceneId } from '../render/terrain';
+import {
+  STATIC_WORLD_OBSTACLES,
+  terrainHeightAt,
+  WORLD_ZONES,
+  type WorldLandmarkZone,
+} from '../render/terrain';
 import { GhostRecorder } from '../state/ghost';
 import { decodeShareHash, encodeShareHash } from '../state/shareUrl';
 import { BenchmarkModal } from './BenchmarkModal';
 import { ControlDrawer } from './ControlDrawer';
 import { FpvOsd } from './FpvOsd';
 import type { ScopePoint } from './MiniScope';
-import { TopBar } from './TopBar';
+import { TopBar, type AppMode } from './TopBar';
 
 const THEME_KEY = 'aerialkit.theme';
 const SUBSTEP_DT = 0.0025; // 400 Hz physics
@@ -76,7 +81,7 @@ function loadInitialState() {
       mission = {
         id: 'shared_custom',
         name: 'Shared Custom Course',
-        scene: shared.scene,
+        scene: 'open_world',
         closedLoop: shared.closedLoop,
         useAStar: shared.useAStar,
         vMax: shared.vMax,
@@ -87,8 +92,8 @@ function loadInitialState() {
           kind: 'cylinder',
           centerXy: [o[0], o[1]],
           radius: o[2],
-          zMin: 0,
-          zMax: 9,
+          zMin: 2.0,
+          zMax: 12.0,
           label: `Pylon ${i + 1}`,
         })),
         gates: [],
@@ -108,8 +113,10 @@ export function App() {
   const [mission, setMission] = useState<MissionPlan>(init.mission);
   const [selectedWaypointId, setSelectedWaypointId] = useState<string | null>(null);
   const [editTool, setEditTool] = useState<EditTool>('none');
-  const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(true);
+  const [cameraMode, setCameraMode] = useState<CameraMode>('follow');
+  // Collapsed by default so 95% of the viewport is the 600 m sunlit world!
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [plannerBarOpen, setPlannerBarOpen] = useState<boolean>(false);
   const [showXRay, setShowXRay] = useState<boolean>(false);
   const [showControllerDebug, setShowControllerDebug] = useState<boolean>(true);
   const [showGhost, setShowGhost] = useState<boolean>(true);
@@ -118,12 +125,10 @@ export function App() {
   const [realism, setRealism] = useState<RealismConfig>(DEFAULT_REALISM);
   const [simSpeed, setSimSpeed] = useState<number>(1.0);
   const [paused, setPaused] = useState<boolean>(false);
-  const [showDemoBanner, setShowDemoBanner] = useState<boolean>(true);
   const [toast, setToast] = useState<string | null>(null);
   const [benchmarkRows, setBenchmarkRows] = useState<BenchmarkRow[] | null>(null);
   const [gamepadConfig, setGamepadConfig] = useState<GamepadConfig>(loadGamepadConfig);
 
-  // Live HUD snapshot (throttled ~18 Hz for React smoothness)
   const [hudState, setHudState] = useState<SimState>(() => {
     const spec = AIRFRAMES[init.vehicleId];
     return spec.kind === 'multirotor'
@@ -132,7 +137,7 @@ export function App() {
   });
   const [hudMeta, setHudMeta] = useState({
     trackErrorM: 0,
-    aglM: 2,
+    aglM: 3,
     solveMs: 0,
     lapTimeS: 0,
     bestLapS: null as number | null,
@@ -146,23 +151,52 @@ export function App() {
   const activeControllerMeta = CONTROLLER_CATALOG[controllerId];
   const availableControllers = useMemo(() => controllersForKind(spec.kind), [spec.kind]);
 
-  // Compile A* + Minimum-Snap trajectory whenever mission changes
-  const trajectory = useMemo(() => {
+  const appMode: AppMode = plannerBarOpen
+    ? 'planner'
+    : activeControllerMeta.isManual
+      ? 'manual'
+      : 'autopilot';
+
+  const allObstacles = useMemo(
+    () => [...STATIC_WORLD_OBSTACLES, ...mission.obstacles],
+    [mission.obstacles],
+  );
+
+  // Compile A* + Minimum-Snap trajectory for mission waypoints (used when not in live click-to-fly override)
+  const missionTrajectory = useMemo(() => {
+    const terrainFn = (x: number, y: number) => terrainHeightAt('open_world', x, y);
+    const minAgl = spec.kind === 'fixed_wing' ? 10.0 : 2.8;
+    const clearance = spec.kind === 'fixed_wing' ? 4.5 : 1.7;
     const routed = routeWaypointsAStar(
       mission.waypoints.map((w) => w.position),
-      mission.obstacles,
+      allObstacles,
       mission.closedLoop,
       mission.useAStar,
-      1.15,
+      clearance,
+      terrainFn,
+      minAgl,
     );
     return MinSnapTrajectory.build(
       routed,
       { vMax: mission.vMax, aMax: mission.aMax },
       mission.closedLoop,
+      {
+        endLoiterRadiusM: !mission.closedLoop && spec.kind === 'fixed_wing' ? 28 : 0,
+        endLoiterSpeedMps: spec.kind === 'fixed_wing' ? (spec as FixedWingSpec).envelope.cruiseAirspeedMps : 0,
+      },
     );
-  }, [mission]);
+  }, [mission, allObstacles, spec]);
 
-  // Refs for the 60fps animation / 400Hz physics loop
+  // Live active trajectory (either missionTrajectory OR an instant click-to-fly dynamic route)
+  const [activeTrajectory, setActiveTrajectory] = useState<MinSnapTrajectory>(missionTrajectory);
+  const trajStartTRef = useRef<number>(0);
+
+  // Sync missionTrajectory whenever user changes mission presets or edits waypoints
+  useEffect(() => {
+    setActiveTrajectory(missionTrajectory);
+    trajStartTRef.current = 0;
+  }, [missionTrajectory]);
+
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<SimViewport | null>(null);
   const plantRef = useRef<MultirotorPlant | FixedWingPlant>(
@@ -180,7 +214,8 @@ export function App() {
     controllerId,
     gains: gainsMap[controllerId],
     mission,
-    trajectory,
+    allObstacles,
+    trajectory: activeTrajectory,
     realism,
     simSpeed,
     paused,
@@ -199,12 +234,12 @@ export function App() {
     gamepadName: null as string | null,
   });
 
-  // Keep refs synchronized with latest React state
   stateRefs.current.spec = spec;
   stateRefs.current.controllerId = controllerId;
   stateRefs.current.gains = gainsMap[controllerId];
   stateRefs.current.mission = mission;
-  stateRefs.current.trajectory = trajectory;
+  stateRefs.current.allObstacles = allObstacles;
+  stateRefs.current.trajectory = activeTrajectory;
   stateRefs.current.realism = realism;
   stateRefs.current.simSpeed = simSpeed;
   stateRefs.current.paused = paused;
@@ -217,35 +252,35 @@ export function App() {
     setToast(msg);
     window.setTimeout(() => {
       setToast((cur) => (cur === msg ? null : cur));
-    }, 2400);
+    }, 2800);
   }, []);
 
-  // Theme sync with Configurator via `aerialkit.theme`
   useEffect(() => {
     document.documentElement.dataset.theme = darkMode ? 'modern' : 'light';
     document.documentElement.style.colorScheme = darkMode ? 'dark' : 'light';
     try {
       localStorage.setItem(THEME_KEY, darkMode ? 'modern' : 'light');
     } catch {
-      // Ignore storage errors
+      // Ignore
     }
     viewportRef.current?.setDarkMode(darkMode);
   }, [darkMode]);
 
   const resetVehiclePose = useCallback(
     (targetSpec: typeof spec, traj: MinSnapTrajectory, targetMission: MissionPlan) => {
-      const startRef = traj.flatReference(0, true);
-      const groundH = terrainHeightAt(targetMission.scene, startRef.position[0], startRef.position[1]);
+      // Start slightly ahead of WP 0 on race circuits so Gate 1 isn't clipping the camera lens!
+      const tOffset = targetMission.closedLoop && targetMission.gates.length > 0 ? 0.45 : 0;
+      const startRef = traj.flatReference(tOffset, true);
+      const groundH = terrainHeightAt('open_world', startRef.position[0], startRef.position[1]);
       const startPos: Vec3 = [
         startRef.position[0],
         startRef.position[1],
-        Math.max(groundH + (targetSpec.kind === 'fixed_wing' ? 14 : 2.2), startRef.position[2]),
+        Math.max(groundH + (targetSpec.kind === 'fixed_wing' ? 12 : 2.5), startRef.position[2]),
       ];
       const yaw = startRef.yaw ?? 0;
 
       if (targetSpec.kind === 'multirotor') {
         const plant = new MultirotorPlant(targetSpec as MultirotorSpec);
-        // Start closed-loop flights moving smoothly at initial trajectory velocity
         const initVel: Vec3 = targetMission.closedLoop ? startRef.velocity : [0, 0, 0];
         plant.reset(startPos, yaw, initVel);
         plantRef.current = plant;
@@ -257,19 +292,76 @@ export function App() {
         plantRef.current = plant;
       }
 
+      trajStartTRef.current = -tOffset;
       controllerRef.current.reset();
       keyboardRef.current.resetThrottle(targetSpec.kind === 'fixed_wing');
       ghostRef.current.startNewRun();
       viewportRef.current?.clearTrail();
       viewportRef.current?.snapCamera();
-      stateRefs.current.nextGateIdx = 0;
+      stateRefs.current.nextGateIdx = targetMission.gates.length > 1 ? 1 : 0;
       stateRefs.current.lapStartT = 0;
       stateRefs.current.lastDebug = undefined;
       if (targetMission.gates.length > 0) {
-        viewportRef.current?.setActiveGate(targetMission.gates[0]!.id);
+        viewportRef.current?.setActiveGate(targetMission.gates[stateRefs.current.nextGateIdx]!.id);
       }
     },
     [],
+  );
+
+  /**
+   * Core open-world feature: Right-click (or click in Fly-To mode) ANYWHERE on the 600 m map ->
+   * runs 3D terrain + obstacle A* from the aircraft's live pose to that target, compiles a
+   * smooth velocity-matched MinSnap path, drops the 3D Goal Beacon, and flies there immediately!
+   */
+  const handleFlyToPoint = useCallback(
+    (targetEnu: Vec3) => {
+      const refs = stateRefs.current;
+      const curState = plantRef.current.getState();
+      const curSpec = refs.spec;
+      const terrainFn = (x: number, y: number) => terrainHeightAt('open_world', x, y);
+      const clearance = curSpec.kind === 'fixed_wing' ? 4.5 : 1.9;
+      const minAgl = curSpec.kind === 'fixed_wing' ? 11.0 : 3.2;
+
+      const routed = planSegmentAStar(
+        curState.position,
+        targetEnu,
+        refs.allObstacles,
+        clearance,
+        undefined,
+        terrainFn,
+        minAgl,
+      );
+
+      const vMax = curSpec.kind === 'fixed_wing' ? (curSpec as FixedWingSpec).envelope.cruiseAirspeedMps : Math.max(10, refs.mission.vMax);
+      const aMax = curSpec.kind === 'fixed_wing' ? 11.0 : Math.max(10, refs.mission.aMax);
+      const dynTraj = MinSnapTrajectory.build(routed, { vMax, aMax }, false, {
+        startVel: curState.velocity,
+        endLoiterRadiusM: curSpec.kind === 'fixed_wing' ? 28 : 0,
+        endLoiterSpeedMps: vMax,
+      });
+
+      trajStartTRef.current = curState.t;
+      setActiveTrajectory(dynTraj);
+      stateRefs.current.trajectory = dynTraj;
+      viewportRef.current?.setGoalBeacon(targetEnu);
+      viewportRef.current?.setPlannedPolyline(dynTraj.samplePolyline(180));
+
+      // Automatically engage autopilot if currently in Manual mode
+      if (CONTROLLER_CATALOG[refs.controllerId].isManual) {
+        const autoId = refs.lastAutoControllerId;
+        controllerRef.current = createControllerInstance(autoId);
+        setControllerId(autoId);
+      } else {
+        controllerRef.current.reset();
+      }
+
+      const dist = Math.round(v3Norm(v3Sub(targetEnu, curState.position)));
+      const turns = Math.max(0, routed.length - 2);
+      showToast(
+        `A* routed ${dist} m (${turns > 0 ? `avoiding ${turns} turn(s)` : 'clear line'}) — flying to beacon!`,
+      );
+    },
+    [showToast],
   );
 
   // Initialize Three.js viewport once
@@ -277,11 +369,13 @@ export function App() {
     const host = canvasHostRef.current;
     if (!host) return;
     const vp = new SimViewport(host, {
+      onFlyToPoint: handleFlyToPoint,
       onAddWaypoint: (posEnu) => {
         setMission((prev) => ({
           ...prev,
           id: 'custom',
-          name: 'Custom Mission',
+          name: 'Custom Open-World Path',
+          goalBeacon: null,
           waypoints: [...prev.waypoints, { id: `wp-${Date.now()}`, position: posEnu }],
         }));
       },
@@ -289,16 +383,16 @@ export function App() {
         setMission((prev) => ({
           ...prev,
           id: 'custom',
-          name: 'Custom Mission',
+          name: 'Custom Open-World Path',
           obstacles: [
             ...prev.obstacles,
             {
               id: `pylon-${Date.now()}`,
               kind: 'cylinder',
               centerXy,
-              radius: 1.0,
-              zMin: 0,
-              zMax: 9,
+              radius: 1.1,
+              zMin: terrainHeightAt('open_world', centerXy[0], centerXy[1]),
+              zMax: terrainHeightAt('open_world', centerXy[0], centerXy[1]) + 11,
               label: `Pylon ${prev.obstacles.length + 1}`,
             },
           ],
@@ -308,7 +402,7 @@ export function App() {
         setMission((prev) => ({
           ...prev,
           id: 'custom',
-          name: 'Custom Mission',
+          name: 'Custom Open-World Path',
           waypoints: prev.waypoints.map((w) => (w.id === id ? { ...w, position: posEnu } : w)),
         }));
       },
@@ -327,37 +421,37 @@ export function App() {
       audioRef.current.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [handleFlyToPoint]);
 
-  // Load 3D vehicle visual & reset plant when vehicle changes
+  // Load 3D vehicle visual & reset pose when vehicle changes
   useEffect(() => {
     const vp = viewportRef.current;
     if (vp) {
       void vp.setVehicle(spec, import.meta.env.BASE_URL);
+      vp.setGoalBeacon(null);
     }
     resetVehiclePose(spec, stateRefs.current.trajectory, stateRefs.current.mission);
   }, [spec, resetVehiclePose]);
 
-  // Rebuild environment when scene or gates change
+  // Rebuild environment when gates or theme change
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return;
-    vp.setSceneEnvironment(mission.scene, mission.gates);
+    vp.setSceneEnvironment('open_world', mission.gates);
     if (mission.gates.length > 0) {
       vp.setActiveGate(mission.gates[0]!.id);
     }
-  }, [mission.scene, mission.gates, darkMode]);
+  }, [mission.gates, darkMode]);
 
-  // Update planned trajectory curve & interactive markers live
+  // Update planned 3D tube & interactive markers live
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp) return;
-    const emphasize = cameraMode === 'plan' || editTool !== 'none';
-    vp.setPlannedPolyline(trajectory.samplePolyline(180));
+    const emphasize = plannerBarOpen || cameraMode === 'map' || (editTool !== 'none' && editTool !== 'fly_to');
+    vp.setPlannedPolyline(activeTrajectory.samplePolyline(180));
     vp.setMissionMarkers(mission.waypoints, mission.obstacles, selectedWaypointId, emphasize);
-  }, [trajectory, mission.waypoints, mission.obstacles, selectedWaypointId, cameraMode, editTool]);
+  }, [activeTrajectory, mission.waypoints, mission.obstacles, selectedWaypointId, plannerBarOpen, cameraMode, editTool]);
 
-  // Sync camera mode & edit tool into viewport
   useEffect(() => {
     viewportRef.current?.setCameraMode(cameraMode, plantRef.current.getState().position);
   }, [cameraMode]);
@@ -366,9 +460,7 @@ export function App() {
     viewportRef.current?.setEditTool(editTool);
   }, [editTool]);
 
-  // Switch active controller instance cleanly without resetting flight
   const handleSelectController = useCallback((id: ControllerId) => {
-    // Auto-save previous autonomous run as a ghost if it ran >3s
     const prevCtrl = CONTROLLER_CATALOG[stateRefs.current.controllerId];
     if (!prevCtrl.isManual && plantRef.current.getState().t > 3.0) {
       const g = ghostRef.current.commitAsGhost(prevCtrl.shortName);
@@ -378,10 +470,30 @@ export function App() {
     setControllerId(id);
     if (!CONTROLLER_CATALOG[id].isManual) {
       stateRefs.current.lastAutoControllerId = id;
-    } else {
-      setShowDemoBanner(false);
     }
   }, []);
+
+  const handleSelectAppMode = useCallback(
+    (mode: AppMode) => {
+      if (mode === 'planner') {
+        setPlannerBarOpen(true);
+        setEditTool('fly_to');
+        setCameraMode('map');
+      } else if (mode === 'manual') {
+        setPlannerBarOpen(false);
+        setEditTool('none');
+        if (cameraMode === 'map') setCameraMode('follow');
+        const manualId = defaultControllerForKind(stateRefs.current.spec.kind, false);
+        handleSelectController(manualId);
+      } else {
+        setPlannerBarOpen(false);
+        setEditTool('none');
+        if (cameraMode === 'map') setCameraMode('follow');
+        handleSelectController(stateRefs.current.lastAutoControllerId);
+      }
+    },
+    [cameraMode, handleSelectController],
+  );
 
   const handleSelectVehicle = useCallback(
     (nextId: VehicleId) => {
@@ -402,35 +514,45 @@ export function App() {
     [vehicleId, controllerId],
   );
 
-  const handleTogglePilotAutopilot = useCallback(() => {
-    const cur = CONTROLLER_CATALOG[stateRefs.current.controllerId];
-    if (cur.isManual) {
-      handleSelectController(stateRefs.current.lastAutoControllerId);
-    } else {
-      const manualId = defaultControllerForKind(stateRefs.current.spec.kind, false);
-      handleSelectController(manualId);
-    }
-  }, [handleSelectController]);
+  const handleJumpToZone = useCallback(
+    (zone: WorldLandmarkZone) => {
+      const curSpec = stateRefs.current.spec;
+      if (cameraMode === 'map' || cameraMode === 'free') {
+        viewportRef.current?.focusZone(zone.focusEnu);
+      } else {
+        if (curSpec.kind === 'multirotor') {
+          (plantRef.current as MultirotorPlant).reset(zone.spawnEnu, zone.spawnYawRad, [0, 0, 0]);
+        } else {
+          const v0 = (curSpec as FixedWingSpec).envelope.cruiseAirspeedMps;
+          const y = zone.spawnYawRad;
+          (plantRef.current as FixedWingPlant).reset(zone.spawnEnu, y, [v0 * Math.cos(y), v0 * Math.sin(y), 0]);
+        }
+        viewportRef.current?.clearTrail();
+        viewportRef.current?.snapCamera();
+      }
+      showToast(`Jumped to ${zone.label}`);
+    },
+    [cameraMode, showToast],
+  );
 
-  // Global keyboard shortcuts (R, C, P, X, T, 1/2/3)
+  // Global keyboard shortcuts
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
       if (ev.target instanceof HTMLInputElement || ev.target instanceof HTMLTextAreaElement || ev.target instanceof HTMLSelectElement) {
         return;
       }
       if (ev.code === 'KeyR') {
-        resetVehiclePose(stateRefs.current.spec, stateRefs.current.trajectory, stateRefs.current.mission);
+        viewportRef.current?.setGoalBeacon(null);
+        setActiveTrajectory(missionTrajectory);
+        resetVehiclePose(stateRefs.current.spec, missionTrajectory, stateRefs.current.mission);
       } else if (ev.code === 'KeyC') {
         setCameraMode((prev) =>
-          prev === 'chase' ? 'fpv' : prev === 'fpv' ? 'orbit' : prev === 'orbit' ? 'plan' : 'chase',
+          prev === 'follow' ? 'fpv' : prev === 'fpv' ? 'free' : prev === 'free' ? 'map' : 'follow',
         );
       } else if (ev.code === 'KeyP') {
-        handleTogglePilotAutopilot();
+        handleSelectAppMode(CONTROLLER_CATALOG[stateRefs.current.controllerId].isManual ? 'autopilot' : 'manual');
       } else if (ev.code === 'KeyX') {
         setShowXRay((v) => !v);
-      } else if (ev.code === 'KeyT') {
-        setCameraMode('plan');
-        setEditTool('drag_waypoint');
       } else if (ev.code === 'Digit1') {
         handleSelectVehicle('ak_q5_mk1');
       } else if (ev.code === 'Digit2') {
@@ -441,9 +563,9 @@ export function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [handleSelectVehicle, handleTogglePilotAutopilot, resetVehiclePose]);
+  }, [handleSelectAppMode, handleSelectVehicle, missionTrajectory, resetVehiclePose]);
 
-  // Main 60 fps render + 400 Hz physics animation loop
+  // Main 60 fps render + 400 Hz physics loop
   useEffect(() => {
     let rafId = 0;
     let lastMs = performance.now();
@@ -461,19 +583,18 @@ export function App() {
       const curCtrlMeta = CONTROLLER_CATALOG[refs.controllerId];
       const isFixedWing = curSpec.kind === 'fixed_wing';
 
-      // Poll Gamepad & Keyboard
       const gp = pollGamepad(refs.gamepadConfig);
       refs.gamepadName = gp.connected ? gp.name : null;
       const kbSticks = keyboardRef.current.sample(dtReal, isFixedWing, refs.controllerId === 'quad_manual_acro');
       const sticks = gp.connected ? gp.sticks : kbSticks;
       refs.lastSticks = sticks;
 
-      // Seamless handoff: if user nudges flight keys or gamepad during Autopilot Demo, hand over control!
+      // Seamless handoff to Manual when pilot touches flight keys or gamepad
       if (!curCtrlMeta.isManual && (keyboardRef.current.hasFlightInput() || gp.activeInput)) {
         const manualId = defaultControllerForKind(curSpec.kind, false);
         controllerRef.current = createControllerInstance(manualId);
         setControllerId(manualId);
-        setShowDemoBanner(false);
+        setPlannerBarOpen(false);
         showToast(`Manual Control: ${CONTROLLER_CATALOG[manualId].shortName}`);
       }
 
@@ -481,14 +602,15 @@ export function App() {
         accum += dtReal * refs.simSpeed;
         const maxSubsteps = 16;
         let sub = 0;
-        const terrainFn = (x: number, y: number) => terrainHeightAt(refs.mission.scene, x, y);
+        const terrainFn = (x: number, y: number) => terrainHeightAt('open_world', x, y);
 
         while (accum >= SUBSTEP_DT && sub < maxSubsteps) {
           accum -= SUBSTEP_DT;
           sub++;
 
           const sensed = plantRef.current.getSensedState(refs.realism.imuDelayMs);
-          const refNow = refs.trajectory.flatReference(sensed.t, true);
+          const tTraj = Math.max(0, sensed.t - trajStartTRef.current);
+          const refNow = refs.trajectory.flatReference(tTraj, true);
           const out = controllerRef.current.step({
             state: sensed,
             spec: curSpec,
@@ -496,8 +618,8 @@ export function App() {
             gains: refs.gains,
             sticks,
             ref: refNow,
-            evalRefAt: (tF) => refs.trajectory.flatReference(tF, true),
-            obstacles: refs.mission.obstacles,
+            evalRefAt: (tFuture) => refs.trajectory.flatReference(Math.max(0, tFuture - trajStartTRef.current), true),
+            obstacles: refs.allObstacles,
           });
 
           const nextState = plantRef.current.step(out.wrench, SUBSTEP_DT, refs.realism, terrainFn);
@@ -507,12 +629,11 @@ export function App() {
 
           ghostRef.current.record(nextState.t, nextState.position, nextState.quat);
 
-          // Gate pass detection
           const gates = refs.mission.gates;
           if (gates.length > 0) {
             const g = gates[refs.nextGateIdx % gates.length]!;
             const dist = v3Norm(v3Sub(nextState.position, g.center));
-            const passRadius = Math.max(g.widthM, g.heightM) * 0.65;
+            const passRadius = Math.max(g.widthM, g.heightM) * 0.68;
             if (dist < passRadius) {
               refs.nextGateIdx++;
               const completedLap = refs.nextGateIdx >= gates.length;
@@ -535,11 +656,13 @@ export function App() {
       const vectors = plantRef.current.getPhysicsVectors();
       const ghostPose = refs.showGhost ? ghostRef.current.sampleGhostAt(curState.t, refs.mission.closedLoop) : null;
 
-      // Render WebGL frame
       viewportRef.current?.renderFrame({
         state: curState,
         spec: curSpec,
         dtReal: refs.paused ? 0 : dtReal * refs.simSpeed,
+        tWallSec: nowMs * 0.001,
+        windSpeed: refs.realism.windSpeedMps,
+        windDirDeg: refs.realism.windDirDeg,
         vectors,
         debug: refs.lastDebug,
         showDebug: refs.showControllerDebug,
@@ -547,7 +670,6 @@ export function App() {
         ghostPose,
       });
 
-      // Synthesized Web Audio
       const motorAvg =
         curState.motorOutputs.reduce((a, b) => a + b, 0) / Math.max(1, curState.motorOutputs.length);
       audioRef.current.update({
@@ -558,11 +680,10 @@ export function App() {
         paused: refs.paused,
       });
 
-      // Throttled HUD & Mini-Scope updates (~18 Hz / ~10 Hz)
       hudTimer += dtReal;
       if (hudTimer >= 0.055) {
         hudTimer = 0;
-        const gZ = terrainHeightAt(refs.mission.scene, curState.position[0], curState.position[1]);
+        const gZ = terrainHeightAt('open_world', curState.position[0], curState.position[1]);
         setHudState({ ...curState });
         setHudMeta({
           trackErrorM: refs.lastTrackErr,
@@ -583,12 +704,7 @@ export function App() {
         setScopeSamples((prev) => {
           const next = [
             ...prev,
-            {
-              t: curState.t,
-              trackErr: refs.lastTrackErr,
-              speed: curState.airspeed,
-              maxMotor: maxMot,
-            },
+            { t: curState.t, trackErr: refs.lastTrackErr, speed: curState.airspeed, maxMotor: maxMot },
           ];
           return next.length > 90 ? next.slice(next.length - 90) : next;
         });
@@ -606,20 +722,37 @@ export function App() {
     if (navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(url);
     }
-    showToast('Shareable course & tuning link copied to clipboard!');
+    showToast('Shareable open-world course & tuning link copied!');
   }, [vehicleId, controllerId, gainsMap, mission, showToast]);
 
   const handleRunBenchmark = useCallback(() => {
     const rows = runControllerBenchmark(
       spec,
-      trajectory,
-      mission.obstacles,
+      activeTrajectory,
+      allObstacles,
       gainsMap,
       realism,
-      (x, y) => terrainHeightAt(mission.scene, x, y),
+      (x, y) => terrainHeightAt('open_world', x, y),
     );
     setBenchmarkRows(rows);
-  }, [spec, trajectory, mission, gainsMap, realism]);
+  }, [spec, activeTrajectory, allObstacles, gainsMap, realism]);
+
+  const handleSaveGhost = useCallback(() => {
+    const g = ghostRef.current.commitAsGhost(activeControllerMeta.shortName);
+    if (g) {
+      setGhostLabel(g.label);
+      setShowGhost(true);
+      showToast(`Saved "${g.label}" (${g.durationS.toFixed(1)}s) as ghost!`);
+    } else {
+      showToast('Let the aircraft fly for a second before saving a ghost.');
+    }
+  }, [activeControllerMeta.shortName, showToast]);
+
+  const handleDisturbFlip = useCallback(() => {
+    const deg = spec.kind === 'multirotor' ? 130 : 75;
+    plantRef.current.applyFlipDisturbance(deg);
+    showToast(`Applied ${deg}° roll upset disturbance!`);
+  }, [spec.kind, showToast]);
 
   const handleToggleAudio = useCallback(() => {
     const next = !audioEnabled;
@@ -634,14 +767,15 @@ export function App() {
       <TopBar
         vehicleId={vehicleId}
         onSelectVehicle={handleSelectVehicle}
-        controllers={availableControllers}
-        controllerId={controllerId}
-        onSelectController={handleSelectController}
+        appMode={appMode}
+        onSelectAppMode={handleSelectAppMode}
         cameraMode={cameraMode}
         onSelectCamera={setCameraMode}
-        isManual={activeControllerMeta.isManual}
-        onTogglePilotAutopilot={handleTogglePilotAutopilot}
-        onReset={() => resetVehiclePose(spec, trajectory, mission)}
+        onReset={() => {
+          viewportRef.current?.setGoalBeacon(null);
+          setActiveTrajectory(missionTrajectory);
+          resetVehiclePose(spec, missionTrajectory, mission);
+        }}
         showXRay={showXRay}
         onToggleXRay={() => setShowXRay((v) => !v)}
         audioEnabled={audioEnabled}
@@ -653,14 +787,57 @@ export function App() {
         onToggleDrawer={() => setDrawerOpen((o) => !o)}
       />
 
+      {/* Clean Floating Path Planner Ribbon when in Path Planner mode */}
+      {plannerBarOpen && (
+        <div className="planner-ribbon">
+          <button
+            className={`sim-btn sm ${editTool === 'fly_to' ? 'ok-solid' : ''}`}
+            onClick={() => setEditTool(editTool === 'fly_to' ? 'none' : 'fly_to')}
+          >
+            Click: Fly Here (A*)
+          </button>
+          <button
+            className={`sim-btn sm ${editTool === 'add_waypoint' ? 'active' : ''}`}
+            onClick={() => setEditTool(editTool === 'add_waypoint' ? 'none' : 'add_waypoint')}
+          >
+            + Chain Waypoint
+          </button>
+          <button
+            className={`sim-btn sm ${editTool === 'drag_waypoint' ? 'active' : ''}`}
+            onClick={() => setEditTool(editTool === 'drag_waypoint' ? 'none' : 'drag_waypoint')}
+          >
+            Drag Waypoints
+          </button>
+          <button
+            className={`sim-btn sm ${editTool === 'add_obstacle' ? 'active' : ''}`}
+            onClick={() => setEditTool(editTool === 'add_obstacle' ? 'none' : 'add_obstacle')}
+          >
+            + Drop Pylon
+          </button>
+          <span style={{ borderLeft: '1px solid var(--border)', height: 18, margin: '0 2px' }} />
+          {WORLD_ZONES.map((z) => (
+            <button key={z.id} className="sim-btn sm" onClick={() => handleJumpToZone(z)}>
+              {z.label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {toast && <div className="toast">{toast}</div>}
 
       <FpvOsd
         state={hudState}
         spec={spec}
         cameraMode={cameraMode}
-        controllerName={activeControllerMeta.shortName}
-        isManual={activeControllerMeta.isManual}
+        controllers={availableControllers}
+        activeController={activeControllerMeta}
+        onSelectController={handleSelectController}
+        editTool={editTool}
+        onToggleFlyToTool={() => setEditTool((t) => (t === 'fly_to' ? 'none' : 'fly_to'))}
+        onDisturbFlip={handleDisturbFlip}
+        onRunBenchmark={handleRunBenchmark}
+        onSaveGhost={handleSaveGhost}
+        onOpenTuner={() => setDrawerOpen(true)}
         trackErrorM={hudMeta.trackErrorM}
         aglM={hudMeta.aglM}
         solveMs={hudMeta.solveMs}
@@ -669,14 +846,13 @@ export function App() {
         gatesPassed={hudMeta.gatesPassed}
         totalGates={mission.gates.length}
         gamepadName={hudMeta.gamepadName}
-        showDemoBanner={showDemoBanner}
         ghostLabel={showGhost ? ghostLabel : null}
-        onTakeControl={() => {
-          const manualId = defaultControllerForKind(spec.kind, false);
-          handleSelectController(manualId);
-          setShowDemoBanner(false);
+        liveSticks={hudMeta.liveSticks}
+        onReset={() => {
+          viewportRef.current?.setGoalBeacon(null);
+          setActiveTrajectory(missionTrajectory);
+          resetVehiclePose(spec, missionTrajectory, mission);
         }}
-        onReset={() => resetVehiclePose(spec, trajectory, mission)}
       />
 
       {drawerOpen && (
@@ -709,16 +885,7 @@ export function App() {
           showGhost={showGhost}
           ghostLabel={ghostLabel}
           onToggleGhost={() => setShowGhost((v) => !v)}
-          onSaveGhostNow={() => {
-            const g = ghostRef.current.commitAsGhost(activeControllerMeta.shortName);
-            if (g) {
-              setGhostLabel(g.label);
-              setShowGhost(true);
-              showToast(`Saved "${g.label}" (${g.durationS.toFixed(1)}s) as ghost!`);
-            } else {
-              showToast('Let the aircraft fly for a second before saving a ghost.');
-            }
-          }}
+          onSaveGhostNow={handleSaveGhost}
           onClearGhost={() => {
             ghostRef.current.clearGhost();
             setGhostLabel(null);
@@ -735,24 +902,29 @@ export function App() {
               const cloned = cloneMission(found);
               setMission(cloned);
               setSelectedWaypointId(null);
+              viewportRef.current?.setGoalBeacon(null);
               stateRefs.current.bestLapS = null;
+              const terrainFn = (x: number, y: number) => terrainHeightAt('open_world', x, y);
               const routed = routeWaypointsAStar(
                 cloned.waypoints.map((w) => w.position),
-                cloned.obstacles,
+                [...STATIC_WORLD_OBSTACLES, ...cloned.obstacles],
                 cloned.closedLoop,
                 cloned.useAStar,
+                spec.kind === 'fixed_wing' ? 4.5 : 1.7,
+                terrainFn,
+                spec.kind === 'fixed_wing' ? 10 : 2.8,
               );
               const traj = MinSnapTrajectory.build(routed, { vMax: cloned.vMax, aMax: cloned.aMax }, cloned.closedLoop);
+              setActiveTrajectory(traj);
               resetVehiclePose(spec, traj, cloned);
             }
           }}
-          onSelectScene={(scene: SceneId) => {
-            setMission((prev) => ({ ...prev, scene }));
-          }}
+          onJumpToZone={handleJumpToZone}
           onUpdateMission={(updater) => setMission(updater)}
-          onEnterPlanView={() => {
-            setCameraMode('plan');
-            setEditTool('drag_waypoint');
+          onEnterMapView={() => {
+            setCameraMode('map');
+            setPlannerBarOpen(true);
+            setEditTool('fly_to');
           }}
           realism={realism}
           onChangeRealism={(patch) => setRealism((prev) => ({ ...prev, ...patch }))}
@@ -761,11 +933,7 @@ export function App() {
             plantRef.current.applyDisturbance([4.2, -3.5, 1.5], [2.5, -1.8, 1.2]);
             showToast('Applied mid-air gust impulse!');
           }}
-          onDisturbFlip={() => {
-            const deg = spec.kind === 'multirotor' ? 130 : 75;
-            plantRef.current.applyFlipDisturbance(deg);
-            showToast(`Applied ${deg}° roll upset disturbance!`);
-          }}
+          onDisturbFlip={handleDisturbFlip}
           simSpeed={simSpeed}
           paused={paused}
           onChangeSimSpeed={(spd) => {
