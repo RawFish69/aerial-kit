@@ -1,0 +1,96 @@
+# ak_w2_mk1 (240 mm twin-pusher flying wing (AerialKit)), FLU metres, CG at base_link origin.
+
+newmtl accent
+Ka 0.419 0.149 0.041
+Kd 0.930 0.330 0.090
+Ks 0.350 0.350 0.350
+Ns 51.2
+d 1.000
+
+newmtl arm_red
+Ka 0.338 0.023 0.023
+Kd 0.750 0.050 0.050
+Ks 0.350 0.350 0.350
+Ns 51.2
+d 1.000
+
+newmtl left_elevon
+Ka 0.550 0.550 0.550
+Kd 1.000 1.000 1.000
+Ks 0.400 0.400 0.400
+Ns 64.0
+d 1.000
+map_Kd left_elevon_ribs.png
+
+newmtl left_wing
+Ka 0.550 0.550 0.550
+Kd 1.000 1.000 1.000
+Ks 0.550 0.550 0.550
+Ns 76.8
+d 1.000
+map_Kd left_wing_ribs.png
+
+newmtl lens_mat
+Ka 0.009 0.018 0.036
+Kd 0.020 0.040 0.080
+Ks 1.000 1.000 1.000
+Ns 128.0
+d 1.000
+
+newmtl motor_bell_mat
+Ka 0.248 0.257 0.270
+Kd 0.550 0.570 0.600
+Ks 0.800 0.800 0.800
+Ns 102.4
+d 1.000
+
+newmtl motor_dark_mat
+Ka 0.036 0.036 0.045
+Kd 0.080 0.080 0.100
+Ks 0.300 0.300 0.300
+Ns 51.2
+d 1.000
+
+newmtl prop_mat
+Ka 0.036 0.252 0.324
+Kd 0.080 0.560 0.720
+Ks 0.600 0.600 0.600
+Ns 76.8
+d 1.000
+
+newmtl right_elevon
+Ka 0.550 0.550 0.550
+Kd 1.000 1.000 1.000
+Ks 0.400 0.400 0.400
+Ns 64.0
+d 1.000
+map_Kd right_elevon_ribs.png
+
+newmtl right_wing
+Ka 0.550 0.550 0.550
+Kd 1.000 1.000 1.000
+Ks 0.550 0.550 0.550
+Ns 76.8
+d 1.000
+map_Kd right_wing_ribs.png
+
+newmtl shell_dark
+Ka 0.032 0.038 0.054
+Kd 0.070 0.085 0.120
+Ks 0.350 0.350 0.350
+Ns 51.2
+d 1.000
+
+newmtl shell_light
+Ka 0.387 0.392 0.401
+Kd 0.860 0.870 0.890
+Ks 0.350 0.350 0.350
+Ns 51.2
+d 1.000
+
+newmtl winglet
+Ka 0.034 0.038 0.050
+Kd 0.075 0.085 0.110
+Ks 0.350 0.350 0.350
+Ns 51.2
+d 1.000

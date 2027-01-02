@@ -93,6 +93,7 @@ attitude, barometric altitude, and GPS position.*
 - **Simulator** - Python simulation without ROS, plus ROS 2 fast, Gazebo and MuJoCo backends: FPV, micro long-range, research hex/octo multirotors and twin/single-motor flying wings, flyable autonomously or by keyboard.
 - **AK Firmware** - custom C flight controller with a portable control core, host SIL suite and image checks for STM32F405 (`FEATHER_F405`, `AERIALKIT_F405`), AT32F435 (`AERIALKIT_GHF435`) and ESP32 (`ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`); build/check-verified with partial bench checks (`AERIALKIT_F405` clock/USB, `AERIALKIT_GHF435` receiver/GPS/IMU), not yet flight-tested on real hardware.
 - **AerialKit 2.4GHz LoRa Transceiver** - custom ESP32-S3 + SX1280 + RFX2401C USB transceiver running ExpressLRS today and built to support AerialKit protocols.
+- **Airframe assets** - ready-to-use URDFs and compact simulation meshes (`.obj`/`.mtl` + textures) for **AK Q5 Mk1**, **AK W2 Mk1**, and **AK W1 Mk1** in [`assets/`](assets/), free to use under the MIT license (credit to Aerial Kit appreciated).
 - **Web configurator** - live attitude, diagnostics and parameter editing over USB or a local bridge; includes a demo board.
 
 The ROS-free control package is also on [PyPI](https://pypi.org/project/aerial-kit/): `pip install aerial-kit` or `pip install "aerial-kit[sim]"`.
@@ -121,6 +122,7 @@ The ROS-free control package is also on [PyPI](https://pypi.org/project/aerial-k
 | Understand the stack | [Architecture, airframes, ROS 2 and roadmap](docs/STACK-GUIDE.md) |
 | Connect hardware | [Hardware guide](docs/HARDWARE.md) · [Radio firmware](firmware/legacy/README.md) |
 | Query radios and vehicles from Python | [Protocol examples](examples/comms/) · [Protocol guide](docs/PROTOCOLS.md) |
+| Grab URDFs & sim meshes | [Airframe assets](assets/) (MIT — credit to Aerial Kit appreciated) |
 | Use the logo | [Branding & SVG assets](docs/branding.md) |
 
 ## Python protocol client

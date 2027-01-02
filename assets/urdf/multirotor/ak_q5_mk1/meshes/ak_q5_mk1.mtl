@@ -1,0 +1,109 @@
+# AK Q5 Mk1 (5-inch deadcat FPV quadrotor), FLU metres, CG at base_link origin.
+
+newmtl carbon_matte
+Ka 0.550 0.550 0.550
+Kd 1.000 1.000 1.000
+Ks 0.350 0.350 0.350
+Ns 44.8
+d 1.000
+map_Kd carbon_twill.png
+
+newmtl copper_coil
+Ka 0.351 0.189 0.090
+Kd 0.780 0.420 0.200
+Ks 0.820 0.820 0.820
+Ns 102.4
+d 1.000
+
+newmtl gps_ceramic
+Ka 0.324 0.275 0.189
+Kd 0.720 0.610 0.420
+Ks 0.300 0.300 0.300
+Ns 38.4
+d 1.000
+
+newmtl gunmetal_cnc
+Ka 0.131 0.149 0.176
+Kd 0.290 0.330 0.390
+Ks 0.800 0.800 0.800
+Ns 102.4
+d 1.000
+
+newmtl lens_glass
+Ka 0.018 0.032 0.063
+Kd 0.040 0.070 0.140
+Ks 1.000 1.000 1.000
+Ns 128.0
+d 1.000
+
+newmtl lipo_wrap
+Ka 0.550 0.550 0.550
+Kd 1.000 1.000 1.000
+Ks 0.350 0.350 0.350
+Ns 51.2
+d 1.000
+map_Kd lipo_wrap.png
+
+newmtl pcb_dark
+Ka 0.041 0.059 0.068
+Kd 0.090 0.130 0.150
+Ks 0.300 0.300 0.300
+Ns 44.8
+d 1.000
+
+newmtl prop_smoke
+Ka 0.072 0.081 0.099
+Kd 0.160 0.180 0.220
+Ks 0.650 0.650 0.650
+Ns 89.6
+d 0.880
+
+newmtl prop_tip
+Ka 0.441 0.162 0.045
+Kd 0.980 0.360 0.100
+Ks 0.600 0.600 0.600
+Ns 83.2
+d 0.960
+
+newmtl steel_hardware
+Ka 0.279 0.293 0.310
+Kd 0.620 0.650 0.690
+Ks 0.850 0.850 0.850
+Ns 108.8
+d 1.000
+
+newmtl strap_orange
+Ka 0.550 0.550 0.550
+Kd 1.000 1.000 1.000
+Ks 0.150 0.150 0.150
+Ns 19.2
+d 1.000
+map_Kd strap_weave.png
+
+newmtl tpu_dark
+Ka 0.059 0.063 0.077
+Kd 0.130 0.140 0.170
+Ks 0.200 0.200 0.200
+Ns 25.6
+d 1.000
+
+newmtl tpu_orange
+Ka 0.419 0.149 0.041
+Kd 0.930 0.330 0.090
+Ks 0.280 0.280 0.280
+Ns 32.0
+d 1.000
+
+newmtl vtx_silver
+Ka 0.153 0.167 0.184
+Kd 0.340 0.370 0.410
+Ks 0.720 0.720 0.720
+Ns 89.6
+d 1.000
+
+newmtl xt60_yellow
+Ka 0.405 0.315 0.041
+Kd 0.900 0.700 0.090
+Ks 0.350 0.350 0.350
+Ns 44.8
+d 1.000

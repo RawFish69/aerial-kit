@@ -1,0 +1,173 @@
+<?xml version="1.0"?>
+<robot name="ak_w2_mk1">
+  <!--
+    AK W2 Mk1 — 240 mm twin-pusher flying wing (AerialKit).
+    Frame: ROS REP-103 body FLU (+X forward, +Y left, +Z up), metres.
+    Converted from the FRD airframe spec and visual bundle via diag(1, -1, -1)
+    so composite CG sits at the base_link origin (0, 0, 0):
+      total mass: 0.174 kg
+      inertia diag (kg*m^2): [0.00044 0.00063 0.001]
+    Source: aerial_kit/airframes/twin_wing/twin_1104.yaml and assets/meshes/twin_1104/.
+    Mass, inertia, aerodynamic, and propulsion values are design estimates —
+    not measured. Stand-in nose lens, motor stators/bells, and propellers are
+    synthesized because bought hardware is excluded from the CAD export.
+    Physical rotor inertia (6e-7 kg*m^2 per rotor) is used here rather than
+    the angular-momentum-scaled display shaft inertia used inside MuJoCo.
+    License: MIT (see repository root LICENSE). Credit to AerialKit appreciated.
+  -->
+
+  <link name="base_link">
+    <inertial>
+      <origin xyz="0.00716 0 -0.000185" rpy="0 0 0"/>
+      <mass value="0.162"/>
+      <inertia ixx="0.00038772296" ixy="0" ixz="-3.6689787e-06" iyy="0.00050658746" iyz="0" izz="0.00082611953"/>
+    </inertial>
+    <visual name="base_link_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/base_link.obj"/>
+      </geometry>
+    </visual>
+    <collision name="center_body_collision">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.22 0.042 0.02"/>
+      </geometry>
+    </collision>
+    <collision name="left_wing_collision">
+      <origin xyz="-0.050681 0.068 0" rpy="0 0 2.00073"/>
+      <geometry>
+        <box size="0.1034 0.1001 0.012"/>
+      </geometry>
+    </collision>
+    <collision name="right_wing_collision">
+      <origin xyz="-0.050681 -0.068 0" rpy="0 0 -2.00073"/>
+      <geometry>
+        <box size="0.1034 0.1001 0.012"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="left_elevon">
+    <inertial>
+      <origin xyz="-0.013 0 0" rpy="0 0 0"/>
+      <mass value="0.003"/>
+      <inertia ixx="1.14496e-06" ixy="0" ixz="0" iyy="2.5550658e-07" iyz="0" izz="1.3684666e-06"/>
+    </inertial>
+    <visual name="left_elevon_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/left_elevon.obj"/>
+      </geometry>
+    </visual>
+    <collision name="left_elevon_collision">
+      <origin xyz="-0.013 0 0" rpy="0 0 0.369167"/>
+      <geometry>
+        <box size="0.0289 0.0721 0.008"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_elevon">
+    <inertial>
+      <origin xyz="-0.013 0 0" rpy="0 0 0"/>
+      <mass value="0.003"/>
+      <inertia ixx="1.14496e-06" ixy="0" ixz="0" iyy="2.5550658e-07" iyz="0" izz="1.3684666e-06"/>
+    </inertial>
+    <visual name="right_elevon_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/right_elevon.obj"/>
+      </geometry>
+    </visual>
+    <collision name="right_elevon_collision">
+      <origin xyz="-0.013 0 0" rpy="0 0 -0.369167"/>
+      <geometry>
+        <box size="0.0289 0.0721 0.008"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="left_prop">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.003"/>
+      <inertia ixx="6e-07" ixy="0" ixz="0" iyy="3.1e-07" iyz="0" izz="3.1e-07"/>
+    </inertial>
+    <visual name="left_prop_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/left_prop.obj"/>
+      </geometry>
+    </visual>
+    <collision name="left_prop_collision">
+      <origin xyz="0 0 0" rpy="0 1.570796 0"/>
+      <geometry>
+        <cylinder radius="0.03175" length="0.01"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="right_prop">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.003"/>
+      <inertia ixx="6e-07" ixy="0" ixz="0" iyy="3.1e-07" iyz="0" izz="3.1e-07"/>
+    </inertial>
+    <visual name="right_prop_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/right_prop.obj"/>
+      </geometry>
+    </visual>
+    <collision name="right_prop_collision">
+      <origin xyz="0 0 0" rpy="0 1.570796 0"/>
+      <geometry>
+        <cylinder radius="0.03175" length="0.01"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <!-- Onboard nose FPV camera frame (+X optical axis) -->
+  <link name="camera_link"/>
+
+  <!-- Positive angle moves the left trailing edge up (+Z in FLU). Commanded travel: +/-20 deg; mechanical limit: +/-24 deg. -->
+  <joint name="left_elevon_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="left_elevon"/>
+    <origin xyz="-0.0721 0.0824 -0.0015" rpy="0 0 0"/>
+    <axis xyz="-0.360838 0.932628 0"/>
+    <limit lower="-0.418879" upper="0.418879" effort="0.08" velocity="10"/>
+    <dynamics damping="0.0004" friction="0"/>
+  </joint>
+  <!-- Positive angle moves the right trailing edge up (+Z in FLU). Commanded travel: +/-20 deg; mechanical limit: +/-24 deg. -->
+  <joint name="right_elevon_joint" type="revolute">
+    <parent link="base_link"/>
+    <child link="right_elevon"/>
+    <origin xyz="-0.0721 -0.0824 -0.0015" rpy="0 0 0"/>
+    <axis xyz="0.360838 0.932628 0"/>
+    <limit lower="-0.418879" upper="0.418879" effort="0.08" velocity="10"/>
+    <dynamics damping="0.0004" friction="0"/>
+  </joint>
+
+  <!-- Pusher rotor spin: -1 (negative +X rotation) -->
+  <joint name="left_prop_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="left_prop"/>
+    <origin xyz="-0.108207 0.036 0.0065" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <dynamics damping="2e-08" friction="0"/>
+  </joint>
+  <!-- Pusher rotor spin: +1 (positive +X rotation) -->
+  <joint name="right_prop_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="right_prop"/>
+    <origin xyz="-0.108207 -0.036 0.0065" rpy="0 0 0"/>
+    <axis xyz="1 0 0"/>
+    <dynamics damping="2e-08" friction="0"/>
+  </joint>
+
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin xyz="0.1475 0 0.003" rpy="0 0 0"/>
+  </joint>
+</robot>

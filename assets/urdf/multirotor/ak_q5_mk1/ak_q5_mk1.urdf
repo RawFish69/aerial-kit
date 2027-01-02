@@ -1,0 +1,164 @@
+<?xml version="1.0"?>
+<robot name="ak_q5_mk1">
+  <!--
+    AK Q5 Mk1 — 5-inch deadcat FPV quadrotor (AerialKit).
+    Frame: ROS REP-103 body FLU (+X forward, +Y left, +Z up), metres.
+    Composite CG is at the base_link origin (0, 0, 0):
+      total mass: 0.652 kg
+      inertia diag (kg*m^2): [0.002002 0.001809 0.003393]
+    Geometry, composite mass/inertia, deadcat rotor hubs, and 25 deg FPV
+    camera come from assets/meshes/dc5/manifest.json; rotor mass (0.012 kg),
+    physical rotor inertia (8e-6 kg*m^2), and bearing damping come from
+    aerial_kit/airframes/multirotor_specs/fpv_quad_5in.yaml.
+    Mass, inertia, and thrust parameters are design/research estimates, not
+    bench measurements.
+    License: MIT (see repository root LICENSE). Credit to AerialKit appreciated.
+  -->
+
+  <link name="base_link">
+    <inertial>
+      <origin xyz="0.000199 0 -0.000203" rpy="0 0 0"/>
+      <mass value="0.604"/>
+      <inertia ixx="0.0015070964" ixy="0" ixz="-3.329397e-07" iyy="0.001550362" iyz="0" izz="0.0026401456"/>
+    </inertial>
+    <visual name="base_link_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/base_link.obj"/>
+      </geometry>
+    </visual>
+    <!-- Main chassis/arms/skids box -->
+    <collision name="chassis_collision">
+      <origin xyz="-0.008 0 -0.008" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.21 0.16 0.044"/>
+      </geometry>
+    </collision>
+    <!-- Top-mounted 6S 1300 mAh LiPo -->
+    <collision name="battery_collision">
+      <origin xyz="-0.004 0 0.025" rpy="0 0 0"/>
+      <geometry>
+        <box size="0.08 0.038 0.028"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <link name="rear_right_rotor">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.012"/>
+      <inertia ixx="4.001e-06" ixy="0" ixz="0" iyy="4.001e-06" iyz="0" izz="8e-06"/>
+    </inertial>
+    <visual name="rear_right_rotor_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/rear_right_rotor.obj"/>
+      </geometry>
+    </visual>
+    <collision name="rear_right_rotor_collision">
+      <origin xyz="0 0 0.002" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.06477" length="0.012"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="front_right_rotor">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.012"/>
+      <inertia ixx="4.001e-06" ixy="0" ixz="0" iyy="4.001e-06" iyz="0" izz="8e-06"/>
+    </inertial>
+    <visual name="front_right_rotor_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/front_right_rotor.obj"/>
+      </geometry>
+    </visual>
+    <collision name="front_right_rotor_collision">
+      <origin xyz="0 0 0.002" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.06477" length="0.012"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="rear_left_rotor">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.012"/>
+      <inertia ixx="4.001e-06" ixy="0" ixz="0" iyy="4.001e-06" iyz="0" izz="8e-06"/>
+    </inertial>
+    <visual name="rear_left_rotor_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/rear_left_rotor.obj"/>
+      </geometry>
+    </visual>
+    <collision name="rear_left_rotor_collision">
+      <origin xyz="0 0 0.002" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.06477" length="0.012"/>
+      </geometry>
+    </collision>
+  </link>
+  <link name="front_left_rotor">
+    <inertial>
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <mass value="0.012"/>
+      <inertia ixx="4.001e-06" ixy="0" ixz="0" iyy="4.001e-06" iyz="0" izz="8e-06"/>
+    </inertial>
+    <visual name="front_left_rotor_visual">
+      <origin xyz="0 0 0" rpy="0 0 0"/>
+      <geometry>
+        <mesh filename="meshes/front_left_rotor.obj"/>
+      </geometry>
+    </visual>
+    <collision name="front_left_rotor_collision">
+      <origin xyz="0 0 0.002" rpy="0 0 0"/>
+      <geometry>
+        <cylinder radius="0.06477" length="0.012"/>
+      </geometry>
+    </collision>
+  </link>
+
+  <!-- Onboard FPV camera frame (+X optical axis, 25 deg uptilt) -->
+  <link name="camera_link"/>
+
+  <!-- rear_right: CW from above (negative +Z) -->
+  <joint name="rear_right_rotor_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="rear_right_rotor"/>
+    <origin xyz="-0.07351 -0.086 0.00256" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <dynamics damping="1e-07" friction="0"/>
+  </joint>
+  <!-- front_right: CCW from above (positive +Z) -->
+  <joint name="front_right_rotor_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="front_right_rotor"/>
+    <origin xyz="0.06849 -0.112 0.00256" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <dynamics damping="1e-07" friction="0"/>
+  </joint>
+  <!-- rear_left: CCW from above (positive +Z) -->
+  <joint name="rear_left_rotor_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="rear_left_rotor"/>
+    <origin xyz="-0.07351 0.086 0.00256" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <dynamics damping="1e-07" friction="0"/>
+  </joint>
+  <!-- front_left: CW from above (negative +Z) -->
+  <joint name="front_left_rotor_joint" type="continuous">
+    <parent link="base_link"/>
+    <child link="front_left_rotor"/>
+    <origin xyz="0.06849 0.112 0.00256" rpy="0 0 0"/>
+    <axis xyz="0 0 1"/>
+    <dynamics damping="1e-07" friction="0"/>
+  </joint>
+
+  <joint name="camera_joint" type="fixed">
+    <parent link="base_link"/>
+    <child link="camera_link"/>
+    <origin xyz="0.09649 0 -0.00844" rpy="0 -0.436332 0"/>
+  </joint>
+</robot>
