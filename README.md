@@ -8,7 +8,7 @@
 
 Each of these is a closed-loop flight in MuJoCo, drawn off-screen: the
 controller flies the simulated vehicle, and the camera and props follow its
-state. [How to render them](examples/showcase/).
+state.
 
 <p align="center">
   <img src="docs/showcase/twin_turn_loop.webp" alt="Grey and orange 240 mm twin-pusher flying wing carving an S-turn over a coastal ridge and turquoise bay" width="100%">
