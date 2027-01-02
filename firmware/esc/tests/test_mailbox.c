@@ -599,6 +599,59 @@ static void hw_fault_flushes_prefault_zero_frames(void)
     CHECK(esc.state == AK_ESC_IDLE && esc.fault == AK_ESC_FAULT_NONE,
           "post-fault zero sequence failed to re-arm: state=%d fault=%d",
           esc.state, esc.fault);
+
+    /* Case-C preemption race: DShot stages a pre-fault zero-throttle slot
+     * (fault_seq = 0) before committing cmd_head; prio-0 break fires
+     * (hw_fault_seq = 1); Fast polls, acknowledges break and flushes tail;
+     * DShot resumes and commits cmd_head. The stale slot MUST be discarded. */
+    t += 1000u;
+    ak_esc_on_sense(&esc, t, &calm);
+    make_edges(600u, 0, 0, 1, 600u, t * 40u, edges);
+    ak_esc_dshot_on_edges(&mbox, t, edges, RIG_CAPTURE_HZ, NULL, NULL);
+    ak_esc_poll_mailbox(&esc, &mbox, t);
+    CHECK(esc.state == AK_ESC_ALIGN, "expected ALIGN before Case-C test");
+
+    const uint32_t stale_epoch = mbox.hw_fault_seq;
+    const uint32_t staged_head = mbox.cmd_head;
+    mbox.cmd_ring[staged_head & AK_ESC_MBOX_CMD_MASK] = (ak_esc_mbox_cmd_t){
+        .frame_us = t + 500u,
+        .fault_seq = stale_epoch,
+        .value = 0u,
+        .telemetry = 0u,
+        .valid = 1u,
+    };
+    /* Break + Fast flush occur before DShot advances cmd_head. */
+    ak_esc_mailbox_request_hw_fault(&mbox);
+    CHECK(ak_esc_poll_mailbox(&esc, &mbox, t + 600u) == 0u &&
+              esc.state == AK_ESC_FAULT && esc.fault == AK_ESC_FAULT_HARDWARE,
+          "break flush failed before delayed cmd_head commit");
+    /* DShot resumes and publishes the pre-fault slot. */
+    const uint32_t old_arm_frames = esc.arm_frames;
+    __atomic_store_n(&mbox.cmd_head, staged_head + 1u, __ATOMIC_RELEASE);
+    CHECK(ak_esc_poll_mailbox(&esc, &mbox, t + 700u) == 0u &&
+              esc.state == AK_ESC_FAULT && esc.fault == AK_ESC_FAULT_HARDWARE &&
+              esc.arming == 0u && esc.arm_frames == old_arm_frames,
+          "stale pre-fault slot survived break flush: state=%d arming=%u "
+          "arm_frames=%u/%u",
+          esc.state, esc.arming, (unsigned)esc.arm_frames,
+          (unsigned)old_arm_frames);
+
+    /* Reject-storm overflow accounting: > CAP rejected frames arriving before
+     * Fast polls must still increment bad_frames/link_errors -> link_bad. */
+    ak_esc_mailbox_init(&mbox, &esc);
+    for (unsigned i = 0u; i < 40u; i++) {
+        t += 1000u;
+        make_edges(600u, 0, 0, 0, 600u, t * 40u, edges);
+        ak_esc_dshot_on_edges(&mbox, t, edges, RIG_CAPTURE_HZ, NULL, NULL);
+    }
+    CHECK(mbox.cmd_dropped == 24u && mbox.dropped_bad_seq == 24u,
+          "expected 24 dropped rejects, got %u/%u", (unsigned)mbox.cmd_dropped,
+          (unsigned)mbox.dropped_bad_seq);
+    const unsigned old_bad = esc.bad_frames;
+    (void)ak_esc_poll_mailbox(&esc, &mbox, t);
+    CHECK(esc.bad_frames == old_bad + 40u && esc.link_bad == 1u,
+          "reject overflow lost bad-frame accounting: bad=%u link_bad=%u",
+          (unsigned)(esc.bad_frames - old_bad), esc.link_bad);
 }
 
 /* --- STM32G431 and STM32G071 port contract verification ------------------ */
@@ -617,19 +670,55 @@ static void port_profiles(void)
 
     CHECK(g431->core == AK_ESC_CORE_CORTEX_M4 && g431->sysclk_hz == 170000000u &&
               g431->has_hw_idiv == 1u && g431->nvic.prio_bits == 4u &&
-              g431->periph.dshot_capture_hz >= 8000000u,
+              g431->nvic.prigroup == 5u &&
+              g431->periph.dshot_capture_hz >= 8000000u &&
+              g431->periph.adc_trigger == AK_ESC_ADC_TRIG_TIM1_TRGO2_ON_TIME &&
+              g431->periph.comp_blanking_tim1 == 1u &&
+              g431->pwm.break_clears_moe == 1u &&
+              g431->pwm.break_aoe_disabled == 1u &&
+              g431->pwm.idle_safe_off == 1u &&
+              ak_esc_port_deadtime_ns(g431->pwm.timer_clk_hz,
+                                      g431->pwm.dtg_reg) == 400u,
           "G431 profile mismatch");
     CHECK(g071->core == AK_ESC_CORE_CORTEX_M0PLUS &&
               g071->sysclk_hz == 64000000u && g071->has_hw_idiv == 0u &&
-              g071->nvic.prio_bits == 2u &&
-              g071->periph.dshot_capture_hz >= 8000000u,
+              g071->nvic.prio_bits == 2u && g071->nvic.prigroup == 0u &&
+              g071->periph.dshot_capture_hz >= 8000000u &&
+              g071->periph.adc_trigger == AK_ESC_ADC_TRIG_TIM1_TRGO2_ON_TIME &&
+              g071->periph.comp_blanking_tim1 == 1u &&
+              g071->pwm.break_clears_moe == 1u &&
+              g071->pwm.break_aoe_disabled == 1u &&
+              g071->pwm.idle_safe_off == 1u &&
+              ak_esc_port_deadtime_ns(g071->pwm.timer_clk_hz,
+                                      g071->pwm.dtg_reg) == 406u,
           "G071 profile mismatch");
 
-    /* Negative contract checks: inverted priority, coarse capture, no break. */
+    /* TIM1_BDTR.DTG decoder across all four STM32 piecewise ranges. */
+    CHECK(ak_esc_port_deadtime_ns(0u, 68u) == 0u, "zero clk deadtime");
+    CHECK(ak_esc_port_deadtime_ns(170000000u, 0x7Fu) == 747u, "DTG range 0");
+    CHECK(ak_esc_port_deadtime_ns(170000000u, 0x80u) == 752u, "DTG range 1 lo");
+    CHECK(ak_esc_port_deadtime_ns(64000000u, 0x80u) == 2000u, "DTG range 1 64M");
+    CHECK(ak_esc_port_deadtime_ns(170000000u, 0xC0u) == 1505u, "DTG range 2");
+    CHECK(ak_esc_port_deadtime_ns(170000000u, 0xE0u) == 3011u, "DTG range 3");
+
+    /* Negative contract checks: NVIC split, capture rate, TIM1 break/MOE/AOE,
+     * dead-time/ARR consistency, ADC/COMP trigger alignment, timer clash. */
     ak_esc_port_profile_t bad = *g071;
 
     bad.nvic.dshot_prio = bad.nvic.fast_prio;
     CHECK(!ak_esc_port_valid(&bad), "allowed dshot == fast prio");
+
+    bad = *g071;
+    bad.nvic.prigroup = 1u;
+    CHECK(!ak_esc_port_valid(&bad), "allowed non-zero M0+ prigroup");
+
+    bad = *g431;
+    bad.nvic.prigroup = 6u; /* only 1 preemption bit (0..1), bg_prio=3 invalid */
+    CHECK(!ak_esc_port_valid(&bad), "allowed G431 prio exceeding prigroup");
+
+    bad = *g431;
+    bad.nvic.prigroup = 4u; /* only 1 sub bit (0..1), sub_tick=3 invalid */
+    CHECK(!ak_esc_port_valid(&bad), "allowed G431 sub exceeding prigroup");
 
     bad = *g431;
     bad.periph.dshot_capture_hz = 4000000u;
@@ -638,6 +727,52 @@ static void port_profiles(void)
     bad = *g431;
     bad.pwm.hw_break_required = 0u;
     CHECK(!ak_esc_port_valid(&bad), "allowed missing hw break");
+
+    bad = *g431;
+    bad.pwm.break_clears_moe = 0u;
+    CHECK(!ak_esc_port_valid(&bad), "allowed break without MOE clear");
+
+    bad = *g431;
+    bad.pwm.break_aoe_disabled = 0u;
+    CHECK(!ak_esc_port_valid(&bad), "allowed AOE auto re-enable after break");
+
+    bad = *g071;
+    bad.pwm.idle_safe_off = 0u;
+    CHECK(!ak_esc_port_valid(&bad), "allowed unsafe idle state");
+
+    bad = *g071;
+    bad.pwm.iwdg_required = 0u;
+    CHECK(!ak_esc_port_valid(&bad), "allowed missing IWDG");
+
+    bad = *g431;
+    bad.pwm.dtg_reg = 40u; /* mismatches 400 ns */
+    CHECK(!ak_esc_port_valid(&bad), "allowed DTG/deadtime mismatch");
+
+    bad = *g431;
+    bad.pwm.deadtime_ns = 100u;
+    bad.pwm.dtg_reg = 17u;
+    CHECK(!ak_esc_port_valid(&bad), "allowed deadtime < 150 ns");
+
+    bad = *g071;
+    bad.pwm.deadtime_ns = 3000u;
+    bad.pwm.dtg_reg = 0xA0u;
+    CHECK(!ak_esc_port_valid(&bad), "allowed deadtime > 2000 ns");
+
+    bad = *g431;
+    bad.pwm.arr = 1500u; /* wrong center-aligned ARR */
+    CHECK(!ak_esc_port_valid(&bad), "allowed ARR/frequency mismatch");
+
+    bad = *g431;
+    bad.pwm.timer_clk_hz = 200000000u;
+    CHECK(!ak_esc_port_valid(&bad), "allowed timer_clk > sysclk");
+
+    bad = *g431;
+    bad.periph.adc_trigger = AK_ESC_ADC_TRIG_NONE;
+    CHECK(!ak_esc_port_valid(&bad), "allowed missing ADC trigger alignment");
+
+    bad = *g071;
+    bad.periph.comp_blanking_tim1 = 0u;
+    CHECK(!ak_esc_port_valid(&bad), "allowed missing COMP TIM1 blanking");
 
     bad = *g071;
     bad.periph.dshot_timer = bad.periph.pwm_timer;

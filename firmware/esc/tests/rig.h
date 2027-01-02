@@ -38,6 +38,7 @@ struct rig {
     double w;      /* mechanical rad/s */
     double i[3];
     int locked;
+    int open_phase;  /* 0: all intact; 1..3: phase A/B/C open-circuit */
     double supply_v;
     double extra_nm; /* added load torque */
     double noise_v;  /* comparator noise amplitude */

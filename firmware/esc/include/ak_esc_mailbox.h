@@ -28,6 +28,7 @@
 
 typedef struct {
     uint32_t frame_us;
+    uint32_t fault_seq; /* hw_fault_seq snapshot when DShot produced slot */
     uint16_t value;
     uint8_t telemetry;
     uint8_t valid;
@@ -50,9 +51,11 @@ typedef void (*ak_esc_dshot_reply_fn)(void *ctx, uint32_t levels,
 typedef struct {
     /* DShot (low priority) -> Fast (high priority) SPSC command ring */
     ak_esc_mbox_cmd_t cmd_ring[AK_ESC_MBOX_CMD_CAP];
-    volatile uint32_t cmd_head;    /* written only by DShot producer */
-    volatile uint32_t cmd_tail;    /* written only by Fast consumer */
-    volatile uint32_t cmd_dropped; /* written only by DShot producer */
+    volatile uint32_t cmd_head;        /* written only by DShot producer */
+    volatile uint32_t cmd_tail;        /* written only by Fast consumer */
+    volatile uint32_t cmd_dropped;     /* written only by DShot producer */
+    volatile uint32_t dropped_bad_seq; /* rejected frames lost to full ring */
+    uint32_t dropped_bad_ack;          /* written only by Fast consumer */
 
     /* Fast (high priority) -> DShot (low priority) SPSC telemetry seqlock */
     volatile uint32_t telem_seq; /* odd while Fast producer is writing */

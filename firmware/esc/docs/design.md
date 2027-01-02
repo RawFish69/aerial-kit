@@ -43,6 +43,12 @@ two integration modes:
      disables `TIM1` outputs in silicon asynchronously and calls
      `ak_esc_mailbox_request_hw_fault()`, which `ak_esc_poll_mailbox()` turns
      into `ak_esc_on_hw_fault()` safely without reentering `ak_esc_t`.
+   - **Pre-fault epoch & reject-burst accounting:** every queued command slot
+     carries the `hw_fault_seq` snapshot observed when DShot started decoding,
+     so pre-fault slots committed after a break flush are still discarded and
+     stale replies are suppressed. Rejected frames dropped when the 16-slot
+     ring overflows are tracked via `dropped_bad_seq` so noise bursts still
+     trip `link_bad` / `SIGNAL_LOST`.
 
 ## Target port contracts (`STM32G431` & `STM32G071`)
 
@@ -62,7 +68,13 @@ and `_Static_assert` checks invariants at compile time):
 | 1 MHz timebase & one-shot | `TIM2` (32-bit) | `TIM2` (32-bit) |
 | BEMF comparators | `COMP1`/`COMP2`/`COMP3` + `TIM1` blanking | `COMP1`/`COMP2` muxed + `TIM1` blanking |
 | Sense ADC | `ADC1`/`ADC2` triggered by `TIM1_TRGO2` | `ADC1` triggered by `TIM1_TRGO2` |
-| Safe off-state & watchdog | `OSSI=1, OSSR=1`, `BKIN`/`BKIN2`, `IWDG` | `OSSI=1, OSSR=1`, `BKIN`/`BKIN2`, `IWDG` |
+| Safe off-state & watchdog | `OSSI=1, OSSR=1`, `BKIN`/`BKIN2` (`MOE` off, `AOE=0`), `IWDG` | `OSSI=1, OSSR=1`, `BKIN`/`BKIN2` (`MOE` off, `AOE=0`), `IWDG` |
+
+`ak_esc_port_deadtime_ns()` decodes STM32 `TIM1_BDTR.DTG` (assuming `CKD=00`)
+across all four piecewise ranges, and `ak_esc_port_valid()` enforces `PRIGROUP`
+bit limits, center-aligned `ARR`, dead-time matching (`150..2000 ns`), hardware
+break/MOE/`AOE=0` semantics, `TIM1_TRGO2` ADC on-time trigger alignment, and
+`TIM1` comparator blanking.
 
 ## State machine
 
@@ -205,7 +217,14 @@ What the suite shows that the software does not cover:
   measurements, turns the bridge off. Faster measurement or the hardware trip
   narrows this.
 - Overvoltage and braking are acted on in RUN, not during alignment or start.
+  Starting from IDLE is blocked while the bus reads above `overvoltage_mv`, and
+  arming requires a fresh measurement (`sense_timeout_ms`).
 - Random frames can set any throttle until the link is declared bad.
+
+`tests/test_stress.c` adds open-phase (A/B/C) detection, load-step and
+consecutive locked-rotor recovery/forgiveness, brownout/over-voltage and
+stale/non-monotonic arming guards, DShot command-storm and loss-of-signal
+timing across ALIGN/START/RUN, and mailbox burst/preemption ordering checks.
 
 ## DShot
 

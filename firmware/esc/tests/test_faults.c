@@ -227,6 +227,12 @@ static void driven_from_outside(rig_t *r, unsigned ms)
     }
 }
 
+static void open_phase_a(rig_t *r, unsigned ms)
+{
+    (void)ms;
+    r->open_phase = 1;
+}
+
 /* ---- the table --------------------------------------------------------- */
 
 #define BIT(f) (1u << (unsigned)(f))
@@ -300,6 +306,8 @@ static const fault_t faults[] = {
      0u, 0},
     {"rotor jammed", 0, 0, 0, jammed,
      50u, 0},
+    {"open phase A", 0, 0, 0, open_phase_a,
+     0u, 0},
     {"supply collapse", 0, 0, 0, sag_deep,
      60u, BIT(AK_ESC_FAULT_UNDERVOLTAGE)},
     {"supply sag", 0, 0, 0, sag_shallow,
@@ -357,6 +365,7 @@ static void stays_latched(rig_t *r, const fault_t *fault)
     r->bemf_hook = NULL;
     r->frame_hook = NULL;
     r->locked = 0;
+    r->open_phase = 0;
     r->extra_nm = 0.0;
     r->supply_v = r->m.supply_v;
     r->peak_duty = 0u;

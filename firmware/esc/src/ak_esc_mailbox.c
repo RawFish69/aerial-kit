@@ -39,24 +39,37 @@ void ak_esc_mailbox_init(ak_esc_mailbox_t *mbox, const ak_esc_t *esc)
     }
 }
 
-int ak_esc_mailbox_push_cmd(ak_esc_mailbox_t *mbox, uint32_t frame_us,
-                            const ak_esc_frame_t *frame, int valid)
+static int push_cmd_epoch(ak_esc_mailbox_t *mbox, uint32_t frame_us,
+                          uint32_t fault_seq, const ak_esc_frame_t *frame,
+                          int valid)
 {
     const uint32_t head = mbox->cmd_head;
     const uint32_t tail = mbox_load_u32(&mbox->cmd_tail);
 
     if ((uint32_t)(head - tail) >= AK_ESC_MBOX_CMD_CAP) {
-        mbox->cmd_dropped = mbox->cmd_dropped + 1u;
+        mbox_store_u32(&mbox->cmd_dropped, mbox->cmd_dropped + 1u);
+        if (!valid) {
+            mbox_store_u32(&mbox->dropped_bad_seq,
+                           mbox->dropped_bad_seq + 1u);
+        }
         return 0;
     }
     mbox->cmd_ring[head & AK_ESC_MBOX_CMD_MASK] = (ak_esc_mbox_cmd_t){
         .frame_us = frame_us,
+        .fault_seq = fault_seq,
         .value = (valid && frame != NULL) ? frame->value : 0u,
         .telemetry = (valid && frame != NULL) ? frame->telemetry : 0u,
         .valid = valid ? 1u : 0u,
     };
     mbox_store_u32(&mbox->cmd_head, head + 1u);
     return 1;
+}
+
+int ak_esc_mailbox_push_cmd(ak_esc_mailbox_t *mbox, uint32_t frame_us,
+                            const ak_esc_frame_t *frame, int valid)
+{
+    return push_cmd_epoch(mbox, frame_us, mbox_load_u32(&mbox->hw_fault_seq),
+                          frame, valid);
 }
 
 int ak_esc_mailbox_pop_cmd(ak_esc_mailbox_t *mbox, ak_esc_mbox_cmd_t *out)
@@ -145,12 +158,16 @@ unsigned ak_esc_dshot_on_edges(ak_esc_mailbox_t *mbox, uint32_t now_us,
 {
     uint16_t word;
     ak_esc_frame_t frame;
+    const uint32_t fault_seq = mbox_load_u32(&mbox->hw_fault_seq);
     const unsigned rate = ak_esc_dshot_decode_edges(edges, timer_hz, &word);
     const int valid = rate != 0u &&
                       ak_esc_dshot_parse(word, mbox->bidirectional, &frame);
 
-    (void)ak_esc_mailbox_push_cmd(mbox, now_us, &frame, valid);
+    (void)push_cmd_epoch(mbox, now_us, fault_seq, &frame, valid);
     if (!valid) {
+        return 0u;
+    }
+    if (mbox_load_u32(&mbox->hw_fault_seq) != fault_seq) {
         return 0u;
     }
     if (mbox->bidirectional && dshot_reply != NULL) {
@@ -178,11 +195,13 @@ unsigned ak_esc_poll_mailbox(ak_esc_t *esc, ak_esc_mailbox_t *mbox,
     ak_esc_mbox_cmd_t cmd;
     unsigned processed = 0u;
     const uint32_t fault_seq = mbox_load_u32(&mbox->hw_fault_seq);
+    int faulted = 0;
 
     if (fault_seq != mbox->hw_fault_ack) {
         const uint32_t head = mbox_load_u32(&mbox->cmd_head);
 
         mbox->hw_fault_ack = fault_seq;
+        mbox->dropped_bad_ack = mbox_load_u32(&mbox->dropped_bad_seq);
         mbox_store_u32(&mbox->cmd_tail, head);
         ak_esc_on_hw_fault(esc);
         esc->now_us = now_us;
@@ -196,9 +215,15 @@ unsigned ak_esc_poll_mailbox(ak_esc_t *esc, ak_esc_mailbox_t *mbox,
             const uint32_t head = mbox_load_u32(&mbox->cmd_head);
 
             mbox->hw_fault_ack = cur_fault_seq;
+            mbox->dropped_bad_ack = mbox_load_u32(&mbox->dropped_bad_seq);
             mbox_store_u32(&mbox->cmd_tail, head);
             ak_esc_on_hw_fault(esc);
+            faulted = 1;
             break;
+        }
+        /* Discard stale pre-fault slot committed after a break flush. */
+        if (cmd.fault_seq != mbox->hw_fault_ack) {
+            continue;
         }
         {
             const ak_esc_frame_t frame = {
@@ -208,6 +233,21 @@ unsigned ak_esc_poll_mailbox(ak_esc_t *esc, ak_esc_mailbox_t *mbox,
 
             ak_esc_apply_frame(esc, cmd.frame_us, &frame, cmd.valid);
             processed++;
+        }
+    }
+    if (!faulted) {
+        const uint32_t bad_seq = mbox_load_u32(&mbox->dropped_bad_seq);
+
+        if (bad_seq != mbox->dropped_bad_ack) {
+            uint32_t delta = bad_seq - mbox->dropped_bad_ack;
+
+            mbox->dropped_bad_ack = bad_seq;
+            if (delta > AK_ESC_MBOX_CMD_CAP * 2u) {
+                delta = AK_ESC_MBOX_CMD_CAP * 2u;
+            }
+            while (delta-- > 0u) {
+                ak_esc_apply_frame(esc, now_us, NULL, 0);
+            }
         }
     }
     esc->now_us = now_us;

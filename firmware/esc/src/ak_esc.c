@@ -564,9 +564,21 @@ static void command_frame(ak_esc_t *esc, const ak_esc_frame_t *frame)
     }
 }
 
+static int sense_fresh(const ak_esc_t *esc)
+{
+    const uint32_t age = esc->now_us - esc->last_sense_us;
+    const uint32_t behind = esc->last_sense_us - esc->now_us;
+
+    /* Allow buffered mailbox frames whose capture timestamp trails the latest
+     * sense sample slightly, while still rejecting stale measurements. */
+    return esc->have_sense &&
+           (age <= 1000u * (uint32_t)esc->cfg.sense_timeout_ms ||
+            behind <= 100000u);
+}
+
 static int conditions_allow_arming(const ak_esc_t *esc)
 {
-    return esc->have_sense && esc->sense.bus_mv >= esc->cfg.undervoltage_mv &&
+    return sense_fresh(esc) && esc->sense.bus_mv >= esc->cfg.undervoltage_mv &&
            esc->sense.bus_mv <= esc->cfg.overvoltage_mv &&
            esc->sense.temp_c < esc->cfg.overtemp_clear_c &&
            magnitude(esc->sense.phase_ma) < esc->cfg.current_limit_ma;
@@ -588,7 +600,7 @@ static void throttle_frame(ak_esc_t *esc, uint16_t throttle)
             esc->arm_frames = 0u;
         }
         esc->arm_frames++;
-        if (esc->arm_frames >= 10u &&
+        if (esc->arm_frames >= 10u && reached(esc->now_us, esc->arm_since_us) &&
             esc->now_us - esc->arm_since_us >= 1000u * (uint32_t)esc->cfg.arm_ms) {
             esc->arming = 0u;
             esc->fault = AK_ESC_FAULT_NONE;
@@ -604,6 +616,9 @@ static void throttle_frame(ak_esc_t *esc, uint16_t throttle)
             enter(esc, AK_ESC_IDLE);
         }
     } else if (esc->state == AK_ESC_IDLE) {
+        if (sense_fresh(esc) && esc->sense.bus_mv > esc->cfg.overvoltage_mv) {
+            return;
+        }
         begin_align(esc);
     }
 }
@@ -968,7 +983,8 @@ static int config_ok(const ak_esc_config_t *c)
            c->listen_erpm <= c->start_end_erpm &&
            c->handover_crossings >= 6u && c->advance_deg <= 25u &&
            c->zc_samples >= 1u && c->min_erpm >= 100u &&
-           c->max_erpm > c->start_end_erpm && c->max_erpm <= 1000000u &&
+           c->max_erpm > c->start_end_erpm && c->min_erpm < c->max_erpm &&
+           c->max_erpm <= 1000000u &&
            c->min_duty <= c->max_duty && c->max_duty <= AK_ESC_DUTY_ONE &&
            c->duty_up_per_ms > 0u && c->duty_down_per_ms > 0u &&
            c->current_limit_ma > 0 && c->brake_limit_ma > 0 &&

@@ -16,7 +16,8 @@ CORE := src/ak_esc.c src/ak_esc_dshot.c src/ak_esc_mailbox.c src/ak_esc_port.c
 FCSRC := $(addprefix $(FC)/,ak_dshot_gcr.c ak_dshot_edt.c ak_dshot_timing.c \
            ak_dshot_capture.c ak_output.c)
 HEADERS := $(wildcard include/*.h tests/*.h)
-TESTS := test_dshot test_safety test_braking test_motor test_faults test_mailbox
+TESTS := test_dshot test_safety test_braking test_motor test_faults test_mailbox \
+         test_stress
 
 .PHONY: all test test-sanitize size insn-count clean
 all: test
@@ -29,7 +30,7 @@ $(BUILD)/%: tests/%.c tests/rig.c $(CORE) $(FCSRC) $(HEADERS) Makefile
 # `test` keeps two cores busy without being asked to.
 # Longest first, so that two jobs finish close together.
 RUNS := run-motor run-faults-0 run-faults-1 run-braking run-safety run-dshot \
-        run-mailbox
+        run-mailbox run-stress
 .PHONY: run $(RUNS)
 
 test: $(addprefix $(BUILD)/,$(TESTS))
@@ -40,7 +41,7 @@ run: $(RUNS)
 run-faults-0 run-faults-1: run-faults-%: $(BUILD)/test_faults
 	@./$< $*/2
 
-run-motor run-braking run-safety run-dshot run-mailbox: run-%: $(BUILD)/test_%
+run-motor run-braking run-safety run-dshot run-mailbox run-stress: run-%: $(BUILD)/test_%
 	@./$<
 
 test-sanitize:

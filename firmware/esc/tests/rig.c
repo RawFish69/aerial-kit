@@ -209,7 +209,20 @@ PLANT_UNCHECKED static double plant_step(rig_t *r)
     shape[2] = -0.5 * sine + HALF_ROOT3 * cosine;
 
     for (unsigned k = 0u; k < 3u; k++) {
+        const int is_open = r->open_phase != 0 && (int)k == r->open_phase - 1;
+
         e[k] = ke * r->w * shape[k];
+        if (is_open) {
+            driven[k] = 0;
+            on[k] = 0;
+            r->i[k] = 0.0;
+            /* Inverter node is disconnected from the motor winding: PWM still
+             * drives the PCB sense node; floating reads 0 via divider. */
+            v[k] = r->bridge.leg[k] == AK_ESC_LEG_PWM
+                       ? r->supply_v * r->bridge.duty / AK_ESC_DUTY_ONE
+                       : 0.0;
+            continue;
+        }
         driven[k] = r->bridge.leg[k] != AK_ESC_LEG_FLOAT;
         on[k] = driven[k] || r->i[k] != 0.0;
         v[k] = 0.0;
@@ -223,9 +236,15 @@ PLANT_UNCHECKED static double plant_step(rig_t *r)
             count++;
         }
     }
-    vn = count >= 2 ? vn / count : (v[0] + v[1] + v[2]) / 3.0;
+    if (r->open_phase != 0 && count == 1) {
+        /* Single intact phase connected carries zero current: star point rides
+         * at that terminal minus its back-EMF. */
+    } else {
+        vn = count >= 2 ? vn / count : (v[0] + v[1] + v[2]) / 3.0;
+    }
 
     for (unsigned k = 0u; k < 3u; k++) {
+        const int is_open = r->open_phase != 0 && (int)k == r->open_phase - 1;
         const double before = r->i[k];
 
         if (count < 2 || !on[k]) {
@@ -236,7 +255,7 @@ PLANT_UNCHECKED static double plant_step(rig_t *r)
                 r->i[k] = 0.0; /* the diode stops conducting */
             }
         }
-        if (!on[k]) {
+        if (!on[k] && !is_open) {
             v[k] = vn + e[k];
         }
     }

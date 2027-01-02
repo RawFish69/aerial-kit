@@ -80,6 +80,8 @@
                 .bemf_comp_count = AK_ESC_G431_COMP_COUNT,                     \
                 .adc_instances = AK_ESC_G431_ADC_COUNT,                        \
                 .dmamux_channels = 3u,                                         \
+                .adc_trigger = AK_ESC_ADC_TRIG_TIM1_TRGO2_ON_TIME,             \
+                .comp_blanking_tim1 = 1u,                                      \
                 .dshot_capture_hz = AK_ESC_G431_DSHOT_HZ,                      \
                 .timebase_hz = 1000000u,                                       \
                 .tick_hz = 1000u,                                              \
@@ -92,6 +94,8 @@
                 .deadtime_ns = AK_ESC_G431_DEADTIME_NS,                        \
                 .dtg_reg = AK_ESC_G431_DTG,                                    \
                 .hw_break_required = 1u,                                       \
+                .break_clears_moe = 1u,                                        \
+                .break_aoe_disabled = 1u,                                      \
                 .idle_safe_off = 1u,                                           \
                 .iwdg_required = 1u,                                           \
             },                                                                 \
@@ -105,11 +109,29 @@ _Static_assert(
         AK_ESC_G431_DSHOT_PRIO, AK_ESC_G431_BG_PRIO, AK_ESC_G431_SUB_BREAK,
         AK_ESC_G431_SUB_COMM, AK_ESC_G431_SUB_SENSE, AK_ESC_G431_SUB_TICK,
         AK_ESC_G431_DSHOT_HZ, 1000000u, 1000u, AK_ESC_G431_DSHOT_BITS,
-        AK_ESC_G431_COMP_COUNT, AK_ESC_G431_ADC_COUNT, AK_ESC_G431_PWM_HZ,
-        AK_ESC_G431_DEADTIME_NS, AK_ESC_G431_PWM_ARR, 1u, 1u, 1u),
+        AK_ESC_G431_COMP_COUNT, AK_ESC_G431_ADC_COUNT,
+        AK_ESC_ADC_TRIG_TIM1_TRGO2_ON_TIME, 1u, AK_ESC_G431_SYSCLK_HZ,
+        AK_ESC_G431_PWM_HZ, AK_ESC_G431_DEADTIME_NS, AK_ESC_G431_PWM_ARR, 1u,
+        1u, 1u, 1u, 1u),
     "STM32G431 port profile violates contract invariants");
+_Static_assert(AK_ESC_G431_PRIGROUP >= (7u - AK_ESC_G431_PRIO_BITS) &&
+                   AK_ESC_G431_BG_PRIO < (1u << (7u - AK_ESC_G431_PRIGROUP)) &&
+                   AK_ESC_G431_SUB_TICK <
+                       (1u << (AK_ESC_G431_PRIGROUP -
+                               (7u - AK_ESC_G431_PRIO_BITS))),
+               "G431 NVIC priorities exceed PRIGROUP split");
+_Static_assert(AK_ESC_G431_PWM_ARR ==
+                       AK_ESC_G431_SYSCLK_HZ / (2u * AK_ESC_G431_PWM_HZ) ||
+                   AK_ESC_G431_PWM_ARR ==
+                       AK_ESC_G431_SYSCLK_HZ / (2u * AK_ESC_G431_PWM_HZ) + 1u,
+               "G431 TIM1 ARR does not match center-aligned PWM frequency");
+_Static_assert(AK_ESC_G431_DTG <= 127u &&
+                   ((uint32_t)AK_ESC_G431_DTG * 1000000u) /
+                           (AK_ESC_G431_SYSCLK_HZ / 1000u) ==
+                       AK_ESC_G431_DEADTIME_NS,
+               "G431 TIM1 DTG does not match declared deadtime_ns");
 _Static_assert((uint32_t)AK_ESC_G431_DSHOT_HZ <=
-                   (uint32_t)(65535u * 9000u), /* < 16-bit max span at 150 */
+                   (uint32_t)(65535u * 8500u), /* < 16-bit full span at 150 */
                "G431 DShot150 frame must fit inside 16-bit capture timer");
 
 #if defined(AK_ESC_PORT_TARGET_G431) && defined(__arm__)
