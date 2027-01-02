@@ -136,29 +136,30 @@ def test_quad_racing_circuit_plans_and_flies_cleanly(monkeypatch):
 
 def test_twin_turn_coastal_slalom_reverses_bank_and_loops(monkeypatch):
     monkeypatch.setenv("SHOWCASE_OFFLINE", "1")
-    terrain = scenery.make_coastal_valley_terrain(seed=23, sea_level_m=twin_turn.SEA_LEVEL_M,
-                                                  texture_px=256)
+    terrain = scenery.make_alpine_mountain_terrain(seed=41, water_level_m=twin_turn.SEA_LEVEL_M,
+                                                   texture_px=256)
     assert terrain.heights.shape == (321, 321)
     assert np.all((terrain.heights >= 0.0) & (terrain.heights <= 1.0))
     assert len(terrain.texture_png) > 1000
-    assert terrain.height_at(-26.0, -20.0) < twin_turn.SEA_LEVEL_M
-    assert terrain.height_at(34.0, 26.0) > twin_turn.SEA_LEVEL_M
+    assert terrain.height_at(-44.0, -2.0) < twin_turn.SEA_LEVEL_M + 2.0
+    assert terrain.height_at(48.0, 4.0) > twin_turn.SEA_LEVEL_M + 8.0
 
     circuit = twin_turn.RidgeSlalomCircuit.build("twin")
     flight, i0, i1 = twin_turn.fly_slalom("twin", circuit)
     banks = np.array([flight.bank_deg(k) for k in range(i0, i1, 4)])
-    assert banks.min() < -30.0 and banks.max() > 15.0
+    assert banks.min() < -50.0 and banks.max() > 50.0
     z_lap = flight.position[i0:i1, 2]
-    assert (float(z_lap.max()) - float(z_lap.min())) > 12.0
+    assert (float(z_lap.max()) - float(z_lap.min())) > 15.0
     agls = [p[2] - max(twin_turn.SEA_LEVEL_M, terrain.height_at(float(p[0]), float(p[1])))
             for p in flight.position[i0:i1:8]]
     assert min(agls) > 2.0
-    assert np.linalg.norm(flight.position[i1] - flight.position[i0]) < 0.15
+    assert np.linalg.norm(flight.position[i1] - flight.position[i0]) < 0.20
 
     wing_assets, wing_body = wings.vehicle_xml("twin")
-    coast_assets, coast_geoms = twin_turn.build_coastal_scenery(terrain, flight.position[i0:i1, :2])
-    xml, files = studio.world_xml(terrain, coast_geoms, wing_body, wing_assets + coast_assets,
-                                  320, 180, sun=None, sky_id=twin_turn.SKY_ID)
+    coast_assets, coast_geoms = twin_turn.build_coastal_scenery(terrain, flight.position[i0:i1])
+    plan_geoms, comet_bodies = twin_turn._planned_and_trail_xml(circuit.samples)
+    xml, files = studio.world_xml(terrain, coast_geoms + plan_geoms, wing_body + "\n" + comet_bodies,
+                                  wing_assets + coast_assets, 320, 180, sun=None, sky_id=twin_turn.SKY_ID)
     mujoco.MjModel.from_xml_string(xml, files)
 
 

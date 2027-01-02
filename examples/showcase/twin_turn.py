@@ -1,15 +1,16 @@
-"""The CAD AK W2 Mk1 twin-pusher flying wing carving a coastal dive-and-climb slalom with L1/TECS.
+"""AK W2 Mk1 (240 mm twin-pusher flying wing) carving a 3D alpine figure-8 under L1/TECS.
 
     python examples/showcase/twin_turn.py
 
 The aircraft flies itself on the 6-DOF MuJoCo fixed-wing backend under L1/TECS
-guidance and control allocation around a dramatic closed coastal circuit:
-cresting the headland ridge, diving toward the turquoise cove, skimming low
-past the channel buoy in a high-bank (~60 deg) S-reversal, then pulling up into
-a climbing Chandelle back over the ridge. Recording one steady-state periodic
-lap produces a true closed-loop clip with no cross-fade. Mass, inertia and
-aerodynamics in ``twin_1104.yaml`` are design estimates, so this is not a
-prediction of how the real aircraft will fly.
+guidance and control allocation around a closed 3D alpine mountain-valley
+figure-8: snapping symmetrically between ~64 deg left bank and ~61 deg right
+bank with crisp roll reversals over a pine-forested canyon, diving 20+ m into
+the glacial lake basin (surging past 21 m/s) and climbing back over the
+eastern mountain shoulder. Recording one steady-state periodic lap produces a
+true closed-loop clip with no cross-fade. Mass, inertia and aerodynamics in
+``twin_1104.yaml`` are design estimates, so this is not a prediction of how the
+real aircraft will fly.
 
 Writes ``docs/showcase/twin_turn_loop.webp`` (and ``twin_turn.webp`` with ``--still``).
 """
@@ -46,13 +47,15 @@ from sim_py.backends.mujoco_fixedwing_backend import MujocoFixedWingBackend  # n
 from sim_py.backends.mujoco_single_wing_backend import MujocoSingleWingBackend  # noqa: E402
 
 from fetch_assets import model_asset_xml  # noqa: E402
-from scenery import Terrain, make_coastal_valley_terrain, scatter  # noqa: E402
+from scenery import Terrain, make_alpine_mountain_terrain, scatter  # noqa: E402
 from studio import (  # noqa: E402
     MEDIA,
     Shot,
     Studio,
+    mocap_trail_xml,
     save_clip,
     save_still,
+    update_mocap_trail,
     world_xml,
 )
 from wings import (  # noqa: E402
@@ -67,17 +70,18 @@ from wings import (  # noqa: E402
     vehicle_xml,
 )
 
-SEA_LEVEL_M = 3.2
-SKY_ID = "kloofendal_48d_partly_cloudy_puresky"
-CLIP_FPS = 14
-CLIP_SIZE = (960, 540)
-TRAIL_COUNT = 46
-TRAIL_HISTORY_S = 2.1
+SEA_LEVEL_M = 5.0
+SKY_ID = "qwantani_afternoon_puresky"
+CLIP_FPS = 10
+CLIP_SIZE = (800, 450)
+TRAIL_COUNT = 44
+TRAIL_HISTORY_S = 2.2
+TRAIL_OFFSET_S = 0.15
 
 
 @dataclass
 class RidgeSlalomCircuit:
-    """Closed 3D coastal ridge-dive, low cove buzz, and Chandelle climb circuit."""
+    """Closed 3D constant-radius alpine figure-8 tracked monotonically by L1/TECS."""
 
     samples: np.ndarray         # (M, 3) uniform-parameter samples
     s_grid: np.ndarray          # (M + 1,) cumulative arc-length
@@ -88,27 +92,48 @@ class RidgeSlalomCircuit:
 
     @classmethod
     def build(cls, kind: str = "twin") -> "RidgeSlalomCircuit":
-        th = np.linspace(0.0, 2.0 * math.pi, 420, endpoint=False)
         if kind == "twin":
-            r0, amp, squash, speed, lead = 45.0, 14.0, 0.92, 17.0, 13.0
-            z_base, z_amp = 20.5, 8.0
+            radius, center_d, speed, lead = 30.0, 44.0, 18.0, 12.0
+            z_base, z_amp = 32.0, 9.0
         else:
-            r0, amp, squash, speed, lead = 58.0, 15.0, 0.92, 19.2, 19.0
-            z_base, z_amp = 23.0, 6.5
+            radius, center_d, speed, lead = 44.0, 62.0, 19.5, 18.0
+            z_base, z_amp = 36.0, 7.5
 
-        # Concave pinched-peanut loop oriented along the NE headland -> SW cove axis (34 deg):
-        # th ~ 0 crests high over the NE headland (+x, +y), th ~ pi dives low over the SW cove (-x, -y),
-        # with crisp concave S-turn pinch reversals at th ~ pi/2 and 3*pi/2.
-        r = r0 - amp * np.cos(2.0 * th)
-        ux, uy = r * np.cos(th), squash * r * np.sin(th)
-        rot = math.radians(34.0)
-        cx = ux * math.cos(rot) - uy * math.sin(rot) - 1.5
-        cy = ux * math.sin(rot) + uy * math.cos(rot) + 1.5
-        # High crest (~28.5 m) over NE headland -> steep dive down to ~9.5 m MSL (~4.1 m AGL)
-        # over the SW turquoise cove & channel buoy -> steep Chandelle climb back over the ridge.
-        cz = z_base + z_amp * np.cos(th - 0.15)
+        alpha = math.asin(radius / center_d)
 
-        pts = np.column_stack([cx, cy, cz])
+        def arc_pts(cx: float, cy: float, a0: float, a1: float, n: int) -> np.ndarray:
+            ang = np.linspace(a0, a1, n, endpoint=False)
+            return np.column_stack([cx + radius * np.cos(ang), cy + radius * np.sin(ang)])
+
+        def seg_pts(p0: np.ndarray, p1: np.ndarray, n: int) -> np.ndarray:
+            t = np.linspace(0.0, 1.0, n, endpoint=False)[:, None]
+            return p0 * (1.0 - t) + p1 * t
+
+        p1 = np.array([-center_d + radius * math.sin(alpha), +radius * math.cos(alpha)])
+        p2 = np.array([+center_d - radius * math.sin(alpha), -radius * math.cos(alpha)])
+        p3 = np.array([+center_d - radius * math.sin(alpha), +radius * math.cos(alpha)])
+        p4 = np.array([-center_d + radius * math.sin(alpha), -radius * math.cos(alpha)])
+
+        l_seg = float(np.linalg.norm(p2 - p1))
+        l_arc = radius * (math.pi + 2.0 * alpha)
+        n_seg = max(24, int(round(l_seg * 1.5)))
+        n_arc = max(72, int(round(l_arc * 1.5)))
+
+        xy = np.vstack([
+            seg_pts(p1, p2, n_seg),
+            arc_pts(+center_d, 0.0, -math.pi / 2 - alpha, +math.pi / 2 + alpha, n_arc),
+            seg_pts(p3, p4, n_seg),
+            arc_pts(-center_d, 0.0, -math.pi / 2 + alpha, -3.0 * math.pi / 2 - alpha, n_arc),
+        ])
+
+        ds0 = np.linalg.norm(np.diff(np.vstack([xy, xy[0:1]]), axis=0), axis=1)
+        s0 = np.concatenate([[0.0], np.cumsum(ds0)])
+        phi = 2.0 * math.pi * s0[:-1] / float(s0[-1])
+        # High eastern mountain lobe (+x, sin(phi) > 0) -> steep diving roll reversal through
+        # the pine valley -> low western glacial lake lobe (-x, sin(phi) < 0) -> climb back.
+        cz = z_base + z_amp * np.sin(phi)
+
+        pts = np.column_stack([xy, cz])
         ds = np.linalg.norm(np.diff(np.vstack([pts, pts[0:1]]), axis=0), axis=1)
         s_grid = np.concatenate([[0.0], np.cumsum(ds)])
         spline = CubicSpline(s_grid, np.vstack([pts, pts[0:1]]), bc_type="periodic")
@@ -160,7 +185,11 @@ def fly_slalom(kind: str, circuit: RidgeSlalomCircuit, laps: float = 2.45) -> tu
         spec = load_single_wing_spec(SINGLE_SPEC)
         backend, controller = MujocoSingleWingBackend(), SingleWingL1TECSController()
         cfg = single_config(speed)
-        cfg["controller"]["l1_tecs"]["l1_distance_m"] = circuit.lead_m
+        cfg["controller"]["l1_tecs"].update({
+            "l1_distance_m": circuit.lead_m,
+            "max_bank_rad": math.radians(58.0),
+            "max_pitch_rad": math.radians(22.0),
+        })
         cfg["simulation"] = {
             "mujoco": {"timestep": 0.002},
             "singlewing": {"airframe_spec": str(SINGLE_SPEC)},
@@ -219,119 +248,100 @@ def fly_slalom(kind: str, circuit: RidgeSlalomCircuit, laps: float = 2.45) -> tu
     return Flight(DT, *cols), i0, i1
 
 
-# ------------------------------------------------------------ Coastal Landmarks
-def _windsock_station_xml(x: float, y: float, terrain: Terrain) -> list[str]:
-    """Aviation windsock mast + segmented orange/white cone + telemetry box on the ridge crest."""
-    z0 = terrain.height_at(x, y) - 0.04
-    geoms = [
-        f'<geom name="ws_pad" type="cylinder" pos="{x:.2f} {y:.2f} {z0 + 0.08:.2f}" '
-        'size="0.65 0.08" material="beacon_white" contype="0" conaffinity="0" group="1"/>',
-        f'<geom name="ws_box" type="box" pos="{x - 0.36:.2f} {y + 0.22:.2f} {z0 + 0.36:.2f}" '
-        'size="0.22 0.18 0.22" material="beacon_white" contype="0" conaffinity="0" group="1"/>',
-    ]
-    for b in range(6):
-        zb = z0 + 0.15 + (b + 0.5) * 0.78
-        mat = "beacon_red" if b % 2 else "beacon_white"
-        geoms.append(
-            f'<geom name="ws_mast_{b}" type="cylinder" pos="{x:.2f} {y:.2f} {zb:.2f}" '
-            f'size="0.055 0.39" material="{mat}" contype="0" conaffinity="0" group="1"/>'
-        )
-    top_z = z0 + 4.85
-    breeze = np.array([0.82, 0.54, -0.14])
-    breeze /= np.linalg.norm(breeze)
-    for k in range(5):
-        p_a = np.array([x, y, top_z]) + (0.12 + k * 0.34) * breeze
-        p_b = np.array([x, y, top_z]) + (0.12 + (k + 1) * 0.34) * breeze
-        r_seg = 0.22 * (1.0 - 0.13 * k)
-        mat = "sock_orange" if k % 2 == 0 else "beacon_white"
-        geoms.append(
-            f'<geom name="ws_cone_{k}" type="capsule" '
-            f'fromto="{p_a[0]:.3f} {p_a[1]:.3f} {p_a[2]:.3f} {p_b[0]:.3f} {p_b[1]:.3f} {p_b[2]:.3f}" '
-            f'size="{r_seg:.3f}" material="{mat}" contype="0" conaffinity="0" group="1"/>'
-        )
-    return geoms
+# ------------------------------------------------------------ Alpine Scenery
+def _planned_and_trail_xml(planned_pts: np.ndarray) -> tuple[list[str], str]:
+    """Dynamic mocap orange flown comet trail behind the wing (no lens-clipping static line)."""
+    _ = planned_pts
+    # 2.2 s at ~18 m/s = ~40 m ribbon across 44 segments -> seg_half_len ~ 0.46 m
+    comet_bodies = mocap_trail_xml(
+        TRAIL_COUNT,
+        seg_half_len=0.46,
+        radius=0.024,
+        rgb=(0.98, 0.44, 0.10),
+        alpha=(0.03, 0.72),
+        prefix="wcomet",
+    )
+    return [], comet_bodies
 
 
-def _channel_buoy_xml(x: float, y: float) -> list[str]:
-    """Floating red/white maritime channel marker buoy in the coastal bay."""
-    z = SEA_LEVEL_M
-    return [
-        f'<geom name="buoy_ring" type="cylinder" pos="{x:.2f} {y:.2f} {z + 0.12:.2f}" '
-        'size="0.85 0.16" material="beacon_red" contype="0" conaffinity="0" group="1"/>',
-        f'<geom name="buoy_waist" type="cylinder" pos="{x:.2f} {y:.2f} {z + 0.52:.2f}" '
-        'size="0.46 0.28" material="beacon_white" contype="0" conaffinity="0" group="1"/>',
-        f'<geom name="buoy_tower" type="cylinder" pos="{x:.2f} {y:.2f} {z + 1.15:.2f}" '
-        'size="0.18 0.42" material="beacon_red" contype="0" conaffinity="0" group="1"/>',
-        f'<geom name="buoy_lamp" type="sphere" pos="{x:.2f} {y:.2f} {z + 1.72:.2f}" '
-        'size="0.16" material="buoy_light" contype="0" conaffinity="0" group="1"/>',
-    ]
+def build_coastal_scenery(terrain: Terrain, flight_xyz: np.ndarray) -> tuple[list[str], list[str]]:
+    """Build dense alpine conifer forest, glacial mountain lake, and granite boulders.
 
-
-def build_coastal_scenery(terrain: Terrain, flight_xy: np.ndarray) -> tuple[list[str], list[str]]:
-    rng = np.random.default_rng(31)
+    Name kept as ``build_coastal_scenery`` for backwards compatibility with existing smoke tests.
+    Accepts either (N, 2) or (N, 3) flight points.
+    """
+    rng = np.random.default_rng(43)
     assets: list[str] = [
-        '<material name="bay_water" rgba="0.04 0.22 0.33 1.0" specular="0.05" shininess="0.08" '
-        'roughness="0.86" reflectance="0.0"/>',
-        '<material name="beacon_red" rgba="0.84 0.15 0.11 1" specular="0.30" roughness="0.58"/>',
-        '<material name="beacon_white" rgba="0.93 0.94 0.95 1" specular="0.32" roughness="0.55"/>',
-        '<material name="sock_orange" rgba="0.96 0.38 0.07 1" specular="0.22" roughness="0.65"/>',
-        '<material name="buoy_light" rgba="1.0 0.85 0.30 1" emission="0.85" specular="0.9" roughness="0.15"/>',
+        '<material name="alpine_water" rgba="0.04 0.20 0.31 0.96" specular="0.04" shininess="0.06" '
+        'roughness="0.88" reflectance="0.0"/>',
     ]
 
-    boulder_xml, has_boulder = model_asset_xml("boulder_01", "cc0_boulder", scale=1.35)
+    boulder_xml, has_boulder = model_asset_xml("boulder_01", "cc0_boulder", scale=1.65)
     assets.extend(boulder_xml)
 
     geoms: list[str] = [
-        f'<geom name="sea_surface" type="box" pos="0 0 {SEA_LEVEL_M - 0.04:.3f}" '
-        'size="3200.0 3200.0 0.04" '
-        'material="bay_water" contype="0" conaffinity="0" group="1"/>',
-        *_windsock_station_xml(34.0, 26.0, terrain),
-        *_channel_buoy_xml(-30.0, -22.0),
+        # Glacial mountain lake nestled in the low western canyon basin
+        f'<geom name="alpine_lake" type="box" pos="-44.0 -2.0 {SEA_LEVEL_M - 0.04:.3f}" '
+        'size="95.0 72.0 0.04" '
+        'material="alpine_water" contype="0" conaffinity="0" group="1"/>',
     ]
 
+    # Granite boulders scattered along the eastern ridge shoulder, gorge crossing, and lake shore
     boulder_spots = [
-        (26.0, 18.0), (38.0, 14.0), (18.0, 31.0), (-8.0, 18.0),
-        (-22.0, 8.0), (10.0, -8.0), (24.0, -4.0), (-42.0, 14.0),
-        (46.0, 32.0), (6.0, 34.0), (-16.0, 26.0), (30.0, -16.0),
+        (44.0, 2.0), (54.0, 14.0), (36.0, -14.0), (62.0, -8.0),
+        (14.0, 16.0), (10.0, -18.0), (-8.0, 18.0), (-14.0, -20.0),
+        (-28.0, 22.0), (-64.0, 18.0), (-66.0, -16.0), (-26.0, -24.0),
+        (28.0, 24.0), (76.0, 16.0), (-78.0, 4.0), (0.0, 28.0),
     ]
     for k, (bx, by) in enumerate(boulder_spots):
-        bz = terrain.height_at(bx, by) - 0.14
-        if bz < SEA_LEVEL_M - 0.3:
+        bz = terrain.height_at(bx, by) - 0.16
+        if bz < SEA_LEVEL_M - 0.2:
             continue
         q = float(rng.uniform(0.0, math.pi))
         quat = f"{math.cos(q):.4f} 0 0 {math.sin(q):.4f}"
         if has_boulder:
             geoms.append(
-                f'<geom name="ridge_boulder_{k}" type="mesh" mesh="cc0_boulder_mesh" '
+                f'<geom name="alpine_boulder_{k}" type="mesh" mesh="cc0_boulder_mesh" '
                 f'pos="{bx:.2f} {by:.2f} {bz:.2f}" quat="{quat}" material="cc0_boulder_mat" '
                 'contype="0" conaffinity="0" group="1"/>'
             )
         else:
             geoms.append(
-                f'<geom name="ridge_boulder_{k}" type="mesh" mesh="rock{k % 3}" '
-                f'pos="{bx:.2f} {by:.2f} {bz + 0.12:.2f}" quat="{quat}" material="rock" '
+                f'<geom name="alpine_boulder_{k}" type="mesh" mesh="rock{k % 3}" '
+                f'pos="{bx:.2f} {by:.2f} {bz + 0.15:.2f}" quat="{quat}" material="rock" '
                 'contype="0" conaffinity="0" group="1"/>'
             )
 
-    sub_xy = flight_xy[::6]
+    sub = flight_xyz[::6]
+    has_z = sub.ndim == 2 and sub.shape[1] >= 3
 
     def keep_clear(x: float, y: float) -> bool:
-        if math.hypot(x - 34.0, y - 26.0) < 9.0:
+        gz = terrain.height_at(x, y)
+        if gz < SEA_LEVEL_M + 0.6:
             return True
-        d_track = float(np.min(np.hypot(sub_xy[:, 0] - x, sub_xy[:, 1] - y)))
+        if has_z:
+            # Keep trees well clear of the 3D flight tube (allowing dense pines right underneath high passes!)
+            d_xy = np.hypot(sub[:, 0] - x, sub[:, 1] - y)
+            near = d_xy < 10.5
+            if np.any(near):
+                min_clearance_z = float(np.min(sub[near, 2] - (gz + 8.5)))
+                if min_clearance_z < 3.5:
+                    return True
+            return False
+        d_track = float(np.min(np.hypot(sub[:, 0] - x, sub[:, 1] - y)))
         return d_track < 9.5
 
     geoms.extend(
         scatter(
             terrain,
-            seed=29,
+            seed=47,
             keep_clear=keep_clear,
-            count=430,
-            rocks=65,
-            inner_m=10.0,
-            outer_m=235.0,
-            min_elev_m=SEA_LEVEL_M + 1.8,
-            max_elev_m=36.0,
+            count=680,
+            rocks=90,
+            inner_m=2.0,
+            outer_m=265.0,
+            min_elev_m=SEA_LEVEL_M + 0.7,
+            max_elev_m=46.0,
         )
     )
     return assets, geoms
@@ -343,7 +353,7 @@ def build_periodic_wing_camera(flight: Flight, i0: int, i1: int) -> tuple[np.nda
     vel = (np.roll(pos, -1, axis=0) - np.roll(pos, 1, axis=0)) / (2.0 * flight.dt)
     banks = np.array([flight.bank_deg(k) for k in range(i0, i1)], float)
 
-    win = max(5, int(round(0.75 / flight.dt)))
+    win = max(5, int(round(0.65 / flight.dt)))
     idx = np.arange(-win, win + 1)
     weights = np.exp(-0.5 * (idx / (0.42 * win)) ** 2)
     weights /= weights.sum()
@@ -358,54 +368,74 @@ def build_periodic_wing_camera(flight: Flight, i0: int, i1: int) -> tuple[np.nda
 
 def wing_shot(flight: Flight, i: int, i0: int, smooth_v: np.ndarray,
               smooth_bank: np.ndarray, kind: str) -> Shot:
-    """Dynamic chase camera swinging with the wing's bank reversals, dives, and climbs."""
+    """Wide cinematic chase camera showcasing the wing's upper planform across +/-60 deg reversals."""
     k = (i - i0) % len(smooth_v)
     v = smooth_v[k]
     horiz = max(1e-3, math.hypot(v[0], v[1]))
     heading = math.atan2(v[1], v[0])
     climb_deg = math.degrees(math.atan2(v[2], horiz))
-    az_offset = float(np.clip(0.32 * smooth_bank[k], -18.0, 18.0)) - 15.0
-    elev = float(np.clip(-18.5 + 0.55 * climb_deg, -28.0, -9.0))
-    dist = 0.76 if kind == "twin" else 1.16
+    # Swing smoothly to the upper/outside of each banked turn so the grey/orange wing planform
+    # stays brightly visible against the alpine pines and mountain peaks on BOTH left and right turns.
+    az_offset = float(np.clip(0.36 * smooth_bank[k], -24.0, 24.0))
+    elev = float(np.clip(-18.5 + 0.35 * climb_deg, -25.0, -11.0))
+    dist = 0.84 if kind == "twin" else 1.24
     fwd = np.array([math.cos(heading), math.sin(heading), 0.0])
-    look = flight.position[i] + (0.10 if kind == "twin" else 0.15) * fwd
-    return Shot(look, distance=dist, azimuth=math.degrees(heading) + az_offset, elevation=elev, fovy=44.0)
+    look = flight.position[i] + (0.11 if kind == "twin" else 0.15) * fwd
+    return Shot(look, distance=dist, azimuth=math.degrees(heading) + az_offset, elevation=elev, fovy=50.0)
 
 
-def update_wing_trail(studio: Studio, flight: Flight, i: int) -> None:
-    """No-op kept for caller compatibility; wing renders cleanly without a lens-clipping trail."""
-    _ = (studio, flight, i)
+def update_wing_trail(studio: Studio, flight: Flight, i: int, i0: int | None = None, i1: int | None = None) -> None:
+    """Update the dynamic mocap orange comet trail aft of the wing (oldest -> newest)."""
+    import mujoco
+
+    lap_len = (i1 - i0) if (i0 is not None and i1 is not None and i1 > i0) else None
+    step_span = max(1, int(round(TRAIL_HISTORY_S / flight.dt)))
+    offset_steps = max(1, int(round(TRAIL_OFFSET_S / flight.dt)))
+
+    def sample_pos(idx_raw: int) -> np.ndarray:
+        if lap_len is not None and i0 is not None:
+            return flight.position[i0 + ((idx_raw - i0) % lap_len)]
+        return flight.position[max(0, min(len(flight.position) - 1, idx_raw))]
+
+    # Oldest -> newest, ending offset_steps behind the wing so the trail never clips the camera
+    pts = np.array([
+        sample_pos(i - offset_steps - int(round((TRAIL_COUNT - k) * step_span / TRAIL_COUNT)))
+        for k in range(TRAIL_COUNT + 1)
+    ])
+    update_mocap_trail(studio, pts, TRAIL_COUNT, prefix="wcomet")
+    mujoco.mj_forward(studio.model, studio.data)
 
 
 def build_scene(kind: str = "twin", width: int = 1920, height: int = 1080):
-    terrain = make_coastal_valley_terrain(seed=23, sea_level_m=SEA_LEVEL_M)
+    terrain = make_alpine_mountain_terrain(seed=41, water_level_m=SEA_LEVEL_M)
     circuit = RidgeSlalomCircuit.build(kind)
     flight, i0, i1 = fly_slalom(kind, circuit)
 
     lap_pos = flight.position[i0:i1]
     agls = [p[2] - max(SEA_LEVEL_M, terrain.height_at(float(p[0]), float(p[1]))) for p in lap_pos[::3]]
-    if min(agls) < 1.5:
+    if min(agls) < 2.0:
         raise RuntimeError(f"wing came too close to terrain/water (min AGL {min(agls):.2f} m)")
 
     wing_assets, wing_body = vehicle_xml(kind)
-    coast_assets, coast_geoms = build_coastal_scenery(terrain, lap_pos[:, :2])
+    scenery_assets, scenery_geoms = build_coastal_scenery(terrain, lap_pos)
+    plan_geoms, comet_bodies = _planned_and_trail_xml(circuit.samples)
 
     xml, files = world_xml(
         terrain,
-        coast_geoms,
-        wing_body,
-        wing_assets + coast_assets,
+        scenery_geoms + plan_geoms,
+        wing_body + "\n" + comet_bodies,
+        wing_assets + scenery_assets,
         width,
         height,
         sun=None,
-        gain=1.06,
+        gain=1.08,
         sky_id=SKY_ID,
-        sky_yaw_deg=155.0,
-        extent=34.0,
-        zfar=95.0,
-        shadowclip=2.6,
-        haze=0.14,
-        haze_rgb=(0.74, 0.79, 0.86),
+        sky_yaw_deg=125.0,
+        extent=48.0,
+        zfar=130.0,
+        shadowclip=2.8,
+        haze=0.16,
+        haze_rgb=(0.76, 0.80, 0.86),
     )
     studio = Studio(xml, files, terrain, width, height)
 
@@ -421,6 +451,8 @@ def build_scene(kind: str = "twin", width: int = 1920, height: int = 1080):
         "bank_max_deg": float(max(banks)),
         "agl_min_m": float(min(agls)),
         "agl_max_m": float(max(agls)),
+        "z_min_m": float(lap_pos[:, 2].min()),
+        "z_max_m": float(lap_pos[:, 2].max()),
         "closure_cm": closure_cm,
     }
     return studio, flight, i0, i1, stats
@@ -431,16 +463,17 @@ def main() -> None:
     parser.add_argument("--wing", choices=("twin", "single"), default="twin")
     parser.add_argument("--still", action="store_true", help="render a 1920x1080 still frame as well")
     parser.add_argument("--stills-only", action="store_true", help="render only the 1920x1080 still frame")
-    parser.add_argument("--preview-frames", action="store_true", help="save 4 key inspection frames")
+    parser.add_argument("--preview-frames", action="store_true", help="save 6 key inspection frames")
     parser.add_argument("--out", type=lambda s: Path(s).resolve(), default=MEDIA)
     args = parser.parse_args()
 
     render_w, render_h = (1920, 1080) if (args.still or args.stills_only) else CLIP_SIZE
     studio, flight, i0, i1, stats = build_scene(kind=args.wing, width=render_w, height=render_h)
     print(
-        f"twin_turn [{stats['kind']}]: circuit {stats['lap_m']:.1f} m in {stats['lap_s']:.2f} s "
+        f"twin_turn [{stats['kind']}]: alpine fig-8 {stats['lap_m']:.1f} m in {stats['lap_s']:.2f} s "
         f"(airspeed {stats['v_min']:.1f}..{stats['v_max']:.1f} m/s, "
         f"bank {stats['bank_min_deg']:+.1f}..{stats['bank_max_deg']:+.1f} deg, "
+        f"z {stats['z_min_m']:.1f}..{stats['z_max_m']:.1f} m, "
         f"AGL {stats['agl_min_m']:.1f}..{stats['agl_max_m']:.1f} m, "
         f"loop closure {stats['closure_cm']:.2f} cm)"
     )
@@ -449,7 +482,7 @@ def main() -> None:
     hero_i = i0 + int(0.18 * (i1 - i0))
     if args.still or args.stills_only:
         pose(studio, flight, hero_i, args.wing)
-        update_wing_trail(studio, flight, hero_i)
+        update_wing_trail(studio, flight, hero_i, i0, i1)
         save_still(studio.render(wing_shot(flight, hero_i, i0, smooth_v, smooth_bank, args.wing)),
                    "twin_turn", args.out)
         if args.stills_only:
@@ -464,7 +497,7 @@ def main() -> None:
     for k in range(n_frames):
         idx = i0 + int(round(k * (i1 - i0) / n_frames))
         pose(studio, flight, idx, args.wing)
-        update_wing_trail(studio, flight, idx)
+        update_wing_trail(studio, flight, idx, i0, i1)
         img = studio.render(wing_shot(flight, idx, i0, smooth_v, smooth_bank, args.wing))
         if img.size != CLIP_SIZE:
             img = img.resize(CLIP_SIZE, Image.LANCZOS)
@@ -473,10 +506,10 @@ def main() -> None:
     if args.preview_frames:
         prev_dir = REPO / ".local" / "previews"
         prev_dir.mkdir(parents=True, exist_ok=True)
-        for q_idx, frac in enumerate((0.0, 0.25, 0.50, 0.75)):
+        for q_idx, frac in enumerate((0.0, 0.17, 0.34, 0.50, 0.67, 0.84)):
             f_i = int(frac * len(frames)) % len(frames)
-            frames[f_i].save(prev_dir / f"twin_turn_f{q_idx}.png")
-        print(f"wrote 4 preview frames to {prev_dir}")
+            frames[f_i].save(prev_dir / f"alpine_wing_f{q_idx}.png")
+        print(f"wrote 6 preview frames to {prev_dir}")
 
     save_clip(frames, "twin_turn_loop", CLIP_FPS, args.out)
 

@@ -305,6 +305,90 @@ def make_coastal_valley_terrain(seed: int = 23, half_m: float = 260.0, hill_m: f
     return Terrain(half_m, hill_m, heights, out.getvalue())
 
 
+def make_alpine_mountain_terrain(seed: int = 41, half_m: float = 300.0, hill_m: float = 92.0,
+                                 water_level_m: float = 5.0, texture_px: int = 3584) -> Terrain:
+    """Alpine mountain valley and conifer forest amphitheater with glacial canyon lake.
+
+    Broad glacial ridges rise to 55..88 m around the perimeter, opening onto a
+    low pine-forested canyon lake basin in the west (-x) and an elevated rocky
+    mountain shoulder in the east (+x) to frame a 3D alpine figure-8 flight.
+    """
+    rng = np.random.default_rng(seed)
+    n = 321
+    axis = np.linspace(-half_m, half_m, n)
+    xx, yy = np.meshgrid(axis, axis)
+    rr = np.hypot(xx, yy)
+
+    # Valley floor gently slopes from an elevated eastern mountain shoulder (~18 m at +44, 0)
+    # down into a low western glacial canyon lake basin (~3 m at -44, 0).
+    base_floor = 9.2 + 5.2 * np.tanh((xx - 4.0) / 38.0)
+
+    # Eastern forested mountain shoulder under the high figure-8 lobe (peaks ~19 m, clear of 28..34 m flight)
+    east_shoulder = 6.2 * np.exp(-(((xx - 48.0) / 34.0) ** 2 + ((yy - 4.0) / 32.0) ** 2))
+    # Western canyon lake depression under the low diving lobe (dips below water_level_m = 5.0 m)
+    west_lake = 3.2 * np.exp(-(((xx + 44.0) / 34.0) ** 2 + ((yy + 2.0) / 26.0) ** 2))
+    # Central river channel meandering through the gorge crossing
+    river_y = 9.0 * np.sin(xx / 45.0) - 4.0
+    river_cut = 2.0 * np.exp(-(((yy - river_y) / 14.0) ** 2)) * np.clip((30.0 - xx) / 60.0, 0.0, 1.0)
+
+    # Broad surrounding alpine mountain range (r > 78 m): sculpted natural peaks & ridges, no spires
+    north_range = 52.0 * np.exp(-(((xx + 22.0) / 115.0) ** 2 + ((yy - 168.0) / 72.0) ** 2))
+    ne_peak = 68.0 * np.exp(-(((xx - 148.0) / 86.0) ** 2 + ((yy - 128.0) / 78.0) ** 2))
+    nw_peak = 64.0 * np.exp(-(((xx + 158.0) / 88.0) ** 2 + ((yy - 118.0) / 74.0) ** 2))
+    south_range = 56.0 * np.exp(-(((xx - 18.0) / 120.0) ** 2 + ((yy + 165.0) / 74.0) ** 2))
+    se_peak = 62.0 * np.exp(-(((xx - 162.0) / 82.0) ** 2 + ((yy + 112.0) / 72.0) ** 2))
+    sw_peak = 54.0 * np.exp(-(((xx + 166.0) / 84.0) ** 2 + ((yy + 116.0) / 74.0) ** 2))
+    rim = 24.0 * np.clip((rr - 108.0) / (half_m - 108.0), 0.0, 1.0) ** 1.35
+
+    ridge_noise = (0.62 + 0.58 * _noise(rng, n, 6) + 0.25 * _noise(rng, n, 15))
+    mountains = (north_range + ne_peak + nw_peak + south_range + se_peak + sw_peak + rim) * ridge_noise
+
+    # Gentle organic undulations in the valley floor, stronger crags higher on mountain flanks
+    valley_relief = (2.8 * (_noise(rng, n, 10) - 0.48)
+                     + 1.4 * (_noise(rng, n, 24) - 0.5)
+                     + 0.6 * (_noise(rng, n, 52) - 0.5))
+    h_m = base_floor + east_shoulder - west_lake - river_cut + mountains + valley_relief
+    h_m = gaussian_filter(np.clip(h_m, 1.2, hill_m - 0.5), sigma=1.4)
+    heights = np.clip(h_m / hill_m, 0.0, 1.0)
+
+    px = texture_px
+    meadow = _tile_cc0_or_fallback(rng, "aerial_grass_rock", px, 34, 8,
+                                   (44, 78, 38), (78, 104, 48), tint=(0.74, 0.94, 0.72))
+    granite = _tile_cc0_or_fallback(rng, "aerial_rocks_02", px, 28, 7,
+                                    (102, 104, 108), (138, 140, 144), tint=(0.90, 0.92, 0.97))
+    gravel = _tile_cc0_or_fallback(rng, "coast_sand_rocks_02", px, 30, 8,
+                                   (142, 134, 118), (168, 158, 142), tint=(0.86, 0.85, 0.84))
+
+    elev = _height_image(heights, hill_m, px)[..., None]
+    slope = _slope_map(heights, half_m, hill_m, px)[..., None]
+    patch = (_noise(rng, px, 28)[..., None] - 0.5) * 0.20
+
+    # Steep slopes and high ridges expose natural granite rock faces
+    w_rock = np.clip((slope + patch - 0.16) * 2.9 + np.clip((elev - 34.0) / 36.0, 0.0, 0.65), 0.0, 0.94)
+    land_rgb = meadow * (1.0 - w_rock) + granite * w_rock
+
+    # High-altitude alpine snow / scree dusting above 48 m on flatter shelves (patchy, never striped)
+    snow_noise = (_noise(rng, px, 18)[..., None] - 0.45) * 14.0
+    w_snow = np.clip((elev + snow_noise - 48.0) / 18.0, 0.0, 0.82) * np.clip(1.28 - slope * 1.4, 0.15, 1.0)
+    snow_rgb = np.array([232.0, 238.0, 246.0], np.float32)
+    land_rgb = land_rgb * (1.0 - w_snow) + snow_rgb * w_snow
+
+    # Rocky gravel riverbank around the glacial lake
+    shore = np.clip(1.0 - (elev - water_level_m) / (2.0 + 1.2 * patch), 0.0, 1.0)
+    land_rgb = land_rgb * (1.0 - shore * 0.85) + gravel * (shore * 0.85)
+
+    # Glacial teal-blue lakebed bathymetry
+    depth = np.clip(water_level_m - elev, 0.0, 8.0)
+    lake_rgb = (np.array([24.0, 96.0, 118.0], np.float32) * np.exp(-depth * 0.45)
+                + np.array([10.0, 42.0, 68.0], np.float32) * (1.0 - np.exp(-depth * 0.45)))
+    w_under = np.clip((water_level_m + 0.15 - elev) / 0.35, 0.0, 1.0)
+    canvas = land_rgb * (1.0 - w_under) + lake_rgb * w_under
+
+    out = io.BytesIO()
+    Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8)).save(out, format="PNG")
+    return Terrain(half_m, hill_m, heights, out.getvalue())
+
+
 # --------------------------------------------------------------------- sky
 def _value3(points: np.ndarray, lattice: np.ndarray) -> np.ndarray:
     """Trilinear value noise at 3-D points."""

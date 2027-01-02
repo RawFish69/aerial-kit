@@ -11,10 +11,10 @@ controller flies the simulated vehicle, and the camera and props follow its
 state.
 
 <p align="center">
-  <img src="docs/showcase/twin_turn_loop.webp" alt="AK W2 Mk1 240 mm twin-pusher flying wing diving off a coastal ridge into a low bay skim and climbing Chandelle reversal" width="100%">
+  <img src="docs/showcase/twin_turn_loop.webp" alt="AK W2 Mk1 240 mm twin-pusher flying wing carving a 3D alpine figure-8 through pine-forested mountains and a glacial canyon lake" width="100%">
 </p>
 
-***AK W2 Mk1** (240 mm twin-pusher flying wing) diving off a coastal headland into a low cove skim and climbing Chandelle reversal under L1/TECS guidance.*
+***AK W2 Mk1** (240 mm twin-pusher flying wing) carving a 3D alpine figure-8 through pine-forested mountains: symmetric ±60° left/right bank reversals, a 21 m canyon dive past the glacial lake, and a climbing pull-up back over the ridge under L1/TECS guidance.*
 
 <p align="center">
   <img src="docs/showcase/quad_racing_loop.webp" alt="AK Q5 Mk1 5-inch deadcat FPV quadrotor banking through air-race gates and slalom pylons along a dashed blue minimum-snap line" width="100%">
