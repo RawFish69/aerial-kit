@@ -233,7 +233,9 @@
 [data-theme~="classic"] .topbar .bp5-tag.bp5-intent-warning { background: #ffd65c; color: #000; }
 [data-theme~="classic"] .topbar .bp5-tag.bp5-intent-success { background: #2f9e44; color: #fff; }
 [data-theme~="classic"] .topbar .bp5-tag.bp5-intent-danger { background: #d7263d; color: #fff; }
-[data-theme~="classic"] .viewport .bp5-tag { background: rgba(0, 0, 0, 0.55); color: #72ca9b; }
+[data-theme~="classic"] .viewport .bp5-tag:not([class*="bp5-intent-"]) { background: rgba(20, 23, 29, 0.78); color: #eceef2; }
+[data-theme~="classic"] .viewport .bp5-tag.bp5-intent-success { background: rgba(20, 53, 35, 0.88); color: #86d9a7; }
+[data-theme~="classic"] .viewport .bp5-tag.bp5-intent-warning { background: rgba(61, 45, 13, 0.9); color: #ffc968; }
 
 /* ---- Classic: window chrome --------------------------------------------- */
 

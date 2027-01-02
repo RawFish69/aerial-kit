@@ -33,6 +33,10 @@
   --target: #dd9fdd;
   --caution: #ffc261;
   --warning: #ff8a80;
+  --normal: #62cf91;
+  --horizon-ink: #f6f7f9;
+  --horizon-symbol: #ffe066;
+  --viewport-hint: #b8c0cc;
 
   --ok-ink: #86d9a7;
   --ok-bg: #143523;
@@ -85,6 +89,10 @@
   --target: #8a3a8a;
   --caution: #9a5b00;
   --warning: #b3261e;
+  --normal: #14603a;
+  --horizon-ink: #f6f7f9;
+  --horizon-symbol: #ffe066;
+  --viewport-hint: #3e4652;
 
   --ok-ink: #14603a;
   --ok-bg: #def1e5;
@@ -210,6 +218,8 @@
 [data-theme~='modern'] .bp5-input-group .bp5-input:not(:first-child) { padding-left: 34px; }
 [data-theme~='modern'] .bp5-input-group > .bp5-icon { top: 50%; transform: translateY(-50%); margin: 0 10px; color: var(--ink-faint); }
 [data-theme~='modern'] .bp5-html-select select { padding: 0 32px 0 12px; }
+[data-theme~='modern'] select:not(.bp5-html-select select) { padding: 0 10px; }
+[data-theme~='modern'] select option { background: var(--surface); color: var(--ink); }
 [data-theme~='modern'] .bp5-html-select > .bp5-icon { top: 50%; transform: translateY(-50%); color: var(--ink-soft); }
 [data-theme~='modern'] .bp5-html-select.bp5-minimal select { border-color: transparent; background: transparent; }
 
@@ -424,10 +434,15 @@
 
 @media (max-width: 760px) {
   [data-theme~='modern'] .bp5-html-table.params tr.group td { background: transparent; }
-  [data-theme~='modern'] .bp5-html-table.params tr.edited td { background: transparent; color: var(--ink); }
-  [data-theme~='modern'] .bp5-html-table.params tr.edited { background: var(--accent-soft); }
+  [data-theme~='modern'] .bp5-html-table.params tr.edited td { background: transparent; color: var(--on-accent-soft); }
+  [data-theme~='modern'] .bp5-html-table.params tr.edited { background: var(--accent-soft); border-radius: 6px; padding-inline: 8px; }
   [data-theme~='modern'] .bp5-html-table.params :is(th, td) { border-bottom: 0; }
 }
+
+[data-theme~='modern'] table.grid th { color: var(--ink-faint); font-size: 13px; border-bottom-color: var(--rule); }
+[data-theme~='modern'] table.grid td { color: var(--ink); border-bottom-color: var(--rule); }
+[data-theme~='modern'] table.grid tr.output-held td { background: var(--warn-bg); color: var(--warn-ink); }
+[data-theme~='modern'] :is(.preflight-lines, .preflight-count) code { background: transparent; color: inherit; padding: 0; }
 
 /* ---- status bar --------------------------------------------------------- */
 
@@ -437,11 +452,65 @@
 /* ---- instruments -------------------------------------------------------- */
 
 [data-theme~='modern'] :is(.horizon, .att-trace, .readout, .outputs-map, .outputs-bars, .sticks) { background: var(--surface); border-color: var(--rule); border-radius: var(--radius-group); }
-[data-theme~='modern'] .viewport { border-radius: var(--radius-group); border-color: var(--rule); }
-/* The 3D scene is dark in both schemes, so what sits on it keeps dark colours. */
-[data-theme~='modern'] .viewport .bp5-button:not([class*='bp5-intent-']) { background: #3b414a; color: #f4f5f7; }
-[data-theme~='modern'] .viewport .bp5-button.bp5-active:not([class*='bp5-intent-']) { background: #8fc0ff; color: #06294d; }
-[data-theme~='modern'] .viewport .bp5-tag { background: #16181c; color: #f4f5f7; }
+[data-theme~='modern'] .viewport {
+  border-radius: var(--radius-group);
+  border-color: var(--rule);
+  background: radial-gradient(ellipse at 50% 42%, #2c333f 0%, #1d222b 65%, #13171d 100%);
+}
+[data-theme~='modern'] .viewport-hint { color: var(--viewport-hint); }
+[data-theme~='modern'] .viewport .bp5-button:not([class*='bp5-intent-']) {
+  background: rgba(53, 59, 69, 0.88);
+  color: #f4f5f7;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+[data-theme~='modern'] .viewport .bp5-button.bp5-active:not([class*='bp5-intent-']) { background: #8fc0ff; color: #06294d; box-shadow: none; }
+[data-theme~='modern'] .viewport .bp5-tag:not([class*='bp5-intent-']) {
+  background: rgba(20, 23, 29, 0.82);
+  color: #eceef2;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+}
+[data-theme~='modern'] .viewport .bp5-tag.viewport-model { color: #c8d0dc; }
+[data-theme~='modern'] .viewport .bp5-tag.bp5-minimal.bp5-intent-success {
+  background: rgba(20, 53, 35, 0.88);
+  color: #86d9a7;
+  box-shadow: inset 0 0 0 1px rgba(134, 217, 167, 0.35);
+}
+[data-theme~='modern'] .viewport .bp5-tag.bp5-minimal.bp5-intent-warning {
+  background: rgba(61, 45, 13, 0.9);
+  color: #ffc968;
+  box-shadow: inset 0 0 0 1px rgba(255, 201, 104, 0.4);
+}
+
+/* Light Modern uses a light drafting studio floor so dark carbon and UI cards harmonize. */
+[data-theme~='light'] .viewport {
+  background: radial-gradient(ellipse at 50% 38%, #eef2f7 0%, #dce3ed 68%, #c4cedb 100%);
+}
+[data-theme~='light'] .viewport .bp5-button:not([class*='bp5-intent-']) {
+  background: rgba(255, 255, 255, 0.9);
+  color: #17191d;
+  box-shadow: inset 0 0 0 1px rgba(23, 25, 29, 0.16);
+}
+[data-theme~='light'] .viewport .bp5-button.bp5-active:not([class*='bp5-intent-']) {
+  background: #0b5cad;
+  color: #ffffff;
+  box-shadow: none;
+}
+[data-theme~='light'] .viewport .bp5-tag:not([class*='bp5-intent-']) {
+  background: rgba(255, 255, 255, 0.88);
+  color: #17191d;
+  box-shadow: inset 0 0 0 1px rgba(23, 25, 29, 0.14);
+}
+[data-theme~='light'] .viewport .bp5-tag.viewport-model { color: #444a54; }
+[data-theme~='light'] .viewport .bp5-tag.bp5-minimal.bp5-intent-success {
+  background: var(--ok-bg);
+  color: var(--ok-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ok-ink) 35%, transparent);
+}
+[data-theme~='light'] .viewport .bp5-tag.bp5-minimal.bp5-intent-warning {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn-ink) 35%, transparent);
+}
 
 /* ---- words that must not be skimmed past -------------------------------- */
 

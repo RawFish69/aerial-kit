@@ -1,5 +1,36 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { applyTheme, isModernTheme, loadTheme } from '../src/ui/theme';
+
+const STYLES_DIR = path.resolve(__dirname, '../src/styles');
+
+function parseBlockTokens(css: string, selector: string): Record<string, string> {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(css);
+  if (!match) return {};
+  const tokens: Record<string, string> = {};
+  for (const decl of match[1]!.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)) {
+    tokens[decl[1]!] = decl[2]!.trim();
+  }
+  return tokens;
+}
+
+function relativeLuminance(hex: string): number {
+  const clean = hex.replace('#', '');
+  const channel = (offset: number) => {
+    const v = Number.parseInt(clean.slice(offset, offset + 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(0) + 0.7152 * channel(2) + 0.0722 * channel(4);
+}
+
+function contrastRatio(fg: string, bg: string): number {
+  const a = relativeLuminance(fg);
+  const b = relativeLuminance(bg);
+  const [hi, lo] = a >= b ? [a, b] : [b, a];
+  return (hi + 0.05) / (lo + 0.05);
+}
 
 beforeEach(() => {
   localStorage.clear();
@@ -37,5 +68,65 @@ describe('configurator theme defaults', () => {
     expect(document.documentElement.dataset.theme).toBe('classic og');
     expect(document.documentElement.style.colorScheme).toBe('light');
     expect(document.body.classList.contains('bp5-dark')).toBe(false);
+  });
+
+  it('keeps dark Modern and Light Modern tokens above WCAG AA contrast and preserves viewport tag intents', () => {
+    const baseCss = fs.readFileSync(path.join(STYLES_DIR, 'base.css'), 'utf8');
+    const modernCss = fs.readFileSync(path.join(STYLES_DIR, 'modern.css'), 'utf8');
+    const classicCss = fs.readFileSync(path.join(STYLES_DIR, 'classic.css'), 'utf8');
+
+    const baseTokens = parseBlockTokens(baseCss, ':root');
+    const darkTokens = { ...baseTokens, ...parseBlockTokens(modernCss, "[data-theme~='modern']") };
+    const lightTokens = { ...darkTokens, ...parseBlockTokens(modernCss, "[data-theme~='light']") };
+
+    const textPairs: ReadonlyArray<readonly [string, string, number]> = [
+      ['--ink', '--paper', 4.5],
+      ['--ink', '--surface', 4.5],
+      ['--ink', '--raised', 4.5],
+      ['--ink', '--sunken', 4.5],
+      ['--ink-soft', '--surface', 4.5],
+      ['--ink-faint', '--surface', 4.5],
+      ['--ink-faint', '--sunken', 4.5],
+      ['--ink-faint', '--accent-soft', 4.5],
+      ['--accent', '--surface', 4.5],
+      ['--on-accent', '--accent', 4.5],
+      ['--on-accent-soft', '--accent-soft', 4.5],
+      ['--ok-ink', '--ok-bg', 4.5],
+      ['--on-ok', '--ok-fill', 4.5],
+      ['--warn-ink', '--warn-bg', 4.5],
+      ['--on-warn', '--warn-fill', 4.5],
+      ['--danger-ink', '--danger-bg', 4.5],
+      ['--on-danger', '--danger-fill', 4.5],
+      ['--normal', '--surface', 4.5],
+      ['--normal', '--sunken', 4.5],
+      ['--horizon-ink', '--sky', 4.5],
+      ['--horizon-ink', '--ground', 4.5],
+      ['--horizon-symbol', '--sky', 4.5],
+      ['--horizon-symbol', '--ground', 4.5],
+    ];
+
+    for (const [name, tokens] of [
+      ['dark Modern', darkTokens],
+      ['Light Modern', lightTokens],
+    ] as const) {
+      for (const [fgKey, bgKey, minRatio] of textPairs) {
+        const fg = tokens[fgKey];
+        const bg = tokens[bgKey];
+        expect(fg, `${name} missing ${fgKey}`).toMatch(/^#[0-9a-f]{6}$/i);
+        expect(bg, `${name} missing ${bgKey}`).toMatch(/^#[0-9a-f]{6}$/i);
+        expect(
+          contrastRatio(fg!, bg!),
+          `${name}: ${fgKey} (${fg}) on ${bgKey} (${bg})`,
+        ).toBeGreaterThanOrEqual(minRatio);
+      }
+    }
+
+    // Neutral viewport tag overrides must not clobber success/warning intents in any theme.
+    expect(modernCss).toContain(".viewport .bp5-tag:not([class*='bp5-intent-'])");
+    expect(modernCss).toContain(".viewport .bp5-tag.bp5-minimal.bp5-intent-warning");
+    expect(classicCss).toContain('.viewport .bp5-tag:not([class*="bp5-intent-"])');
+    expect(classicCss).toContain('.viewport .bp5-tag.bp5-intent-warning');
+    expect(modernCss).toContain('table.grid tr.output-held td');
+    expect(modernCss).toContain(':is(.preflight-lines, .preflight-count) code');
   });
 });

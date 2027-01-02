@@ -27,6 +27,8 @@
   --normal: #32a467;       /* GREEN4 */
   --sky: #215db0;          /* BLUE2 */
   --ground: #77450d;       /* ORANGE1 */
+  --horizon-ink: #f6f7f9;
+  --horizon-symbol: #ffe066;
 
   --ok-ink: #72ca9b;
   --warn-ink: #fbb360;
@@ -635,6 +637,41 @@ p:last-child {
   font-style: italic;
 }
 
+.good {
+  color: var(--ok-ink);
+  font-weight: 600;
+}
+
+table.grid {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+table.grid th {
+  text-align: left;
+  font-size: 12px;
+  color: var(--ink-faint);
+  font-weight: 650;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--rule);
+}
+
+table.grid td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: middle;
+}
+
+table.grid tr:last-child td {
+  border-bottom: none;
+}
+
+table.grid tr.output-held td {
+  background: var(--warn-bg);
+  color: var(--warn-ink);
+}
+
 /* Plain lists for the foreign page's limitations and trace, which are a read of
    a board, not the editor's write story. */
 .list-plain {
@@ -952,7 +989,7 @@ hr.rule {
   border: 1px solid var(--rule);
   border-radius: var(--radius);
   overflow: hidden;
-  background: #2f343c; /* DARK_GRAY3 */
+  background: radial-gradient(ellipse at 50% 42%, #39414d 0%, #262c35 72%, #1b2028 100%);
 }
 
 .scene {
@@ -970,6 +1007,17 @@ hr.rule {
   position: absolute;
   top: 10px;
   left: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 20px);
+  pointer-events: none;
+}
+
+.viewport-hud .viewport-model {
+  font-weight: 500;
+  letter-spacing: 0.01em;
 }
 
 .viewport-tools {
@@ -1011,6 +1059,11 @@ hr.rule {
 .horizon-num {
   font-size: 12px;
   fill: var(--ink);
+}
+
+.horizon-ladder-num {
+  font-size: 12px;
+  fill: var(--horizon-ink);
 }
 
 .readouts {
@@ -1324,7 +1377,7 @@ hr.rule {
   left: 12px;
   bottom: 14px;
   font-size: 12px;
-  color: rgba(246, 247, 249, 0.6);
+  color: rgba(236, 238, 242, 0.78);
   pointer-events: none;
 }
 
@@ -1364,7 +1417,7 @@ hr.rule {
 .flash-page .flash-facts dd { margin: 0; }
 .flash-page .bp5-file-input { margin-bottom: 8px; }
 /* Blueprint hides the real file input, so show its focus on the box drawn for it. */
-.flash-page .bp5-file-input input:focus-visible + .bp5-file-upload-input { outline: 2px solid #4c90f0; outline-offset: 2px; }
+.flash-page .bp5-file-input input:focus-visible + .bp5-file-upload-input { outline: 2px solid var(--accent); outline-offset: 2px; }
 .flash-page .flash-progress { display: grid; gap: 4px; margin-top: 8px; }
 .flash-page .bp5-callout { margin: 8px 0; overflow-wrap: anywhere; }
 

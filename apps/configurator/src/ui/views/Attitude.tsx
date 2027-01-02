@@ -5,7 +5,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { LiveView } from '../../session/types';
 import { motorLevel } from '../units';
-import { buildAirframe, type AirframeModel } from './airframes';
+import { AIRFRAME_NAMES, buildAirframe, type AirframeModel } from './airframes';
 import { loadCadAirframe } from './cad-airframes';
 
 /**
@@ -34,6 +34,97 @@ interface Sample {
   readonly yaw: number;
 }
 
+export interface AttitudeModelInfo {
+  readonly label: string;
+  readonly source: 'cad' | 'fallback';
+}
+
+export interface ViewportThemePalette {
+  readonly id: 'modern-dark' | 'modern-light' | 'classic';
+  readonly hemisphereSky: number;
+  readonly hemisphereGround: number;
+  readonly hemisphereIntensity: number;
+  readonly keyColor: number;
+  readonly keyIntensity: number;
+  readonly fillColor: number;
+  readonly fillIntensity: number;
+  readonly rimColor: number;
+  readonly rimIntensity: number;
+  readonly environmentIntensity: number;
+  readonly gridCenter: number;
+  readonly gridMinor: number;
+  readonly gridOpacity: number;
+  readonly northColor: number;
+  readonly shadowOpacity: number;
+}
+
+export function fallbackModelLabel(airframe: number | null): string {
+  if (airframe === null) return 'Airframe unknown — drawn as a quad X';
+  return AIRFRAME_NAMES[airframe] ?? `Airframe ${airframe}`;
+}
+
+export function viewportThemePalette(themeAttr: string | undefined): ViewportThemePalette {
+  const tokens = new Set((themeAttr ?? 'modern').trim().split(/\s+/).filter(Boolean));
+  if (tokens.has('classic') || tokens.has('og')) {
+    return {
+      id: 'classic',
+      hemisphereSky: 0xf4f7fc,
+      hemisphereGround: 0x353c47,
+      hemisphereIntensity: 0.75,
+      keyColor: 0xffffff,
+      keyIntensity: 2.0,
+      fillColor: 0xdce7f7,
+      fillIntensity: 0.65,
+      rimColor: 0x94bfff,
+      rimIntensity: 1.65,
+      environmentIntensity: 0.8,
+      gridCenter: 0x76869b,
+      gridMinor: 0x424b58,
+      gridOpacity: 0.55,
+      northColor: 0xbd6bbd,
+      shadowOpacity: 0.55,
+    };
+  }
+  if (tokens.has('light')) {
+    return {
+      id: 'modern-light',
+      hemisphereSky: 0xffffff,
+      hemisphereGround: 0x808c9e,
+      hemisphereIntensity: 0.72,
+      keyColor: 0xffffff,
+      keyIntensity: 1.95,
+      fillColor: 0xe3ecfa,
+      fillIntensity: 0.45,
+      rimColor: 0x6ea3e6,
+      rimIntensity: 1.15,
+      environmentIntensity: 0.72,
+      gridCenter: 0x5c6878,
+      gridMinor: 0x9aa6b5,
+      gridOpacity: 0.52,
+      northColor: 0x8a3a8a,
+      shadowOpacity: 0.34,
+    };
+  }
+  return {
+    id: 'modern-dark',
+    hemisphereSky: 0xf2f6ff,
+    hemisphereGround: 0x323a48,
+    hemisphereIntensity: 0.75,
+    keyColor: 0xffffff,
+    keyIntensity: 2.1,
+    fillColor: 0xd6e6ff,
+    fillIntensity: 0.7,
+    rimColor: 0x8fc0ff,
+    rimIntensity: 1.8,
+    environmentIntensity: 0.85,
+    gridCenter: 0x73849c,
+    gridMinor: 0x3d4654,
+    gridOpacity: 0.52,
+    northColor: 0xdd9fdd,
+    shadowOpacity: 0.58,
+  };
+}
+
 export function AttitudeView({
   live,
   airframe,
@@ -48,6 +139,14 @@ export function AttitudeView({
   const [followHeading, setFollowHeading] = useState(false);
   /** Spins the props on screen only; nothing is sent to the board. */
   const [spinPreview, setSpinPreview] = useState(false);
+  const [modelInfo, setModelInfo] = useState<AttitudeModelInfo>(() => ({
+    label: fallbackModelLabel(airframe),
+    source: 'fallback',
+  }));
+
+  useEffect(() => {
+    setModelInfo({ label: fallbackModelLabel(airframe), source: 'fallback' });
+  }, [airframe]);
 
   useEffect(() => {
     onWatch(true);
@@ -80,10 +179,24 @@ export function AttitudeView({
           airframe={airframe}
           motors={motors}
           spinPreview={spinPreview}
+          onModelChange={setModelInfo}
         />
         <div className="viewport-hud">
           <Tag intent={live.stale || status === null ? 'warning' : 'success'} minimal round>
             {status === null ? 'No attitude yet' : live.stale ? 'Board stopped answering' : 'Live, 20 Hz'}
+          </Tag>
+          <Tag
+            minimal
+            round
+            className="viewport-model"
+            data-model-source={modelInfo.source}
+            title={
+              modelInfo.source === 'cad'
+                ? `Active 3D model: ${modelInfo.label} (CAD mesh)`
+                : `Active 3D model: ${modelInfo.label} (procedural model)`
+            }
+          >
+            {modelInfo.label}
           </Tag>
         </div>
         <div className="viewport-tools">
@@ -140,6 +253,7 @@ function Scene({
   airframe,
   motors,
   spinPreview,
+  onModelChange,
 }: {
   roll: number;
   pitch: number;
@@ -147,10 +261,13 @@ function Scene({
   airframe: number | null;
   motors: readonly number[];
   spinPreview: boolean;
+  onModelChange: (info: AttitudeModelInfo) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const target = useRef({ roll, pitch, yaw, motors, spinPreview });
   target.current = { roll, pitch, yaw, motors, spinPreview };
+  const modelCallback = useRef(onModelChange);
+  modelCallback.current = onModelChange;
 
   useEffect(() => {
     const element = host.current;
@@ -173,36 +290,82 @@ function Scene({
     const pmrem = new THREE.PMREMGenerator(renderer);
     const environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = environment;
-    scene.environmentIntensity = 0.7;
     const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
     camera.position.set(1.9, 1.45, 2.5);
     camera.lookAt(0, 0, 0);
 
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x252a31, 0.5));
-    const key = new THREE.DirectionalLight(0xffffff, 1.8);
+    const hemi = new THREE.HemisphereLight(0xf2f6ff, 0x323a48, 0.75);
+    scene.add(hemi);
+    const key = new THREE.DirectionalLight(0xffffff, 2.1);
     key.position.set(3, 5, 2);
     scene.add(key);
+    // Soft fill from front-left so dark carbon arms never crush to black.
+    const fill = new THREE.DirectionalLight(0xd6e6ff, 0.7);
+    fill.position.set(-3.5, 2.5, 3);
+    scene.add(fill);
     // A rim light from behind, so dark carbon still has an edge.
-    const rim = new THREE.DirectionalLight(0x8abbff, 1.4);
+    const rim = new THREE.DirectionalLight(0x8fc0ff, 1.8);
     rim.position.set(-3, 2, -4);
     scene.add(rim);
 
-    const grid = new THREE.GridHelper(8, 16, 0x5f6b7c, 0x383e47);
-    grid.position.y = -0.9;
-    const gridMaterial = grid.material as THREE.Material;
-    gridMaterial.transparent = true;
-    gridMaterial.opacity = 0.55;
+    const makeGrid = (palette: ViewportThemePalette) => {
+      const next = new THREE.GridHelper(8, 16, palette.gridCenter, palette.gridMinor);
+      next.position.y = -0.9;
+      const mat = next.material as THREE.Material;
+      mat.transparent = true;
+      mat.opacity = palette.gridOpacity;
+      return next;
+    };
+
+    const initialPalette = viewportThemePalette(document.documentElement.dataset.theme);
+    let grid = makeGrid(initialPalette);
     scene.add(grid);
-    scene.add(contactShadow(-0.895));
+
+    const shadow = contactShadow(-0.895);
+    const shadowMaterial = shadow.material as THREE.MeshBasicMaterial;
+    scene.add(shadow);
 
     // A fixed north arrow on the ground, so heading reads against something.
+    const northMaterial = new THREE.MeshBasicMaterial({ color: initialPalette.northColor });
     const north = new THREE.Mesh(
       new THREE.ConeGeometry(0.08, 0.3, 3),
-      new THREE.MeshBasicMaterial({ color: 0xbd6bbd }),
+      northMaterial,
     );
     north.rotation.x = -Math.PI / 2;
     north.position.set(0, -0.88, -3.2);
     scene.add(north);
+
+    const applyScenePalette = (palette: ViewportThemePalette) => {
+      scene.environmentIntensity = palette.environmentIntensity;
+      hemi.color.setHex(palette.hemisphereSky);
+      hemi.groundColor.setHex(palette.hemisphereGround);
+      hemi.intensity = palette.hemisphereIntensity;
+      key.color.setHex(palette.keyColor);
+      key.intensity = palette.keyIntensity;
+      fill.color.setHex(palette.fillColor);
+      fill.intensity = palette.fillIntensity;
+      rim.color.setHex(palette.rimColor);
+      rim.intensity = palette.rimIntensity;
+      northMaterial.color.setHex(palette.northColor);
+      shadowMaterial.opacity = palette.shadowOpacity;
+
+      scene.remove(grid);
+      grid.geometry.dispose();
+      const oldMat = grid.material as THREE.Material | THREE.Material[];
+      if (Array.isArray(oldMat)) oldMat.forEach((m) => m.dispose());
+      else oldMat.dispose();
+      grid = makeGrid(palette);
+      scene.add(grid);
+    };
+    applyScenePalette(initialPalette);
+
+    const themeObserver = new MutationObserver(() => {
+      applyScenePalette(viewportThemePalette(document.documentElement.dataset.theme));
+    });
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
 
     const disposeObjectTree = (root: THREE.Object3D) => {
       root.traverse((object) => {
@@ -219,6 +382,7 @@ function Scene({
     };
 
     let activeModel: AirframeModel = buildAirframe(airframe);
+    modelCallback.current({ label: activeModel.label, source: 'fallback' });
     const pivot = new THREE.Group();
     pivot.add(activeModel.group);
     scene.add(pivot);
@@ -266,6 +430,7 @@ function Scene({
       disposeObjectTree(previous.group);
       activeModel = cadModel;
       pivot.add(cadModel.group);
+      modelCallback.current({ label: cadModel.label, source: 'cad' });
       framing = computeHome(cadModel.group);
       controls.minDistance = framing.radius * 0.9;
       controls.maxDistance = framing.radius * 6;
@@ -321,6 +486,7 @@ function Scene({
 
     return () => {
       abort.abort();
+      themeObserver.disconnect();
       cancelAnimationFrame(frame);
       renderer.domElement.removeEventListener('dblclick', resetView);
       controls.dispose();
@@ -382,7 +548,7 @@ function Horizon({ roll, pitch, heading }: { roll: number; pitch: number; headin
           <g transform={`rotate(${-roll} ${r} ${r}) translate(0 ${pitch * pxPerDeg})`}>
             <rect x={-size} y={-size * 2 + r} width={size * 3} height={size * 2} fill="var(--sky)" />
             <rect x={-size} y={r} width={size * 3} height={size * 2} fill="var(--ground)" />
-            <line x1={-size} x2={size * 2} y1={r} y2={r} stroke="var(--ink)" strokeWidth="1.5" />
+            <line x1={-size} x2={size * 2} y1={r} y2={r} stroke="var(--horizon-ink)" strokeWidth="1.5" />
             {ladder.map((d) => (
               <g key={d}>
                 <line
@@ -390,11 +556,11 @@ function Horizon({ roll, pitch, heading }: { roll: number; pitch: number; headin
                   x2={r + (Math.abs(d) % 20 === 0 ? 30 : 18)}
                   y1={r - d * pxPerDeg}
                   y2={r - d * pxPerDeg}
-                  stroke="var(--ink)"
+                  stroke="var(--horizon-ink)"
                   strokeWidth="1"
-                  opacity="0.8"
+                  opacity="0.85"
                 />
-                <text x={r + 36} y={r - d * pxPerDeg + 4} className="horizon-num">
+                <text x={r + 36} y={r - d * pxPerDeg + 4} className="horizon-ladder-num">
                   {Math.abs(d)}
                 </text>
               </g>
@@ -412,17 +578,19 @@ function Horizon({ roll, pitch, heading }: { roll: number; pitch: number; headin
               y1={r + Math.sin(a) * inner}
               x2={r + Math.cos(a) * (r - 14)}
               y2={r + Math.sin(a) * (r - 14)}
-              stroke="var(--ink-soft)"
+              stroke="var(--horizon-ink)"
+              strokeOpacity="0.9"
               strokeWidth={d === 0 ? 2.5 : 1.2}
             />
           );
         })}
         <g transform={`rotate(${-roll} ${r} ${r})`}>
-          <path d={`M ${r} ${30} l -6 -10 h 12 z`} fill="var(--target)" />
+          <path d={`M ${r} ${30} l -6 -10 h 12 z`} fill="var(--horizon-symbol)" stroke="rgba(0,0,0,0.45)" strokeWidth="0.8" />
         </g>
         {/* the fixed aircraft symbol */}
-        <path d={`M ${r - 52} ${r} h 32 l 8 8 l 8 -8 h 32`} fill="none" stroke="var(--select)" strokeWidth="3.5" strokeLinejoin="round" />
-        <circle cx={r} cy={r} r="2.5" fill="var(--select)" />
+        <path d={`M ${r - 52} ${r} h 32 l 8 8 l 8 -8 h 32`} fill="none" stroke="rgba(0,0,0,0.45)" strokeWidth="5.5" strokeLinejoin="round" strokeLinecap="round" />
+        <path d={`M ${r - 52} ${r} h 32 l 8 8 l 8 -8 h 32`} fill="none" stroke="var(--horizon-symbol)" strokeWidth="3.5" strokeLinejoin="round" strokeLinecap="round" />
+        <circle cx={r} cy={r} r="2.5" fill="var(--horizon-symbol)" stroke="rgba(0,0,0,0.45)" strokeWidth="0.8" />
 
         <HeadingStrip y={size + 6} width={size} heading={heading} />
       </svg>
