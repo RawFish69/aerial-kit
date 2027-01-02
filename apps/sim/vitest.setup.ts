@@ -1,0 +1,2 @@
+// Vitest environment setup
+export {};
