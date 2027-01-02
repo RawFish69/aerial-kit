@@ -85,12 +85,6 @@ https://github.com/user-attachments/assets/44837663-b281-45db-9803-5aaa9812833d
 *Autonomous hover and landing, commanded over the CRSF/ESP-NOW link. The state estimate fuses IMU
 attitude, barometric altitude, and GPS position.*
 
-### ROS navigation
-
-<p>
-  <img src="docs/sim_demo_1.png" alt="ROS2 Gazebo simulation demo" width="98%">
-</p>
-
 
 ## What's in this repo
 
