@@ -5,8 +5,9 @@
 Each sector of the circuit is planned with ``sim_py.planner`` (A* around the
 gate posts and backstretch slalom pylons), compiled into a piecewise 7th-order
 minimum-snap trajectory, and flown closed-loop on the MuJoCo multirotor physics
-backend by the geometric SE(3) controller. Recording one steady-state middle lap
-from a multi-lap run yields an authentic physics loop with no cross-fade.
+backend by the full-dynamics nonlinear MPC (``NMPCController``, iLQR over
+collective thrust and body rates). Recording one steady-state middle lap from
+a multi-lap run yields an authentic physics loop with no cross-fade.
 
 Dashed blue shows the planned minimum-snap racing line; the fading orange trail
 behind the quad shows its actual simulated path.
@@ -36,7 +37,7 @@ if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
 from aerial_kit.airframes.multirotor_specs import load_multirotor_spec  # noqa: E402
-from aerial_kit.controllers.geometric import GeometricController, GeometricGains  # noqa: E402
+from aerial_kit.controllers.nmpc import NMPCController, NMPCGains  # noqa: E402
 from aerial_kit.dynamics.rotations import quat_to_rotmat  # noqa: E402
 from aerial_kit.sim.terrain import CylinderObstacle  # noqa: E402
 from aerial_kit.trajectory.min_snap import Limits, MinSnapTrajectory, thin_waypoints  # noqa: E402
@@ -48,11 +49,14 @@ from fetch_assets import model_asset_xml, pbr_material_xml  # noqa: E402
 from quad_visual import load_quad_visual  # noqa: E402
 from scenery import Terrain, make_airfield_terrain, scatter  # noqa: E402
 from studio import (  # noqa: E402
+    FFmpegStreamWriter,
     MEDIA,
     Shot,
     Studio,
     mocap_trail_xml,
+    parse_size,
     save_clip,
+    save_poster,
     save_still,
     trail,
     update_mocap_trail,
@@ -241,15 +245,25 @@ def fly_circuit(traj: MinSnapTrajectory, t_end_sim: float) -> RaceFlight:
         {"simulation": {"mujoco_multirotor": {"airframe": AIRFRAME}}},
     )
     inertia = tuple(float(v) for v in spec.inertia_diag)
-    controller = GeometricController(
-        GeometricGains(
+    controller = NMPCController(
+        NMPCGains(
             mass_kg=spec.total_mass_kg,
             inertia_kgm2=inertia,
-            omega_pos=5.0,
-            zeta_pos=0.92,
-            omega_att=18.5,
-            zeta_att=0.82,
-            max_accel_mps2=16.5,
+            k_rate=24.0,
+            k_att=10.0,
+            dt=0.04,
+            horizon=16,
+            q_pos=40.0,
+            q_vel=4.0,
+            q_tilt=0.4,
+            q_yaw=3.0,
+            r_thrust=0.02,
+            r_rate=0.08,
+            max_tilt_deg=65.0,
+            thrust_max=34.0,
+            rate_max_xy=7.0,
+            rate_max_z=3.5,
+            max_iter=6,
         ),
         reference=traj.as_reference("velocity"),
     )
@@ -629,8 +643,9 @@ def race_shot(flight: RaceFlight, i: int, i0: int, smooth_v: np.ndarray, turn_ra
     return Shot(look, distance=1.34, azimuth=math.degrees(heading) + outside_deg, elevation=-17.0, fovy=46.0)
 
 
-def build_scene(width: int = 1920, height: int = 1080):
-    terrain = make_airfield_terrain(seed=19, arena_rx=26.0, arena_ry=20.0, berm_xy=BERM_XY, berm_height_m=0.95)
+def build_scene(width: int = 1920, height: int = 1080, terrain_px: int = 3584):
+    terrain = make_airfield_terrain(seed=19, arena_rx=26.0, arena_ry=20.0, berm_xy=BERM_XY,
+                                    berm_height_m=0.95, texture_px=terrain_px)
     traj, planned_lap, t_start, t_end = plan_circuit(terrain)
     flight = fly_circuit(traj, t_end + 0.35)
 
@@ -715,11 +730,28 @@ def main() -> None:
     parser.add_argument("--still", action="store_true", help="render a 1920x1080 still frame as well")
     parser.add_argument("--stills-only", action="store_true", help="render only the 1920x1080 still frame")
     parser.add_argument("--preview-frames", action="store_true", help="save 4 key inspection frames")
+    parser.add_argument("--size", type=parse_size, default=None, help="override clip size WIDTHxHEIGHT")
+    parser.add_argument("--fps", type=float, default=None, help="override clip frames per second")
+    parser.add_argument("--mp4", type=lambda s: Path(s).resolve(), default=None,
+                        help="stream frames straight to ffmpeg and write an H.264 MP4 to this path")
+    parser.add_argument("--poster", type=lambda s: Path(s).resolve(), default=None,
+                        help="save exact frame 0 as a WebP poster (<250 KB) to this path")
+    parser.add_argument("--crf", type=float, default=None,
+                        help="single-pass x264 CRF when using --mp4 (omit for 2-pass sized to --max-mb)")
+    parser.add_argument("--max-mb", type=float, default=7.8,
+                        help="target size cap in MB for 2-pass --mp4 output")
+    parser.add_argument("--terrain-px", type=int, default=3584,
+                        help="baked ground texture resolution in pixels (default 3584)")
+    parser.add_argument("--keep-lossless", type=lambda s: Path(s).resolve(), default=None,
+                        help="optional path to keep the streamed lossless intermediate for re-encoding")
     parser.add_argument("--out", type=lambda s: Path(s).resolve(), default=MEDIA)
     args = parser.parse_args()
 
-    render_w, render_h = (1920, 1080) if (args.still or args.stills_only) else CLIP_SIZE
-    studio, flight, i0, i1, stats = build_scene(width=render_w, height=render_h)
+    clip_size = args.size if args.size is not None else CLIP_SIZE
+    clip_fps = args.fps if args.fps is not None else CLIP_FPS
+
+    render_w, render_h = (1920, 1080) if (args.still or args.stills_only) else clip_size
+    studio, flight, i0, i1, stats = build_scene(width=render_w, height=render_h, terrain_px=args.terrain_px)
     print(
         f"quad_racing [{stats['visual_source']}]: lap {stats['lap_m']:.1f} m in {stats['lap_s']:.2f} s "
         f"(mean {stats['v_mean']:.1f} m/s, peak {stats['v_max']:.1f} m/s, peak bank {stats['bank_max_deg']:.0f} deg, "
@@ -738,19 +770,39 @@ def main() -> None:
         if args.stills_only:
             return
 
-    if (render_w, render_h) != CLIP_SIZE:
-        studio, flight, i0, i1, _ = build_scene(width=CLIP_SIZE[0], height=CLIP_SIZE[1])
+    if (render_w, render_h) != clip_size:
+        studio, flight, i0, i1, _ = build_scene(width=clip_size[0], height=clip_size[1], terrain_px=args.terrain_px)
 
     lap_s = (i1 - i0) * flight.dt
-    n_frames = int(round(lap_s * CLIP_FPS))
+    n_frames = int(round(lap_s * clip_fps))
+
+    if args.mp4 is not None:
+        with FFmpegStreamWriter(
+            args.mp4, clip_size[0], clip_size[1], clip_fps,
+            crf=args.crf, max_mb=args.max_mb, keep_lossless=args.keep_lossless,
+        ) as writer:
+            for k in range(n_frames):
+                idx = i0 + int(round(k * (i1 - i0) / n_frames))
+                pose_quad(studio, flight, idx)
+                update_flown_comet(studio, flight, idx)
+                img = studio.render(race_shot(flight, idx, i0, smooth_v, turn_rate))
+                if img.size != clip_size:
+                    img = img.resize(clip_size, Image.LANCZOS)
+                if k == 0 and args.poster is not None:
+                    save_poster(img, args.poster)
+                writer.write(img)
+        return
+
     frames: list[Image.Image] = []
     for k in range(n_frames):
         idx = i0 + int(round(k * (i1 - i0) / n_frames))
         pose_quad(studio, flight, idx)
         update_flown_comet(studio, flight, idx)
         img = studio.render(race_shot(flight, idx, i0, smooth_v, turn_rate))
-        if img.size != CLIP_SIZE:
-            img = img.resize(CLIP_SIZE, Image.LANCZOS)
+        if img.size != clip_size:
+            img = img.resize(clip_size, Image.LANCZOS)
+        if k == 0 and args.poster is not None:
+            save_poster(img, args.poster)
         frames.append(img)
 
     if args.preview_frames:
@@ -761,7 +813,7 @@ def main() -> None:
             frames[f_i].save(prev_dir / f"quad_racing_f{q_idx}.png")
         print(f"wrote 4 preview frames to {prev_dir}")
 
-    save_clip(frames, "quad_racing_loop", CLIP_FPS, args.out)
+    save_clip(frames, "quad_racing_loop", clip_fps, args.out)
 
 
 if __name__ == "__main__":

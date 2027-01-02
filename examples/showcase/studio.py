@@ -14,6 +14,9 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
+import subprocess
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -300,3 +303,177 @@ def save_clip(frames: list[Image.Image], name: str, fps: float, out: Path = MEDI
           f"  {frames[0].size[0]}x{frames[0].size[1]}  {len(frames)} frames at {fps:g} fps  "
           f"q{quality}  {path.stat().st_size / 1e6:.2f} MB")
     return path
+
+
+def parse_size(spec: str) -> tuple[int, int]:
+    """Parse ``WIDTHxHEIGHT`` into a validated even ``(width, height)`` tuple."""
+    parts = spec.lower().split("x")
+    if len(parts) != 2:
+        raise ValueError(f"invalid --size {spec!r}; expected WIDTHxHEIGHT (e.g. 1920x1080)")
+    w, h = int(parts[0]), int(parts[1])
+    if w <= 0 or h <= 0 or (w % 2) != 0 or (h % 2) != 0:
+        raise ValueError(f"size must be positive even integers, got {w}x{h}")
+    return w, h
+
+
+def ffmpeg_exe() -> str:
+    """Return the ffmpeg binary from ``imageio-ffmpeg`` (or system PATH fallback)."""
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except ImportError:
+        exe = shutil.which("ffmpeg")
+        if exe:
+            return exe
+        raise RuntimeError("ffmpeg not found; install imageio-ffmpeg in the virtual environment")
+
+
+def save_poster(image: Image.Image, path: Path, limit_kb: float = 250.0) -> Path:
+    """Save a single WebP poster frame strictly under ``limit_kb`` kilobytes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    quality = 92
+    for quality in (92, 88, 84, 80, 75, 70, 65, 60, 52, 44):
+        image.save(path, "WEBP", quality=quality, method=6)
+        if path.stat().st_size <= limit_kb * 1000.0:
+            break
+    print(f"wrote {path}  {image.size[0]}x{image.size[1]}  q{quality}  {path.stat().st_size / 1e3:.1f} kB")
+    return path
+
+
+class FFmpegStreamWriter:
+    """Stream RGB frames straight into ffmpeg without holding all frames in RAM.
+
+    When ``crf`` is set, encodes single-pass H.264 directly from the pipe.
+    Otherwise, streams raw frames into a temporary lossless intermediate on disk
+    and runs two-pass ``libx264`` (High, ``yuv420p``, ``bt709``, ``veryslow``,
+    ``+faststart``, no audio) sized cleanly within ``max_mb``.
+    """
+
+    def __init__(self, out_mp4: Path, width: int, height: int, fps: float, *,
+                 crf: float | None = None, preset: str = "veryslow",
+                 max_mb: float = 7.8, keep_lossless: Path | None = None) -> None:
+        self.out_mp4 = out_mp4
+        self.width = width
+        self.height = height
+        self.fps = float(fps)
+        self.crf = crf
+        self.preset = preset
+        self.max_mb = float(max_mb)
+        self.keep_lossless = keep_lossless
+        self.ffmpeg = ffmpeg_exe()
+        self.frame_count = 0
+        self._tmpdir: tempfile.TemporaryDirectory[str] | None = None
+        self._lossless: Path | None = None
+        self._proc: subprocess.Popen[bytes] | None = None
+
+    def __enter__(self) -> "FFmpegStreamWriter":
+        self.out_mp4.parent.mkdir(parents=True, exist_ok=True)
+        in_args = [
+            self.ffmpeg, "-y", "-hide_banner", "-loglevel", "warning",
+            "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgb24",
+            "-s", f"{self.width}x{self.height}", "-r", f"{self.fps:g}",
+            "-i", "pipe:0",
+        ]
+        if self.crf is not None:
+            cmd = [
+                *in_args,
+                "-an",
+                "-vf", (
+                    "scale=out_color_matrix=bt709:out_range=tv,"
+                    "format=yuv420p,"
+                    "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"
+                ),
+                "-c:v", "libx264", "-profile:v", "high", "-preset", self.preset,
+                "-crf", f"{self.crf:g}", "-pix_fmt", "yuv420p",
+                "-colorspace", "bt709", "-color_primaries", "bt709",
+                "-color_trc", "bt709", "-color_range", "tv",
+                "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+                "-movflags", "+faststart",
+                str(self.out_mp4),
+            ]
+        else:
+            self._tmpdir = tempfile.TemporaryDirectory(prefix="ak_showcase_")
+            if self.keep_lossless is not None:
+                self.keep_lossless.parent.mkdir(parents=True, exist_ok=True)
+                self._lossless = self.keep_lossless
+            else:
+                self._lossless = Path(self._tmpdir.name) / "lossless.mkv"
+            cmd = [
+                *in_args,
+                "-an",
+                "-c:v", "libx264rgb", "-crf", "0", "-preset", "ultrafast",
+                str(self._lossless),
+            ]
+        self._proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        return self
+
+    def write(self, image: Image.Image) -> None:
+        if self._proc is None or self._proc.stdin is None:
+            raise RuntimeError("FFmpegStreamWriter is not open")
+        if image.size != (self.width, self.height):
+            image = image.resize((self.width, self.height), Image.LANCZOS)
+        if image.mode != "RGB":
+            image = image.convert("RGB")
+        self._proc.stdin.write(image.tobytes())
+        self.frame_count += 1
+
+    def _run_two_pass(self, target_kbps: int) -> int:
+        assert self._lossless is not None and self._tmpdir is not None
+        passlog = str(Path(self._tmpdir.name) / "x264_2pass")
+        common = [
+            self.ffmpeg, "-y", "-hide_banner", "-loglevel", "warning",
+            "-i", str(self._lossless),
+            "-an",
+            "-vf", (
+                "scale=out_color_matrix=bt709:out_range=tv,"
+                "format=yuv420p,"
+                "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709:range=tv"
+            ),
+            "-c:v", "libx264", "-profile:v", "high", "-preset", self.preset,
+            "-b:v", f"{target_kbps}k", "-pix_fmt", "yuv420p",
+            "-colorspace", "bt709", "-color_primaries", "bt709",
+            "-color_trc", "bt709", "-color_range", "tv",
+            "-x264-params", "colorprim=bt709:transfer=bt709:colormatrix=bt709",
+        ]
+        subprocess.run([*common, "-pass", "1", "-passlogfile", passlog, "-f", "mp4", os.devnull], check=True)
+        subprocess.run(
+            [*common, "-pass", "2", "-passlogfile", passlog, "-movflags", "+faststart", str(self.out_mp4)],
+            check=True,
+        )
+        return self.out_mp4.stat().st_size
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        try:
+            if self._proc is not None:
+                if self._proc.stdin is not None:
+                    self._proc.stdin.close()
+                rc = self._proc.wait()
+                if exc_type is None and rc != 0:
+                    raise RuntimeError(f"ffmpeg pipe exited with code {rc}")
+            if exc_type is None and self.crf is None and self._lossless is not None:
+                duration_s = max(self.frame_count / self.fps, 1e-3)
+                budget_bytes = int(self.max_mb * 1_000_000)
+                # Leave 3% headroom for MP4 muxer overhead so the output lands right under max_mb.
+                target_kbps = max(250, int((budget_bytes * 0.97 * 8.0) / duration_s / 1000.0))
+                size = self._run_two_pass(target_kbps)
+                if size > budget_bytes:
+                    adjusted_kbps = max(250, int(target_kbps * (budget_bytes * 0.97 / size)))
+                    size = self._run_two_pass(adjusted_kbps)
+                    target_kbps = adjusted_kbps
+                print(
+                    f"wrote {self.out_mp4}  {self.width}x{self.height}  "
+                    f"{self.frame_count} frames at {self.fps:g} fps  ({duration_s:.2f} s, "
+                    f"2-pass {target_kbps} kbps, {size / 1e6:.2f} MB)"
+                )
+            elif exc_type is None and self.out_mp4.is_file():
+                duration_s = max(self.frame_count / self.fps, 1e-3)
+                size = self.out_mp4.stat().st_size
+                print(
+                    f"wrote {self.out_mp4}  {self.width}x{self.height}  "
+                    f"{self.frame_count} frames at {self.fps:g} fps  ({duration_s:.2f} s, "
+                    f"crf {self.crf:g}, {size / 1e6:.2f} MB)"
+                )
+        finally:
+            if self._tmpdir is not None:
+                self._tmpdir.cleanup()

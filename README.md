@@ -25,7 +25,7 @@ state.
   <img src="docs/showcase/quad_racing_loop.webp" alt="AK Q5 Mk1 5-inch deadcat FPV quadrotor banking through air-race gates and slalom pylons along a dashed blue minimum-snap line" width="100%">
 </p>
 
-***AK Q5 Mk1** (5" deadcat FPV quadrotor) running a 5-gate and slalom circuit: A\* clears the posts and pylons, minimum-snap smooths the racing line (dashed blue), and the geometric SE(3) controller flies the lap.*
+***AK Q5 Mk1** (5" deadcat FPV quadrotor) running a 5-gate and slalom circuit: A\* clears the posts and pylons, minimum-snap smooths the racing line (dashed blue), and nonlinear MPC (NMPC) flies the lap.*
 
 Both aircraft are drawn from their CAD designs. Their mass, inertia,
 aerodynamic and thrust values are estimates rather than measurements, so these

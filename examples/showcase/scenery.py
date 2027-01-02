@@ -30,13 +30,43 @@ def _tile_cc0_or_fallback(rng, tex_id: str, px: int, tiles_fine: int, tiles_coar
                           fallback_b: tuple[float, float, float],
                           tint: tuple[float, float, float] = (1.0, 1.0, 1.0)) -> np.ndarray:
     """Multi-scale anti-repetitive tiling of a CC0 texture across a ``(px, px, 3)`` canvas."""
-    src = load_texture_array(tex_id, size=1024)
+    src = load_texture_array(tex_id, size=None if px > 3584 else 1024)
     if src is None:
         n1 = _noise(rng, px, max(8, tiles_coarse * 4))[..., None]
         n2 = _noise(rng, px, min(512, tiles_fine * 14))[..., None]
         base = np.array(fallback_a, np.float32) * (1.0 - n1) + np.array(fallback_b, np.float32) * n1
         base *= (0.82 + 0.36 * n2).astype(np.float32)
         return base * np.array(tint, np.float32)
+
+    if px > 3584:
+        # High-resolution smooth Lanczos tile resampling avoids point-sampling aliasing at 1080p.
+        src_img = Image.fromarray(np.clip(src, 0, 255).astype(np.uint8))
+        fine_w = max(32, int(round(px / tiles_fine)))
+        fine_tile = np.asarray(src_img.resize((fine_w, fine_w), Image.LANCZOS), dtype=np.float32)
+        reps_f = (px + fine_w - 1) // fine_w
+        fine = np.tile(fine_tile, (reps_f, reps_f, 1))[:px, :px]
+        del fine_tile
+
+        med_w = max(64, int(round(px / tiles_coarse)))
+        med_tile = np.asarray(
+            src_img.transpose(Image.Transpose.ROTATE_90).resize((med_w, med_w), Image.LANCZOS),
+            dtype=np.float32,
+        )
+        reps_m = (px + med_w - 1) // med_w
+        med = np.tile(med_tile, (reps_m, reps_m, 1))[:px, :px]
+        med = np.roll(med, (med_w // 2, med_w // 3), axis=(0, 1))
+        del med_tile, src_img, src
+
+        blend = _noise(rng, px, max(10, tiles_coarse * 2)).astype(np.float32)
+        w_fine = (0.62 + 0.26 * (blend - 0.5))[..., None]
+        fine *= w_fine
+        fine += med * (1.0 - w_fine)
+        del med, blend, w_fine
+        macro = (0.86 + 0.28 * _noise(rng, px, 18)).astype(np.float32)[..., None]
+        fine *= macro
+        del macro
+        fine *= np.array(tint, np.float32)
+        return fine
 
     sh, sw, _ = src.shape
     idx = np.arange(px, dtype=np.int32)
@@ -183,12 +213,8 @@ def make_airfield_terrain(seed: int = 19, half_m: float = 190.0, hill_m: float =
     heights = np.clip(h_m / hill_m, 0.0, 1.0)
 
     px = texture_px
-    grass = _tile_cc0_or_fallback(rng, "aerial_grass_rock", px, 34, 9,
-                                  (60, 98, 44), (96, 124, 54), tint=(0.78, 0.98, 0.76))
-    rock_tex = _tile_cc0_or_fallback(rng, "aerial_rocks_02", px, 24, 6,
-                                     (118, 114, 106), (146, 140, 130), tint=(0.94, 0.94, 0.96))
-    dirt_tex = _tile_cc0_or_fallback(rng, "coast_sand_rocks_02", px, 28, 7,
-                                     (142, 122, 94), (164, 144, 112), tint=(0.92, 0.88, 0.80))
+    canvas = _tile_cc0_or_fallback(rng, "aerial_grass_rock", px, 34, 9,
+                                   (60, 98, 44), (96, 124, 54), tint=(0.78, 0.98, 0.76))
 
     # Mowed motorsport / airfield diagonal stripes inside the stadium arena
     ax_px = np.linspace(-half_m, half_m, px, dtype=np.float32)
@@ -196,20 +222,31 @@ def make_airfield_terrain(seed: int = 19, half_m: float = 190.0, hill_m: float =
     in_arena = np.clip(1.30 - np.hypot(x_img / arena_rx, y_img / arena_ry), 0.0, 1.0)
     stripe_phase = np.sin((x_img * 0.78 + y_img * 0.62) * (math.pi / 4.2))
     mow = 1.0 + 0.075 * np.tanh(3.2 * stripe_phase) * in_arena
-    canvas = grass * mow[..., None]
+    canvas *= mow[..., None]
+    del in_arena, stripe_phase, mow
 
     # Blend rocky outcrops onto steeper outer hills
     slope = _slope_map(heights, half_m, hill_m, px)[..., None]
     w_rock = np.clip((slope - 0.30) * 2.2, 0.0, 0.88)
-    canvas = canvas * (1.0 - w_rock) + rock_tex * w_rock
+    del slope
+    rock_tex = _tile_cc0_or_fallback(rng, "aerial_rocks_02", px, 24, 6,
+                                     (118, 114, 106), (146, 140, 130), tint=(0.94, 0.94, 0.96))
+    canvas *= (1.0 - w_rock)
+    canvas += rock_tex * w_rock
+    del rock_tex, w_rock
 
     # Gravel/dirt service shoulder near the paddock (-5..-22, -16..-28)
     d_pad = np.maximum(np.abs(x_img - 0.0) - 16.0, np.abs(y_img - (-18.5)) - 4.2)
     w_dirt = np.clip(1.0 - d_pad / 3.0, 0.0, 0.65)[..., None]
-    canvas = canvas * (1.0 - w_dirt) + dirt_tex * w_dirt
+    del x_img, y_img, d_pad
+    dirt_tex = _tile_cc0_or_fallback(rng, "coast_sand_rocks_02", px, 28, 7,
+                                     (142, 122, 94), (164, 144, 112), tint=(0.92, 0.88, 0.80))
+    canvas *= (1.0 - w_dirt)
+    canvas += dirt_tex * w_dirt
+    del dirt_tex, w_dirt
 
     out = io.BytesIO()
-    Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8)).save(out, format="PNG")
+    Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8)).save(out, format="PNG", compress_level=1)
     return Terrain(half_m, hill_m, heights, out.getvalue())
 
 
@@ -352,40 +389,51 @@ def make_alpine_mountain_terrain(seed: int = 41, half_m: float = 300.0, hill_m: 
     heights = np.clip(h_m / hill_m, 0.0, 1.0)
 
     px = texture_px
-    meadow = _tile_cc0_or_fallback(rng, "aerial_grass_rock", px, 34, 8,
-                                   (44, 78, 38), (78, 104, 48), tint=(0.74, 0.94, 0.72))
-    granite = _tile_cc0_or_fallback(rng, "aerial_rocks_02", px, 28, 7,
-                                    (102, 104, 108), (138, 140, 144), tint=(0.90, 0.92, 0.97))
-    gravel = _tile_cc0_or_fallback(rng, "coast_sand_rocks_02", px, 30, 8,
-                                   (142, 134, 118), (168, 158, 142), tint=(0.86, 0.85, 0.84))
+    land_rgb = _tile_cc0_or_fallback(rng, "aerial_grass_rock", px, 34, 8,
+                                     (44, 78, 38), (78, 104, 48), tint=(0.74, 0.94, 0.72))
 
     elev = _height_image(heights, hill_m, px)[..., None]
     slope = _slope_map(heights, half_m, hill_m, px)[..., None]
-    patch = (_noise(rng, px, 28)[..., None] - 0.5) * 0.20
+    patch = (_noise(rng, px, 28)[..., None] - 0.5).astype(np.float32) * 0.20
 
     # Steep slopes and high ridges expose natural granite rock faces
     w_rock = np.clip((slope + patch - 0.16) * 2.9 + np.clip((elev - 34.0) / 36.0, 0.0, 0.65), 0.0, 0.94)
-    land_rgb = meadow * (1.0 - w_rock) + granite * w_rock
+    granite = _tile_cc0_or_fallback(rng, "aerial_rocks_02", px, 28, 7,
+                                    (102, 104, 108), (138, 140, 144), tint=(0.90, 0.92, 0.97))
+    land_rgb *= (1.0 - w_rock)
+    land_rgb += granite * w_rock
+    del granite, w_rock
 
     # High-altitude alpine snow / scree dusting above 48 m on flatter shelves (patchy, never striped)
-    snow_noise = (_noise(rng, px, 18)[..., None] - 0.45) * 14.0
+    snow_noise = (_noise(rng, px, 18)[..., None] - 0.45).astype(np.float32) * 14.0
     w_snow = np.clip((elev + snow_noise - 48.0) / 18.0, 0.0, 0.82) * np.clip(1.28 - slope * 1.4, 0.15, 1.0)
+    del snow_noise, slope
     snow_rgb = np.array([232.0, 238.0, 246.0], np.float32)
-    land_rgb = land_rgb * (1.0 - w_snow) + snow_rgb * w_snow
+    land_rgb *= (1.0 - w_snow)
+    land_rgb += snow_rgb * w_snow
+    del w_snow
 
     # Rocky gravel riverbank around the glacial lake
     shore = np.clip(1.0 - (elev - water_level_m) / (2.0 + 1.2 * patch), 0.0, 1.0)
-    land_rgb = land_rgb * (1.0 - shore * 0.85) + gravel * (shore * 0.85)
+    del patch
+    gravel = _tile_cc0_or_fallback(rng, "coast_sand_rocks_02", px, 30, 8,
+                                   (142, 134, 118), (168, 158, 142), tint=(0.86, 0.85, 0.84))
+    land_rgb *= (1.0 - shore * 0.85)
+    land_rgb += gravel * (shore * 0.85)
+    del gravel, shore
 
     # Glacial teal-blue lakebed bathymetry
     depth = np.clip(water_level_m - elev, 0.0, 8.0)
     lake_rgb = (np.array([24.0, 96.0, 118.0], np.float32) * np.exp(-depth * 0.45)
                 + np.array([10.0, 42.0, 68.0], np.float32) * (1.0 - np.exp(-depth * 0.45)))
     w_under = np.clip((water_level_m + 0.15 - elev) / 0.35, 0.0, 1.0)
-    canvas = land_rgb * (1.0 - w_under) + lake_rgb * w_under
+    del depth, elev
+    land_rgb *= (1.0 - w_under)
+    land_rgb += lake_rgb * w_under
+    del lake_rgb, w_under
 
     out = io.BytesIO()
-    Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8)).save(out, format="PNG")
+    Image.fromarray(np.clip(land_rgb, 0, 255).astype(np.uint8)).save(out, format="PNG", compress_level=1)
     return Terrain(half_m, hill_m, heights, out.getvalue())
 
 

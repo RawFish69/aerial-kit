@@ -49,11 +49,14 @@ from sim_py.backends.mujoco_single_wing_backend import MujocoSingleWingBackend  
 from fetch_assets import model_asset_xml  # noqa: E402
 from scenery import Terrain, make_alpine_mountain_terrain, scatter  # noqa: E402
 from studio import (  # noqa: E402
+    FFmpegStreamWriter,
     MEDIA,
     Shot,
     Studio,
     mocap_trail_xml,
+    parse_size,
     save_clip,
+    save_poster,
     save_still,
     update_mocap_trail,
     world_xml,
@@ -406,8 +409,8 @@ def update_wing_trail(studio: Studio, flight: Flight, i: int, i0: int | None = N
     mujoco.mj_forward(studio.model, studio.data)
 
 
-def build_scene(kind: str = "twin", width: int = 1920, height: int = 1080):
-    terrain = make_alpine_mountain_terrain(seed=41, water_level_m=SEA_LEVEL_M)
+def build_scene(kind: str = "twin", width: int = 1920, height: int = 1080, terrain_px: int = 3584):
+    terrain = make_alpine_mountain_terrain(seed=41, water_level_m=SEA_LEVEL_M, texture_px=terrain_px)
     circuit = RidgeSlalomCircuit.build(kind)
     flight, i0, i1 = fly_slalom(kind, circuit)
 
@@ -464,11 +467,30 @@ def main() -> None:
     parser.add_argument("--still", action="store_true", help="render a 1920x1080 still frame as well")
     parser.add_argument("--stills-only", action="store_true", help="render only the 1920x1080 still frame")
     parser.add_argument("--preview-frames", action="store_true", help="save 6 key inspection frames")
+    parser.add_argument("--size", type=parse_size, default=None, help="override clip size WIDTHxHEIGHT")
+    parser.add_argument("--fps", type=float, default=None, help="override clip frames per second")
+    parser.add_argument("--mp4", type=lambda s: Path(s).resolve(), default=None,
+                        help="stream frames straight to ffmpeg and write an H.264 MP4 to this path")
+    parser.add_argument("--poster", type=lambda s: Path(s).resolve(), default=None,
+                        help="save exact frame 0 as a WebP poster (<250 KB) to this path")
+    parser.add_argument("--crf", type=float, default=None,
+                        help="single-pass x264 CRF when using --mp4 (omit for 2-pass sized to --max-mb)")
+    parser.add_argument("--max-mb", type=float, default=7.8,
+                        help="target size cap in MB for 2-pass --mp4 output")
+    parser.add_argument("--terrain-px", type=int, default=3584,
+                        help="baked ground texture resolution in pixels (default 3584)")
+    parser.add_argument("--keep-lossless", type=lambda s: Path(s).resolve(), default=None,
+                        help="optional path to keep the streamed lossless intermediate for re-encoding")
     parser.add_argument("--out", type=lambda s: Path(s).resolve(), default=MEDIA)
     args = parser.parse_args()
 
-    render_w, render_h = (1920, 1080) if (args.still or args.stills_only) else CLIP_SIZE
-    studio, flight, i0, i1, stats = build_scene(kind=args.wing, width=render_w, height=render_h)
+    clip_size = args.size if args.size is not None else CLIP_SIZE
+    clip_fps = args.fps if args.fps is not None else CLIP_FPS
+
+    render_w, render_h = (1920, 1080) if (args.still or args.stills_only) else clip_size
+    studio, flight, i0, i1, stats = build_scene(
+        kind=args.wing, width=render_w, height=render_h, terrain_px=args.terrain_px
+    )
     print(
         f"twin_turn [{stats['kind']}]: alpine fig-8 {stats['lap_m']:.1f} m in {stats['lap_s']:.2f} s "
         f"(airspeed {stats['v_min']:.1f}..{stats['v_max']:.1f} m/s, "
@@ -488,19 +510,41 @@ def main() -> None:
         if args.stills_only:
             return
 
-    if (render_w, render_h) != CLIP_SIZE:
-        studio, flight, i0, i1, _ = build_scene(kind=args.wing, width=CLIP_SIZE[0], height=CLIP_SIZE[1])
+    if (render_w, render_h) != clip_size:
+        studio, flight, i0, i1, _ = build_scene(
+            kind=args.wing, width=clip_size[0], height=clip_size[1], terrain_px=args.terrain_px
+        )
 
     lap_s = (i1 - i0) * flight.dt
-    n_frames = int(round(lap_s * CLIP_FPS))
+    n_frames = int(round(lap_s * clip_fps))
+
+    if args.mp4 is not None:
+        with FFmpegStreamWriter(
+            args.mp4, clip_size[0], clip_size[1], clip_fps,
+            crf=args.crf, max_mb=args.max_mb, keep_lossless=args.keep_lossless,
+        ) as writer:
+            for k in range(n_frames):
+                idx = i0 + int(round(k * (i1 - i0) / n_frames))
+                pose(studio, flight, idx, args.wing)
+                update_wing_trail(studio, flight, idx, i0, i1)
+                img = studio.render(wing_shot(flight, idx, i0, smooth_v, smooth_bank, args.wing))
+                if img.size != clip_size:
+                    img = img.resize(clip_size, Image.LANCZOS)
+                if k == 0 and args.poster is not None:
+                    save_poster(img, args.poster)
+                writer.write(img)
+        return
+
     frames: list[Image.Image] = []
     for k in range(n_frames):
         idx = i0 + int(round(k * (i1 - i0) / n_frames))
         pose(studio, flight, idx, args.wing)
         update_wing_trail(studio, flight, idx, i0, i1)
         img = studio.render(wing_shot(flight, idx, i0, smooth_v, smooth_bank, args.wing))
-        if img.size != CLIP_SIZE:
-            img = img.resize(CLIP_SIZE, Image.LANCZOS)
+        if img.size != clip_size:
+            img = img.resize(clip_size, Image.LANCZOS)
+        if k == 0 and args.poster is not None:
+            save_poster(img, args.poster)
         frames.append(img)
 
     if args.preview_frames:
@@ -511,7 +555,7 @@ def main() -> None:
             frames[f_i].save(prev_dir / f"alpine_wing_f{q_idx}.png")
         print(f"wrote 6 preview frames to {prev_dir}")
 
-    save_clip(frames, "twin_turn_loop", CLIP_FPS, args.out)
+    save_clip(frames, "twin_turn_loop", clip_fps, args.out)
 
 
 if __name__ == "__main__":
