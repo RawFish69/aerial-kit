@@ -469,7 +469,9 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
             ))}
             <AnchorButton
               minimal
+              role="link"
               href={`${import.meta.env.BASE_URL}sim/`}
+              aria-label={phone ? 'Simulator' : undefined}
               title="Open the AerialKit Web Flight Simulator"
             >
               {phone ? 'Sim' : 'Simulator'}

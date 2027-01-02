@@ -471,34 +471,36 @@ export function BlackboxView({
           <p className="muted">Nothing has been read yet.</p>
         ) : (
           <>
-            <table className="bp5-html-table bp5-html-table-bordered bp5-compact" style={{ width: '100%' }}>
-              <thead>
-                <tr>
-                  <th>#</th>
-                  <th>t</th>
-                  <th>roll</th>
-                  <th>pitch</th>
-                  <th>yaw</th>
-                  <th>alt mm</th>
-                  <th>M1–M4</th>
-                  <th>state</th>
-                </tr>
-              </thead>
-              <tbody>
-                {log.records.slice(0, ROWS).map((record) => (
-                  <tr key={record.index}>
-                    <td>{record.index}</td>
-                    <td>{record.timeMs}</td>
-                    <td>{record.rollDeg.toFixed(1)}</td>
-                    <td>{record.pitchDeg.toFixed(1)}</td>
-                    <td>{record.yawDeg.toFixed(1)}</td>
-                    <td>{record.altMm}</td>
-                    <td>{record.motors.join(' ')}</td>
-                    <td>{FLIGHT_STATE_NAMES[record.state] ?? record.state}</td>
+            <div className="table-scroll">
+              <table className="bp5-html-table bp5-html-table-bordered bp5-compact" style={{ width: '100%' }}>
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>t</th>
+                    <th>roll</th>
+                    <th>pitch</th>
+                    <th>yaw</th>
+                    <th>alt mm</th>
+                    <th>M1–M4</th>
+                    <th>state</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {log.records.slice(0, ROWS).map((record) => (
+                    <tr key={record.index}>
+                      <td>{record.index}</td>
+                      <td>{record.timeMs}</td>
+                      <td>{record.rollDeg.toFixed(1)}</td>
+                      <td>{record.pitchDeg.toFixed(1)}</td>
+                      <td>{record.yawDeg.toFixed(1)}</td>
+                      <td>{record.altMm}</td>
+                      <td>{record.motors.join(' ')}</td>
+                      <td>{FLIGHT_STATE_NAMES[record.state] ?? record.state}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
             {log.records.length > ROWS && (
               <p className="muted small">Showing the first {ROWS} of {log.records.length}. The chart has all of them.</p>
             )}
@@ -649,7 +651,7 @@ function Chart({
   return (
     <>
       <svg viewBox={`0 0 ${width} ${height}`} width="100%" role="img" aria-label={`${series.label} over the records read`}>
-        <rect x="0" y="0" width={width} height={height} fill="var(--sunken)" stroke="var(--rule)" />
+        <rect x="0" y="0" width={width} height={height} fill="var(--sunken)" stroke="var(--rule-strong)" />
         <line x1={pad} x2={width - pad} y1={y(min)} y2={y(min)} stroke="var(--rule)" />
         <line x1={pad} x2={width - pad} y1={y(max)} y2={y(max)} stroke="var(--rule)" />
         {series.axes.map((axis) => (

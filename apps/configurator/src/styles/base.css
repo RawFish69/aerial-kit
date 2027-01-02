@@ -642,6 +642,11 @@ p:last-child {
   font-weight: 600;
 }
 
+.bad {
+  color: var(--danger-ink);
+  font-weight: 600;
+}
+
 table.grid {
   width: 100%;
   border-collapse: collapse;
@@ -1431,7 +1436,7 @@ hr.rule {
 .radio-page .radio-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 30px; }
 .radio-page .binding-row { display: grid; grid-template-columns: minmax(10rem, 0.35fr) minmax(0, 1fr); align-items: center; }
 .radio-page .binding-row .bp5-button { justify-self: start; white-space: nowrap; }
-.radio-page .radio-folder { border: 1px solid var(--pt-divider-black, rgba(17, 20, 24, 0.15)); border-radius: 4px; padding: 6px 10px; display: grid; gap: 6px; }
+.radio-page .radio-folder { border: 1px solid var(--rule); border-radius: 4px; padding: 6px 10px; display: grid; gap: 6px; }
 .radio-page .radio-folder legend { padding: 0 4px; font-weight: 600; }
 .radio-page .bench-controls { display: grid; gap: 10px; max-width: 760px; margin: 12px 0; }
 .radio-page .bench-controls > label:not(.bp5-control) { display: grid; grid-template-columns: minmax(11rem, 0.35fr) minmax(0, 1fr); gap: 12px; align-items: center; }
@@ -1439,7 +1444,7 @@ hr.rule {
 .radio-page .bench-evidence { display: grid; gap: 10px; margin-top: 14px; }
 .radio-page .bench-counters, .radio-page .bench-requirements, .radio-page .bench-channels { display: flex; flex-wrap: wrap; gap: 6px 14px; font-variant-numeric: tabular-nums; }
 .radio-page .bench-telemetry { display: grid; gap: 4px; }
-.radio-page .bench-channels span { min-width: 6.5rem; padding: 3px 6px; border-radius: 3px; background: var(--pt-code-background-color, rgba(17, 20, 24, 0.06)); }
+.radio-page .bench-channels span { min-width: 6.5rem; padding: 3px 6px; border-radius: 3px; background: var(--sunken); }
 
 @media (max-width: 620px) {
   .radio-page .binding-row { grid-template-columns: minmax(0, 1fr); align-items: start; gap: 6px; }
@@ -1598,15 +1603,16 @@ hr.rule {
   font-size: 12.5px;
   line-height: 1.7;
 }
-.preflight-lines li { display: flex; gap: 10px; padding: 1px 0; }
+.preflight-lines li { display: flex; gap: 10px; padding: 1px 6px; border-radius: var(--radius); }
 .preflight-lines .marker { flex: 0 0 auto; white-space: pre; }
 .preflight-lines .sentence { overflow-wrap: anywhere; }
 /* The verdict is carried by the colour of the whole line rather than by the
    marker alone: a person scanning for something to act on should not have to
    read three six-character columns to find it. */
+.preflight-lines li.verdict-0 { color: var(--danger-ink); background: var(--danger-bg); font-weight: 600; }
 .preflight-lines li.verdict-0 .marker, .preflight-count.verdict-0:not(.is-zero) { color: var(--danger-ink); font-weight: 600; }
 .preflight-count.verdict-0.is-zero { color: var(--ink-soft); }
-.preflight-lines li.verdict-1 .marker { color: var(--ok-ink); }
+.preflight-lines li.verdict-1 .marker, .preflight-count.verdict-1 code { color: var(--ok-ink); font-weight: 600; }
 .preflight-lines li.verdict-2 .sentence, .preflight-count.verdict-2 { color: var(--ink-soft); }
 
 /* The mission.
