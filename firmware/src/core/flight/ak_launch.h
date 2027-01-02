@@ -60,6 +60,7 @@ typedef enum {
     AK_LAUNCH_REASON_STICK,   /* the pilot moved a stick: it is theirs */
     AK_LAUNCH_REASON_TIMEOUT, /* it ran its course */
     AK_LAUNCH_REASON_OFF,     /* the switch went low, or the aircraft disarmed */
+    AK_LAUNCH_REASON_ATTITUDE,/* inverted, excessive bank, or stall/dive pitch */
 } ak_launch_reason_t;
 
 void ak_launch_init(ak_launch_t *launch);
@@ -84,6 +85,13 @@ int ak_launch_active(const ak_launch_t *launch);
  */
 int ak_launch_step(ak_launch_t *launch, const ak_rc_command_t *pilot,
                    float max_tilt_rad, uint32_t now_ms, ak_rc_command_t *out);
+
+/* Abort an active launch if attitude is non-finite, banked past max_bank_deg,
+ * or pitched below min_pitch_deg (inverted/stalled launch). Returns 1 if it
+ * aborted, 0 otherwise. */
+int ak_launch_check_attitude(ak_launch_t *launch, float roll_rad,
+                             float pitch_rad, float max_bank_deg,
+                             float min_pitch_deg);
 
 const char *ak_launch_reason_name(ak_launch_reason_t why);
 

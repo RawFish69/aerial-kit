@@ -4,6 +4,9 @@
 
 void ak_sup_reset(ak_supervisor_t *sup)
 {
+    if (sup == 0) {
+        return;
+    }
     sup->state = AK_SUP_IDLE;
     sup->sat_run = 0;
     sup->sat_since_ms = 0u;
@@ -49,6 +52,9 @@ static int run_exceeds(int *run, uint32_t *since, int now_true, uint32_t now_ms,
 ak_sup_reason_t ak_sup_check(ak_supervisor_t *sup, const ak_sup_config_t *cfg,
                              const ak_sup_sample_t *s)
 {
+    if (sup == 0 || cfg == 0 || s == 0 || s->out == 0) {
+        return AK_SUP_INVALID;
+    }
     const ak_ctrl_output_t *out = s->out;
 
     /* The pilot first in effect, though it is checked in the enum's order:
@@ -56,11 +62,13 @@ ak_sup_reason_t ak_sup_check(ak_supervisor_t *sup, const ak_sup_config_t *cfg,
      * that has got that far, and that is deliberate - a NaN is not also a
      * saturation. */
     for (int i = 0; i < 3; i++) {
-        if (!finite(out->torque[i])) {
+        if (!finite(out->torque[i]) ||
+            (s->rate_sp != 0 && !finite(s->rate_sp[i])) ||
+            (s->rate != 0 && !finite(s->rate[i]))) {
             return AK_SUP_NAN;
         }
     }
-    if (!finite(out->thrust)) {
+    if (!finite(out->thrust) || !finite(s->att_err)) {
         return AK_SUP_NAN;
     }
     if (!out->valid) {
@@ -71,28 +79,35 @@ ak_sup_reason_t ak_sup_check(ak_supervisor_t *sup, const ak_sup_config_t *cfg,
         return AK_SUP_OVERRUN;
     }
 
-    int pinned = 0;
+    int pinned = !finite(cfg->sat_level);
+    int rate_bad = !finite(cfg->rate_err);
     float worst_rate = 0.0f;
     for (int i = 0; i < 3; i++) {
-        if (absf(out->torque[i]) >= cfg->sat_level) {
+        if (!pinned && absf(out->torque[i]) >= cfg->sat_level) {
             pinned = 1;
         }
-        float e = absf(s->rate_sp[i] - s->rate[i]);
-        if (e > worst_rate) {
-            worst_rate = e;
+        if (s->rate_sp != 0 && s->rate != 0) {
+            float e = absf(s->rate_sp[i] - s->rate[i]);
+            if (!finite(e)) {
+                return AK_SUP_NAN;
+            }
+            if (e > worst_rate) {
+                worst_rate = e;
+            }
         }
     }
     int sat = run_exceeds(&sup->sat_run, &sup->sat_since_ms, pinned, s->now_ms,
                           cfg->sat_ms);
     int rate = run_exceeds(&sup->rate_run, &sup->rate_since_ms,
-                           worst_rate > cfg->rate_err, s->now_ms, cfg->rate_ms);
+                           rate_bad || worst_rate > cfg->rate_err, s->now_ms,
+                           cfg->rate_ms);
     if (sat) {
         return AK_SUP_SATURATED;
     }
     if (rate) {
         return AK_SUP_RATE_ERROR;
     }
-    if (s->att_err >= 0.0f && s->att_err > cfg->att_err) {
+    if (s->att_err >= 0.0f && (!finite(cfg->att_err) || s->att_err > cfg->att_err)) {
         return AK_SUP_ATT_ERROR;
     }
     if (s->kill) {

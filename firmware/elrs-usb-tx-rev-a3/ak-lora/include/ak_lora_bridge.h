@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ak_lora_hop.h"
 #include "ak_sx1280_drv.h"
 
 #include <stddef.h>
@@ -795,6 +796,11 @@ struct BridgeConfig
     uint32_t telemetry_interval_slots = 5u;
     uint32_t failsafe_timeout_ms = LinkSupervisor::kDefaultFailsafeMs;
     uint32_t rc_input_timeout_ms = 500u;
+    uint32_t hop_resync_coast_ms = 800u;
+    uint32_t hop_rx_guard_ms = 0u;
+    uint8_t hop_dwell_extra_slots = 2u;
+    uint8_t hop_initial_scan_slot = 0u;
+    bool hop_cold_acquire = false;
     uint32_t akp_retry_ms = 25u;
     uint8_t akp_max_retries = 8u;
     uint8_t akp_chunk_bytes = 64u;
@@ -1264,7 +1270,8 @@ public:
     RxBridge(Sx1280Hal &hal, const BridgeConfig &cfg = {})
         : cfg_(cfg),
           supervisor_(cfg.link_id, /*compiled_as_rx=*/true, cfg.failsafe_timeout_ms),
-          driver_(hal, supervisor_, make_sx1280_config(cfg))
+          driver_(hal, supervisor_, make_sx1280_config(cfg)),
+          hop_sync_(make_hop_sync_config(cfg))
     {
         cfg_.tx_drive_dbm = clamp_sx1280_drive_dbm(cfg_.tx_drive_dbm);
         fill_failsafe_channels(rc_channels_);
@@ -1277,6 +1284,10 @@ public:
         DrvStatus st = driver_.init(ChannelHopTable::bind_freq_hz());
         if (st != DrvStatus::Ok)
         {
+            if (st == DrvStatus::RoleFault)
+            {
+                hop_sync_.latch_fault();
+            }
             return st;
         }
         if (cfg_.link_id != 0u)
@@ -1289,8 +1300,19 @@ public:
             bind_fallback_armed_ = false;
             have_hop_origin_ = true;
             slot_origin_ms_ = now_ms;
-            active_slot_ = 0u;
-            st = driver_.set_rf_frequency(hops_.freq_for_hop(0u));
+            if (cfg_.hop_cold_acquire)
+            {
+                if (!hop_sync_.start_acquire(now_ms, cfg_.hop_channels,
+                                             cfg_.hop_initial_scan_slot))
+                {
+                    return DrvStatus::RoleFault;
+                }
+            }
+            else if (!hop_sync_.start_locked(now_ms, 0u, cfg_.hop_channels))
+            {
+                return DrvStatus::RoleFault;
+            }
+            st = driver_.hop_to(hops_, hop_sync_.current_slot());
             if (st != DrvStatus::Ok)
             {
                 return st;
@@ -1301,6 +1323,7 @@ public:
             awaiting_bind_ = true;
             bind_fallback_armed_ = true;
             have_hop_origin_ = false;
+            hop_sync_.reset_unbound();
         }
         st = driver_.start_receive();
         if (st == DrvStatus::Ok)
@@ -1314,6 +1337,7 @@ public:
     {
         if (driver_.check_role_switch() != DrvStatus::Ok)
         {
+            hop_sync_.latch_fault();
             enter_failsafe_state();
             phase_ = Phase::Fault;
             return DrvStatus::RoleFault;
@@ -1321,9 +1345,38 @@ public:
         awaiting_bind_ = true;
         bind_fallback_armed_ = true;
         have_hop_origin_ = false;
+        hop_sync_.reset_unbound();
         akp_tx_.reset();
         akp_rx_.reset();
         DrvStatus st = driver_.set_rf_frequency(ChannelHopTable::bind_freq_hz());
+        if (st != DrvStatus::Ok)
+        {
+            return st;
+        }
+        st = driver_.start_receive();
+        if (st == DrvStatus::Ok)
+        {
+            phase_ = Phase::Listening;
+        }
+        return st;
+    }
+
+    DrvStatus force_hop_resync(uint32_t now_ms)
+    {
+        if (driver_.check_role_switch() != DrvStatus::Ok)
+        {
+            hop_sync_.latch_fault();
+            enter_failsafe_state();
+            phase_ = Phase::Fault;
+            return DrvStatus::RoleFault;
+        }
+        if (awaiting_bind_ || !hop_sync_.force_resync(now_ms))
+        {
+            return hop_sync_.state() == HopSyncState::Fault
+                       ? DrvStatus::RoleFault
+                       : DrvStatus::InvalidArg;
+        }
+        DrvStatus st = driver_.hop_to(hops_, hop_sync_.current_slot());
         if (st != DrvStatus::Ok)
         {
             return st;
@@ -1359,6 +1412,7 @@ public:
         out = {};
         if (driver_.check_role_switch() != DrvStatus::Ok)
         {
+            hop_sync_.latch_fault();
             phase_ = Phase::Fault;
             if (!failsafe_active_ || !role_fault_rc_emitted_)
             {
@@ -1375,6 +1429,7 @@ public:
         {
             if (st == DrvStatus::RoleFault)
             {
+                hop_sync_.latch_fault();
                 phase_ = Phase::Fault;
                 enter_failsafe_state();
                 emit_rc(out, true);
@@ -1403,9 +1458,9 @@ public:
                     awaiting_bind_ = false;
                     have_hop_origin_ = true;
                     slot_origin_ms_ = now_ms;
-                    active_slot_ = 0u;
+                    hop_sync_.start_locked(now_ms, 0u, pending_bind_hops_);
                     out.bind_complete = true;
-                    st = driver_.hop_to(hops_, 0u);
+                    st = driver_.hop_to(hops_, hop_sync_.current_slot());
                     if (st != DrvStatus::Ok)
                     {
                         return st;
@@ -1460,6 +1515,7 @@ public:
             {
                 awaiting_bind_ = true;
                 have_hop_origin_ = false;
+                hop_sync_.reset_unbound();
                 st = driver_.set_rf_frequency(ChannelHopTable::bind_freq_hz());
                 if (st != DrvStatus::Ok)
                 {
@@ -1473,15 +1529,12 @@ public:
             }
         }
 
-        // Advance hop channel along synchronized slot clock while listening.
+        // Advance drift-tracked hop clock or dwell-scan resync state machine.
         if (phase_ == Phase::Listening && !awaiting_bind_ && have_hop_origin_)
         {
-            const uint32_t period = cfg_.slot_period_ms > 0u ? cfg_.slot_period_ms : 1u;
-            const uint32_t slot = (now_ms - slot_origin_ms_) / period;
-            if (slot != active_slot_)
+            if (hop_sync_.tick(now_ms, !bind_fallback_armed_))
             {
-                active_slot_ = slot;
-                st = driver_.hop_to(hops_, slot);
+                st = driver_.hop_to(hops_, hop_sync_.current_slot());
                 if (st != DrvStatus::Ok)
                 {
                     return st;
@@ -1497,6 +1550,8 @@ public:
     }
 
     LinkState link_state() const { return supervisor_.state(); }
+    HopSyncState hop_sync_state() const { return hop_sync_.state(); }
+    const HopSyncController &hop_sync() const { return hop_sync_; }
     FemMode fem_mode() const { return driver_.fem_mode(); }
     DrvFault fault() const { return driver_.fault(); }
     int8_t applied_tx_drive_dbm() const { return driver_.applied_tx_drive_dbm(); }
@@ -1520,6 +1575,16 @@ private:
         WaitTxDone = 1,
         Fault = 2,
     };
+
+    static HopSyncConfig make_hop_sync_config(const BridgeConfig &cfg)
+    {
+        HopSyncConfig h;
+        h.slot_period_ms = cfg.slot_period_ms;
+        h.coast_ms = cfg.hop_resync_coast_ms;
+        h.rx_guard_ms = cfg.hop_rx_guard_ms;
+        h.dwell_extra_slots = cfg.hop_dwell_extra_slots;
+        return h;
+    }
 
     void enter_failsafe_state()
     {
@@ -1583,6 +1648,7 @@ private:
         }
 
         bind_fallback_armed_ = false;
+        hop_sync_.on_packet_received(now_ms, hop_sync_.current_slot());
         last_rssi_dbm_ = rx_res.packet_status.rssi_dbm;
         last_snr_db_ = rx_res.packet_status.snr_db;
         ++rx_since_stats_;
@@ -1691,6 +1757,7 @@ private:
     BridgeConfig cfg_;
     LinkSupervisor supervisor_;
     Sx1280Driver driver_;
+    HopSyncController hop_sync_;
     ChannelHopTable hops_;
     HostStreamDemux demux_;
     AkpTunnelSender akp_tx_;
@@ -1703,7 +1770,6 @@ private:
     uint8_t pending_bind_hops_ = ChannelHopTable::kDefaultChannelCount;
     bool have_hop_origin_ = false;
     uint32_t slot_origin_ms_ = 0u;
-    uint32_t active_slot_ = 0u;
     uint16_t next_tx_seq_ = 1u;
     uint16_t rc_channels_[kRcChannelCount] = {};
     bool failsafe_active_ = true;

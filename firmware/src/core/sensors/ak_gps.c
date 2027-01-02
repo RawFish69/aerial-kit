@@ -270,8 +270,18 @@ static void print_scaled(ak_printf_fn out, int32_t value, uint32_t scale,
                          unsigned digits)
 {
     uint32_t mag = value < 0 ? (uint32_t)(-(int64_t)value) : (uint32_t)value;
-    out("%s%u.%0*u", value < 0 ? "-" : "", mag / scale, (int)digits,
-        mag % scale);
+    uint32_t rem = mag % scale;
+    char frac[12];
+    unsigned n = digits < (unsigned)(sizeof(frac) - 1u)
+                     ? digits
+                     : (unsigned)(sizeof(frac) - 1u);
+
+    frac[n] = '\0';
+    for (unsigned i = n; i > 0u; i--) {
+        frac[i - 1u] = (char)('0' + (rem % 10u));
+        rem /= 10u;
+    }
+    out("%s%u.%s", value < 0 ? "-" : "", mag / scale, frac);
 }
 
 void ak_gps_report(const ak_gps_t *gps, ak_printf_fn out)

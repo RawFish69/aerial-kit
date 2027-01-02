@@ -80,6 +80,9 @@ static float wing_turn_speed(float cruise_m_s, int fixed_wing)
 
 int ak_flight_selftest(ak_printf_fn out)
 {
+    if (out == 0) {
+        return -1;
+    }
     test_ctx_t ctx = { .out = out, .failures = 0 };
     ak_outputs_t out_buf;
     ak_imu_sample_t imu;
@@ -435,6 +438,59 @@ int ak_flight_selftest(ak_printf_fn out)
     check(&ctx, "failsafe holds until the arm switch is cycled",
           flight.state == AK_FLIGHT_FAILSAFE, "");
 
+    /* Cycling the arm switch off with high throttle must NOT clear failsafe. */
+    for (int i = 0; i < 20; i++) {
+        t_ms += 1;
+        synthetic_imu(&imu, t_ms * 1000u, 0.0f, 0.0f);
+        rc_frame(&rc, t_ms, 0.0f, 0.5f, 0);
+        ak_flight_step(&flight, &imu, &rc, t_ms * 1000u, t_ms);
+    }
+    check(&ctx, "failsafe stays latched when arm switch clears at high throttle",
+          flight.state == AK_FLIGHT_FAILSAFE, "");
+
+    /* Low throttle plus arm switch off clears back to disarmed. */
+    for (int i = 0; i < 20; i++) {
+        t_ms += 1;
+        synthetic_imu(&imu, t_ms * 1000u, 0.0f, 0.0f);
+        rc_frame(&rc, t_ms, 0.0f, 0.0f, 0);
+        ak_flight_step(&flight, &imu, &rc, t_ms * 1000u, t_ms);
+    }
+    check(&ctx, "failsafe clears only with switch off and throttle low",
+          flight.state == AK_FLIGHT_DISARMED, "");
+
+    /* Non-finite attitude estimate must never pass the arming level gate. */
+    {
+        float saved_roll = flight.est.roll;
+        ak_rc_command_t arm_cmd;
+        rc_frame(&rc, t_ms, 0.0f, 0.0f, 1);
+        (void)ak_rc_decode(&rc, &flight.rc_cfg, &arm_cmd);
+        flight.est.roll = not_a_number.value;
+        check(&ctx, "non-finite attitude blocks arming",
+              ak_flight_arm_check(&flight, &arm_cmd, 0) == AK_ARM_NOT_LEVEL, "");
+        flight.est.roll = saved_roll;
+    }
+
+    /* Re-arm and confirm sustained IMU loss latches failsafe and stops motors. */
+    for (int i = 0; i < 700; i++) {
+        t_ms += 1;
+        synthetic_imu(&imu, t_ms * 1000u, 0.0f, 0.0f);
+        rc_frame(&rc, t_ms, 0.0f, 0.0f, 1);
+        ak_flight_step(&flight, &imu, &rc, t_ms * 1000u, t_ms);
+    }
+    for (int i = 0; i < (int)AK_IMU_LOSS_MS + 5; i++) {
+        t_ms += 1;
+        synthetic_imu(&imu, t_ms * 1000u, 0.0f, 0.0f);
+        imu.valid = 0;
+        rc_frame(&rc, t_ms, 0.0f, 0.5f, 1);
+        ak_flight_step(&flight, &imu, &rc, t_ms * 1000u, t_ms);
+    }
+    o = ak_flight_outputs(&flight);
+    check(&ctx, "sustained IMU loss latches failsafe and stops motors",
+          flight.state == AK_FLIGHT_FAILSAFE &&
+              o->motor[0] == 0.0f && o->motor[1] == 0.0f &&
+              o->motor[2] == 0.0f && o->motor[3] == 0.0f,
+          "");
+
     /*
      * And the airframe whose answer to the same event is different.
      *
@@ -519,6 +575,43 @@ int ak_flight_selftest(ak_printf_fn out)
     rc_frame(&rc, t_ms, 0.0f, 0.0f, 1);
     ak_flight_step(&wing, &imu, &rc, t_ms * 1000u, t_ms);
     check(&ctx, "and the ground disarms it",
+          wing.state == AK_FLIGHT_DISARMED, "");
+
+    /* Single-motor elevon wing (airframe 7): same descend failsafe with no yaw
+     * integrator windup and clean ground disarm (reusing static `wing`). */
+    ak_flight_init(&wing, &ak_mixer_elevon_wing_single);
+    wing.airframe = 7u;
+    ak_flight_apply_airframe(&wing);
+    ak_flight_set_board_outputs(&wing, 1u, 2u);
+    for (int i = 0; i < 20; i++) {
+        t_ms += 1;
+        synthetic_imu(&imu, t_ms * 1000u, 0.0f, 0.0f);
+        rc_frame(&rc, t_ms, 0.0f, 0.0f, 0);
+        ak_flight_step(&wing, &imu, &rc, t_ms * 1000u, t_ms);
+    }
+    for (int i = 0; i < 800; i++) {
+        t_ms += 1;
+        synthetic_imu(&imu, t_ms * 1000u, 0.0f, 0.0f);
+        rc_frame(&rc, t_ms, 0.0f, 0.0f, 1);
+        ak_flight_step(&wing, &imu, &rc, t_ms * 1000u, t_ms);
+    }
+    for (int i = 0; i < 300; i++) {
+        t_ms += 1;
+        synthetic_imu(&imu, t_ms * 1000u, 0.0f, 0.0f);
+        ak_flight_step(&wing, &imu, &rc, (t_ms + 500u) * 1000u, t_ms + 500u);
+    }
+    w = ak_flight_outputs(&wing);
+    check(&ctx, "single-motor wing descends on RC loss with zero yaw integral",
+          wing.state == AK_FLIGHT_DESCEND && w->motor[0] > 0.0f &&
+              (w->servo[0] != 0.0f || w->servo[1] != 0.0f) &&
+              wing.rate[2].integral == 0.0f,
+          "");
+    wing.landed = 1;
+    t_ms += 1;
+    synthetic_imu(&imu, t_ms * 1000u, 0.0f, 0.0f);
+    rc_frame(&rc, t_ms, 0.0f, 0.0f, 1);
+    ak_flight_step(&wing, &imu, &rc, t_ms * 1000u, t_ms);
+    check(&ctx, "and single-motor wing disarms on ground contact",
           wing.state == AK_FLIGHT_DISARMED, "");
 
     return ctx.failures == 0 ? 0 : 1;

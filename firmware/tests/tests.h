@@ -44,6 +44,7 @@ void test_mixer_parity(void);
 void test_barometer(void);
 void test_altitude(void);
 void test_launch(void);
+void test_flight_safety(void);
 void test_rangefinder(void);
 void test_gyro_arm_calibration(void);
 void test_battery(void);

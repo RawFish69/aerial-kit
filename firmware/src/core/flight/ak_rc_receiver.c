@@ -2,6 +2,9 @@
 
 void ak_rc_receiver_init(ak_rc_receiver_t *rx)
 {
+    if (rx == 0) {
+        return;
+    }
     rx->protocol = AK_RC_PROTOCOL_CRSF;
     ak_crsf_init(&rx->crsf);
     ak_sbus_init(&rx->sbus);
@@ -16,12 +19,18 @@ void ak_rc_receiver_init(ak_rc_receiver_t *rx)
 
 void ak_rc_receiver_set_protocol(ak_rc_receiver_t *rx, uint32_t protocol)
 {
+    if (rx == 0) {
+        return;
+    }
+    if (protocol != AK_RC_PROTOCOL_CRSF && protocol != AK_RC_PROTOCOL_SBUS) {
+        return;
+    }
     rx->protocol = protocol;
 }
 
 uint32_t ak_rc_receiver_protocol(const ak_rc_receiver_t *rx)
 {
-    return rx->protocol;
+    return rx != 0 ? rx->protocol : AK_RC_PROTOCOL_CRSF;
 }
 
 const char *ak_rc_protocol_name(uint32_t protocol)
@@ -31,6 +40,9 @@ const char *ak_rc_protocol_name(uint32_t protocol)
 
 int ak_rc_receiver_feed(ak_rc_receiver_t *rx, uint8_t byte, uint32_t now_ms)
 {
+    if (rx == 0) {
+        return 0;
+    }
     rx->bytes++;
     int decoded = rx->protocol == AK_RC_PROTOCOL_SBUS
                       ? ak_sbus_feed(&rx->sbus, byte, &rx->channels, now_ms)
@@ -44,6 +56,9 @@ int ak_rc_receiver_feed(ak_rc_receiver_t *rx, uint8_t byte, uint32_t now_ms)
 void ak_rc_receiver_report(const ak_rc_receiver_t *rx, const ak_rc_config_t *cfg,
                            ak_printf_fn out)
 {
+    if (rx == 0 || out == 0) {
+        return;
+    }
     out("receiver:  %s, %u bytes, %u frames\n",
         ak_rc_protocol_name(rx->protocol), rx->bytes, rx->frames);
     if (rx->protocol == AK_RC_PROTOCOL_SBUS) {
@@ -106,7 +121,7 @@ void ak_rc_receiver_report(const ak_rc_receiver_t *rx, const ak_rc_config_t *cfg
     out("\n");
 
     ak_rc_command_t cmd;
-    if (ak_rc_decode(&rx->channels, cfg, &cmd)) {
+    if (cfg != 0 && ak_rc_decode(&rx->channels, cfg, &cmd)) {
         out("sticks:    roll %d, pitch %d, yaw %d, throttle %d per-mille\n",
             (int)(cmd.roll * 1000.0f), (int)(cmd.pitch * 1000.0f),
             (int)(cmd.yaw * 1000.0f), (int)(cmd.throttle * 1000.0f));

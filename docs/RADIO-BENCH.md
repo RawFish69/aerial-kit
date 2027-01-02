@@ -129,6 +129,25 @@ python3 firmware/elrs-usb-tx-rev-a3/tools/parse_bench_log.py \
   captured.log --expected-role tx --json bench-log-report.json
 ```
 
+### Offline AK-Link 2.4 (`ak-lora`) host verification
+
+The native `ak-lora` protocol stack (SX1280 driver, FHSS hop-sync recovery,
+ESP32-S3 HAL adapter, and host/FC bridge) is **host-tested only** and has not
+been compiled with ESP-IDF or flashed on physical hardware. ExpressLRS 4.1.0
+release `9b48f01f` remains the production RF image. Run the host suite and
+offline JSON/JSONL telemetry analyzer without touching serial hardware:
+
+```bash
+python3 -m pytest firmware/elrs-usb-tx-rev-a3/tests/test_ak_lora.py -v
+python3 firmware/elrs-usb-tx-rev-a3/tests/ak_lora_bench_analyzer.py \
+  firmware/elrs-usb-tx-rev-a3/tests/fixtures/ak_lora_telemetry_sample.json \
+  --json ak-lora-report.json
+```
+
+Reports are tagged `"hardware_status": "host_simulation_only"` unless an input
+log explicitly records a different source. See
+[`firmware/elrs-usb-tx-rev-a3/ak-lora/README.md`](../firmware/elrs-usb-tx-rev-a3/ak-lora/README.md).
+
 ## Evidence rules
 
 `radio drive` establishes only that valid RC frames were written and that the

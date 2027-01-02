@@ -1,11 +1,27 @@
 #include "ak_flight.h"
 
+#include <float.h>
 #include <stddef.h>
 #include <string.h>
 
 #include "ak_log.h"
 #include "ak_math.h"
 #include "ak_params.h"
+
+static int flight_finite(float x)
+{
+    return x >= -FLT_MAX && x <= FLT_MAX;
+}
+
+static int imu_sample_finite(const ak_imu_sample_t *imu)
+{
+    for (int i = 0; i < 3; i++) {
+        if (!flight_finite(imu->gyro[i]) || !flight_finite(imu->accel[i])) {
+            return 0;
+        }
+    }
+    return 1;
+}
 
 /* Defined with the gyro chain further down, and declared here because
  * `ak_flight_dyn_notch_report` - which sits above it - has to bring the module
@@ -894,12 +910,17 @@ void ak_flight_phase_hook(ak_flight_phase_fn fn)
 int ak_flight_descend_recovers(const ak_flight_t *flight,
                                const ak_rc_command_t *cmd, uint32_t now_ms)
 {
-    if (flight->cfg.fs_recover_ms == 0u || !cmd->arm_request ||
-        !flight->link_was_live) {
+    if (flight == 0 || cmd == 0 || flight->cfg.fs_recover_ms == 0u ||
+        !cmd->arm_request || !flight->link_was_live) {
         return 0;
     }
     if ((uint32_t)(now_ms - flight->link_live_since_ms) <
         flight->cfg.fs_recover_ms) {
+        return 0;
+    }
+    if (!flight_finite(cmd->roll) || !flight_finite(cmd->pitch) ||
+        !flight_finite(cmd->yaw) ||
+        !flight_finite(flight->cfg.fs_stick_threshold)) {
         return 0;
     }
     const float motion = ak_absf(cmd->roll) + ak_absf(cmd->pitch) +
@@ -997,10 +1018,17 @@ void ak_flight_arm_state(const ak_flight_t *flight, const ak_rc_command_t *cmd,
     out->throttle = 0.0f;
     out->tilt_deg = 0.0f;
 
+    if (flight == 0) {
+        out->flags = AK_ARM_FLAG(AK_ARM_OUTPUTS) | AK_ARM_FLAG(AK_ARM_NO_IMU) |
+                     AK_ARM_FLAG(AK_ARM_NO_LINK);
+        return;
+    }
+
     /* The hardware gates, with or without a request: these are what the
      * aircraft *is*, and a bench asking why it would not arm wants them even
      * while the switch is off. */
-    if (!flight->board_outputs_known ||
+    if (!flight->board_outputs_known || flight->mixer == 0 ||
+        flight->airframe >= AK_MIXER_AIRFRAMES ||
         flight->board_motors < flight->needed_motors ||
         flight->board_servos < flight->needed_servos) {
         out->flags |= AK_ARM_FLAG(AK_ARM_OUTPUTS);
@@ -1011,7 +1039,8 @@ void ak_flight_arm_state(const ak_flight_t *flight, const ak_rc_command_t *cmd,
     if (!flight->link_live) {
         out->flags |= AK_ARM_FLAG(AK_ARM_NO_LINK);
     }
-    if (flight->state == AK_FLIGHT_FAILSAFE) {
+    if (flight->state == AK_FLIGHT_FAILSAFE ||
+        flight->state == AK_FLIGHT_DESCEND) {
         out->flags |= AK_ARM_FLAG(AK_ARM_FAILSAFE);
     }
     if (!ak_ctrl_built(flight->cfg.ctrl_active)) {
@@ -1028,25 +1057,39 @@ void ak_flight_arm_state(const ak_flight_t *flight, const ak_rc_command_t *cmd,
     if (!flight->arm_released) {
         out->flags |= AK_ARM_FLAG(AK_ARM_SWITCH_HELD);
     }
-    if (cmd->throttle > flight->cfg.throttle_low) {
+    if (!(cmd->throttle >= 0.0f &&
+          cmd->throttle <= flight->cfg.throttle_low &&
+          flight->cfg.throttle_low <= 1.0f)) {
         out->flags |= AK_ARM_FLAG(AK_ARM_THROTTLE);
-        out->throttle = cmd->throttle;
+        out->throttle = flight_finite(cmd->throttle) ? cmd->throttle : 1.0f;
     }
     if (!flight->est.converged) {
         out->flags |= AK_ARM_FLAG(AK_ARM_NOT_CONVERGED);
         return;
     }
 
+    if (!flight_finite(flight->est.roll) ||
+        !flight_finite(flight->est.pitch) ||
+        !flight_finite(flight->cfg.arm_max_tilt_deg)) {
+        out->flags |= AK_ARM_FLAG(AK_ARM_NOT_LEVEL);
+        out->tilt_deg = 180.0f;
+        return;
+    }
+
     float c = cos_tilt(&flight->est);
     float limit = ak_cosf(ak_deg2rad(ak_clampf(flight->cfg.arm_max_tilt_deg,
                                                0.0f, 180.0f)));
-    if (c < limit) {
+    if (!(c >= limit && c <= 1.0f)) {
         out->flags |= AK_ARM_FLAG(AK_ARM_NOT_LEVEL);
-        /* The tilt itself, for the message: the same angle the comparison is
-         * against, recovered from its cosine. Straight up is 0 and upside down
-         * is 180, which is what a pilot expects to read. */
-        float s = ak_sqrtf(ak_clampf(1.0f - c * c, 0.0f, 1.0f));
-        out->tilt_deg = ak_rad2deg(ak_atan2f(s, c));
+        if (!(c >= -1.0f && c <= 1.0f)) {
+            out->tilt_deg = 180.0f;
+        } else {
+            /* The tilt itself, for the message: the same angle the comparison
+             * is against, recovered from its cosine. Straight up is 0 and
+             * upside down is 180, which is what a pilot expects to read. */
+            float s = ak_sqrtf(ak_clampf(1.0f - c * c, 0.0f, 1.0f));
+            out->tilt_deg = ak_rad2deg(ak_atan2f(s, c));
+        }
     }
 }
 
@@ -1483,6 +1526,14 @@ static ak_step_plan_t plan_step(ak_flight_t *flight, const ak_imu_sample_t *imu)
      * *from*. `have_last_imu` is still latched here, which is the whole job of
      * this branch.
      */
+    if (imu == 0) {
+        flight->timing.unusable++;
+        plan.elapsed_us = 0u;
+        plan.integrate_us = 0u;
+        plan.substeps = 0u;
+        return plan;
+    }
+
     if (!flight->have_last_imu) {
         flight->last_imu_us = imu->time_us;
         flight->have_last_imu = 1;
@@ -1526,7 +1577,7 @@ static ak_step_plan_t plan_step(ak_flight_t *flight, const ak_imu_sample_t *imu)
      * already been accounted for, which is why it is counted here rather than
      * being left for the next call to discover.
      */
-    if (!imu->valid) {
+    if (!imu->valid || !imu_sample_finite(imu)) {
         flight->timing.unusable++;
         flight->timing.dropped_us += delta;
         plan.elapsed_us = delta;
@@ -1688,14 +1739,20 @@ static void control_manual(ak_flight_t *flight, const ak_rc_command_t *cmd)
     for (int i = 0; i < 3; i++) {
         flight->sup_offset[i] = 0.0f;
     }
-    const float k = ak_clampf(flight->cfg.manual_rate, 0.0f, 1.0f);
-    flight->torque[0] = ak_clampf(cmd->roll * k, -1.0f, 1.0f);
-    flight->torque[1] = ak_clampf(cmd->pitch * k, -1.0f, 1.0f);
+    const float k = flight_finite(flight->cfg.manual_rate)
+                        ? ak_clampf(flight->cfg.manual_rate, 0.0f, 1.0f)
+                        : 0.0f;
+    const float roll = flight_finite(cmd->roll) ? cmd->roll : 0.0f;
+    const float pitch = flight_finite(cmd->pitch) ? cmd->pitch : 0.0f;
+    const float yaw = flight_finite(cmd->yaw) ? cmd->yaw : 0.0f;
+    const float throttle = flight_finite(cmd->throttle) ? cmd->throttle : 0.0f;
+    flight->torque[0] = ak_clampf(roll * k, -1.0f, 1.0f);
+    flight->torque[1] = ak_clampf(pitch * k, -1.0f, 1.0f);
     flight->torque[2] = ak_mixer_has_axis(flight->mixer, 2u)
-                            ? ak_clampf(cmd->yaw * k, -1.0f, 1.0f)
+                            ? ak_clampf(yaw * k, -1.0f, 1.0f)
                             : 0.0f;
     phase(AK_FLIGHT_PHASE_MIXER);
-    ak_mixer_apply_limited(flight->mixer, cmd->throttle, flight->torque,
+    ak_mixer_apply_limited(flight->mixer, throttle, flight->torque,
                            &flight->out);
 }
 
@@ -1757,10 +1814,12 @@ static void supervised_step(ak_flight_t *flight, const ak_ctrl_input_t *in,
     ak_ctrl_output_t active_out = { { 0.0f, 0.0f, 0.0f }, 0.0f, 0u };
     uint32_t step_us = UINT32_MAX;
     if (sup->state == AK_SUP_ACTIVE) {
-        uint32_t t0 = clock_hook != 0 ? clock_hook() : 0u;
-        active->step(active, in, sp, &active_out);
-        if (clock_hook != 0) {
-            step_us = clock_hook() - t0;
+        if (active->step != 0) {
+            uint32_t t0 = clock_hook != 0 ? clock_hook() : 0u;
+            active->step(active, in, sp, &active_out);
+            if (clock_hook != 0) {
+                step_us = clock_hook() - t0;
+            }
         }
     }
 
@@ -1770,7 +1829,9 @@ static void supervised_step(ak_flight_t *flight, const ak_ctrl_input_t *in,
     if (sup->state == AK_SUP_TRIPPED) {
         /* After a trip: the PID drives, with what is left of the transfer
          * offset. */
-        float keep = 1.0f - in->dt_s / AK_SUP_OFFSET_TAU_S;
+        float keep = (in->dt_s >= 0.0f && in->dt_s <= FLT_MAX)
+                         ? (1.0f - in->dt_s / AK_SUP_OFFSET_TAU_S)
+                         : 0.0f;
         keep = keep < 0.0f ? 0.0f : keep;
         for (int i = 0; i < 3; i++) {
             flight->sup_offset[i] *= keep;
@@ -2010,14 +2071,23 @@ static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
     phase(AK_FLIGHT_PHASE_PID);
 
 
+    const float cmd_roll = flight_finite(cmd->roll) ? cmd->roll : 0.0f;
+    const float cmd_pitch = flight_finite(cmd->pitch) ? cmd->pitch : 0.0f;
+    const float cmd_yaw = flight_finite(cmd->yaw) ? cmd->yaw : 0.0f;
+    const float cmd_throttle = flight_finite(cmd->throttle)
+                                   ? ak_clampf(cmd->throttle, 0.0f, 1.0f)
+                                   : 0.0f;
+    const float yaw_ff =
+        flight_finite(flight->yaw_rate_ff) ? flight->yaw_rate_ff : 0.0f;
+
     /* The attitude error the supervisor reads in angle mode:
      * the larger of roll's and pitch's, and -1 in rate mode, where no attitude
      * is being asked for. */
     float att_err = -1.0f;
     if (cmd->angle_mode) {
         float max_tilt = ak_deg2rad(flight->cfg.max_tilt_deg);
-        float roll_target = ak_clampf(cmd->roll * max_tilt, -max_tilt, max_tilt);
-        float pitch_target = ak_clampf(cmd->pitch * max_tilt, -max_tilt, max_tilt);
+        float roll_target = ak_clampf(cmd_roll * max_tilt, -max_tilt, max_tilt);
+        float pitch_target = ak_clampf(cmd_pitch * max_tilt, -max_tilt, max_tilt);
         att_err = ak_absf(roll_target - flight->est.roll);
         if (ak_absf(pitch_target - flight->est.pitch) > att_err) {
             att_err = ak_absf(pitch_target - flight->est.pitch);
@@ -2031,7 +2101,7 @@ static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
     } else {
         const float center = flight->cfg.rate_center_dps;
         for (int i = 0; i < 2; i++) {
-            const float stick = i == 0 ? cmd->roll : cmd->pitch;
+            const float stick = i == 0 ? cmd_roll : cmd_pitch;
             /* With the curve off, the product stays as it always was: going
              * through degrees and back rounds differently. */
             flight->rate_setpoint[i] =
@@ -2044,8 +2114,13 @@ static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
     }
     /* The pilot's rudder, plus the turn the airframe is already making: the
      * loop's job is to damp what the bank has started, not to argue with it. */
-    flight->rate_setpoint[2] = cmd->yaw * ak_deg2rad(flight->cfg.yaw_rate_dps) +
-                               flight->yaw_rate_ff;
+    flight->rate_setpoint[2] = cmd_yaw * ak_deg2rad(flight->cfg.yaw_rate_dps) +
+                               yaw_ff;
+    for (int i = 0; i < 3; i++) {
+        if (!ak_mixer_has_axis(flight->mixer, (unsigned)i)) {
+            flight->rate_setpoint[i] = 0.0f;
+        }
+    }
 
     /* The controller slot: what the loop knows, what it is
      * asked for, and what comes back. Only the PID is built; ctrl_active
@@ -2071,7 +2146,7 @@ static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
     }
     in.vbat_v = 0.0f;
     in.dt_s = dt;
-    sp.throttle = cmd->throttle;
+    sp.throttle = cmd_throttle;
     sp.mode = cmd->angle_mode ? AK_CTRL_MODE_ANGLE : AK_CTRL_MODE_RATE;
     out.torque[0] = out.torque[1] = out.torque[2] = 0.0f;
     out.thrust = 0.0f;
@@ -2096,7 +2171,7 @@ static void control_armed(ak_flight_t *flight, const ak_rc_command_t *cmd,
     /* Armed, so the mixer takes care of the authority limit: what the control
      * loop asked for, reduced only as far as it has to be to fit. */
     phase(AK_FLIGHT_PHASE_MIXER);
-    ak_mixer_apply_limited(flight->mixer, cmd->throttle, flight->torque,
+    ak_mixer_apply_limited(flight->mixer, cmd_throttle, flight->torque,
                            &flight->out);
 }
 
@@ -2106,9 +2181,16 @@ int ak_flight_link_update(ak_flight_t *flight, const ak_rc_input_t *rc,
     ak_rc_command_t scratch;
     ak_rc_command_t *decoded_into = command != 0 ? command : &scratch;
 
+    if (flight == 0) {
+        if (command != 0) {
+            memset(command, 0, sizeof *command);
+            command->ctrl_switch = -1;
+        }
+        return 0;
+    }
     int decoded = ak_rc_decode(rc, &flight->rc_cfg, decoded_into);
     flight->link_live =
-        decoded &&
+        decoded && rc != 0 &&
         (uint32_t)(now_ms - rc->last_update_ms) <= flight->cfg.rc_timeout_ms;
     return flight->link_live;
 }
@@ -2116,12 +2198,15 @@ int ak_flight_link_update(ak_flight_t *flight, const ak_rc_input_t *rc,
 void ak_flight_step(ak_flight_t *flight, const ak_imu_sample_t *imu,
                     const ak_rc_input_t *rc, uint32_t now_us, uint32_t now_ms)
 {
+    if (flight == 0) {
+        return;
+    }
     flight->steps++;
     flight->now_ms = now_ms;
     /* A shadow is logged only for the steps it actually ran on. */
     flight->shadow_ran = 0;
     flight->shadow_valid = 0;
-    flight->imu_valid = imu != 0 && imu->valid;
+    flight->imu_valid = imu != 0 && imu->valid && imu_sample_finite(imu);
 
     /* `now_ms` is the caller's, not `now_us / 1000u`. Both are readings of the
      * same counter at the same instant and they agree until the microsecond one
@@ -2507,7 +2592,7 @@ void ak_flight_step(ak_flight_t *flight, const ak_imu_sample_t *imu,
      * past that, or on the ground, the sample is what it says.
      */
     int imu_lost = 0;
-    if (imu->valid) {
+    if (flight->imu_valid) {
         flight->imu_bad = 0;
     } else {
         if (!flight->imu_bad) {

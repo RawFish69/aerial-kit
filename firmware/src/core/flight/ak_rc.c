@@ -130,6 +130,9 @@ static float centred(uint16_t raw, const ak_rc_config_t *cfg, float deadband)
 int ak_rc_decode(const ak_rc_input_t *input, const ak_rc_config_t *cfg,
                  ak_rc_command_t *out)
 {
+    if (out == 0) {
+        return 0;
+    }
     out->roll = 0.0f;
     out->pitch = 0.0f;
     out->yaw = 0.0f;
@@ -140,7 +143,7 @@ int ak_rc_decode(const ak_rc_input_t *input, const ak_rc_config_t *cfg,
     out->ctrl_switch = -1;
     out->arm_request = 0;
 
-    if (!input->valid) {
+    if (input == 0 || cfg == 0 || !input->valid) {
         return 0;
     }
 

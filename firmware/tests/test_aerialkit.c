@@ -4724,6 +4724,8 @@ static void group_flight(void)
     printf("\nheight, launch and navigation\n");
     test_altitude();
     test_launch();
+    printf("\nflight-mode safety, supervisor, launch, and receiver guards\n");
+    test_flight_safety();
     test_navigation();
 }
 

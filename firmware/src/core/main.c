@@ -851,7 +851,9 @@ static void nav_update(uint32_t now)
     if (ak_launch_active(&launch)) {
         ak_rc_command_t out;
 
-        if (ak_launch_step(&launch, &flight.cmd,
+        if (!ak_launch_check_attitude(&launch, flight.est.roll,
+                                      flight.est.pitch, 75.0f, -30.0f) &&
+            ak_launch_step(&launch, &flight.cmd,
                            ak_deg2rad(flight.cfg.max_tilt_deg), now, &out)) {
             launch_command = out;
             ak_flight_set_guidance(&flight, &launch_command);

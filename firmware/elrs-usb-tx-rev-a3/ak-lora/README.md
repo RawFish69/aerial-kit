@@ -4,12 +4,13 @@ Portable, zero-allocation C++17 framing, AKP tunnel reassembly, and link/failsaf
 supervision for running native AerialKit protocols on the **AerialKit 2.4GHz
 LoRa Transceiver** (Rev A3 hardware: ESP32-S3-MINI-1U + SX1280 + RFX2401C).
 
-Status: **host-tested protocol, SX1280 driver, ESP32-S3 HAL adapter, host/FC
-bridge runtime, and two-node end-to-end simulation layer**. Production RF today
-continues to run the bench-tested ExpressLRS 4.1.0 dual-role release
-(`9b48f01f`); `ak-lora` has been exercised only against host mock SX1280 /
-ESP32-S3 nodes and a simulated lossy 2.4 GHz RF air channel and has **not**
-been compiled with ESP-IDF or flashed/tested on physical hardware yet.
+Status: **host-tested protocol, SX1280 driver, FHSS hop-sync recovery,
+ESP32-S3 HAL adapter, host/FC bridge runtime, and two-node end-to-end/stress
+simulation layer**. Production RF today continues to run the bench-tested
+ExpressLRS 4.1.0 dual-role release (`9b48f01f`); `ak-lora` has been exercised
+only against host mock SX1280 / ESP32-S3 nodes and a simulated lossy 2.4 GHz RF
+air channel and has **not** been compiled with ESP-IDF or flashed/tested on
+physical hardware yet.
 
 ## Hardware contract (`include/ak_lora_rev_a3.h`)
 
@@ -112,6 +113,25 @@ FC UART <-- CRSF 0x16      + AA 55 AKP --> RxBridge <-> Sx1280Driver
   reaching `Sx1280Driver`, and any `GPIO4` role-switch mismatch permanently
   latches `RoleFault` and forces RFX2401C `FemMode::Shutdown (0/0)`.
 
+## FHSS hop-sync recovery (`include/ak_lora_hop.h`)
+
+Zero-allocation acquisition and resync controller integrated into `RxBridge`
+without altering wire frames:
+
+- **`Locked`**: re-anchors `anchor_ms_` to `(now_ms - rx_guard_ms)` on every
+  accepted packet from the bound `link_id`, cancelling continuous clock drift
+  automatically and tracking signed arrival phase error (`last_phase_err_ms()`).
+- **Coasting**: holds the locked hop schedule across short fades up to
+  `hop_resync_coast_ms` (`800 ms` default) so brief outages recover in a single
+  slot without scanning delay.
+- **`Acquiring` / `Resyncing`**: parks on one channel in the duplicate-free
+  `ChannelHopTable` for `(hop_count + 2)` slots before stepping to the next
+  channel (avoiding jammed frequencies). Because TX visits every channel once
+  per cycle, rendezvous completes within `hop_count` slots using zero extra
+  over-the-air bytes.
+- **`Fault`**: permanently latched on `GPIO4` `RoleFault`; refuses
+  `force_hop_resync()`, `start_acquire()`, `start_locked()`, and packet updates.
+
 ## ESP32-S3 HAL adapter (`include/ak_lora_esp32s3_hal.h`)
 
 Zero-allocation binding from `Sx1280Hal` to ESP32-S3 peripherals (`SPI2_HOST`,
@@ -156,3 +176,18 @@ python3 -m unittest discover -s firmware/elrs-usb-tx-rev-a3/tests -p "test_ak_lo
 - `tests/ak_lora_bench_analyzer.py` + `tests/fixtures/ak_lora_telemetry_sample.json`:
   offline link-quality and AKP tunnel-latency JSON/JSONL analyzer producing
   PASS/FAIL/NOT_TESTED reports (explicitly marked `host_simulation_only`).
+- `tests/native_ak_lora/test_ak_lora_stress.cpp`: `HopSyncController` unit
+  tests (uint32 wraparound, dwell stepping, phase error, permanent `Fault`
+  latch), cold prebound acquisition across offset slots, `+3%`/`-3%` continuous
+  clock drift, and a deterministic 1,500-slot randomized stress run with packet
+  drops, CRC errors, a 900 ms fade + `+13`-slot clock jump triggering
+  `Locked -> Resyncing -> Locked`, concurrent multi-chunk AKP round-trips, and
+  mid-run `GPIO4` role-switch fault shutdown.
+
+Run the offline telemetry analyzer directly on a JSON/JSONL capture:
+
+```bash
+python3 firmware/elrs-usb-tx-rev-a3/tests/ak_lora_bench_analyzer.py \
+  firmware/elrs-usb-tx-rev-a3/tests/fixtures/ak_lora_telemetry_sample.json \
+  --json ak-lora-report.json
+```

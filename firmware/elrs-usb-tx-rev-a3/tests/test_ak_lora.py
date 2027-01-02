@@ -87,6 +87,12 @@ class AkLoraHostTests(unittest.TestCase):
             self._run_native_test("test_ak_lora_esp32s3_hal.cpp", "test_ak_lora_esp32s3_hal"),
         )
 
+    def test_ak_lora_stress_host_program(self) -> None:
+        self.assertIn(
+            "OK",
+            self._run_native_test("test_ak_lora_stress.cpp", "test_ak_lora_stress"),
+        )
+
     def test_ak_lora_esp32s3_hal_telemetry_summary(self) -> None:
         raw_json = self._run_native_test(
             "test_ak_lora_esp32s3_hal.cpp",
