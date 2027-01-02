@@ -34,6 +34,54 @@ static uint32_t swap_erpm_period(uint32_t x)
     return x == 0u ? 0u : 10000000u / x;
 }
 
+/* Equivalent to period_us < 10000000u / erpm, without dividing on targets
+ * lacking hardware integer divide (config_ok bounds max_erpm <= 1000000). */
+static int faster_than(uint32_t period_us, uint32_t erpm)
+{
+#ifdef __ARM_FEATURE_IDIV
+    return period_us < swap_erpm_period(erpm);
+#else
+    if (period_us < 4096u) {
+        return (period_us + 1u) * erpm <= 10000000u;
+    }
+    return erpm < 2442u && period_us < swap_erpm_period(erpm);
+#endif
+}
+
+/* Equivalent to period_us > 10000000u / erpm, without dividing on targets
+ * lacking hardware integer divide. */
+static int slower_than(uint32_t period_us, uint32_t erpm)
+{
+#ifdef __ARM_FEATURE_IDIV
+    return period_us > swap_erpm_period(erpm);
+#else
+    if (period_us <= 65535u && erpm <= 65535u) {
+        return period_us * erpm > 10000000u;
+    }
+    return period_us > swap_erpm_period(erpm);
+#endif
+}
+
+/* Exact x / 5 without dividing on targets lacking hardware divide (x <= 81919). */
+static uint32_t div5(uint32_t x)
+{
+#ifdef __ARM_FEATURE_IDIV
+    return x / 5u;
+#else
+    return x <= 81919u ? (x * 52429u) >> 18 : x / 5u;
+#endif
+}
+
+/* Exact x / 60 without dividing on targets lacking hardware divide (x < 240000). */
+static uint32_t div60(uint32_t x)
+{
+#ifdef __ARM_FEATURE_IDIV
+    return x / 60u;
+#else
+    return x < 240000u ? ((x >> 2) * 69906u) >> 20 : x / 60u;
+#endif
+}
+
 static int reached(uint32_t now, uint32_t when)
 {
     return (int32_t)(now - when) >= 0;
@@ -110,26 +158,30 @@ static void drive_sector(ak_esc_t *esc)
 /* Moves to the next sector and begins listening for its crossing. */
 static void commutate(ak_esc_t *esc)
 {
-    uint32_t period, blank;
+    uint32_t period, blank, timeout;
     const uint32_t last_sector = esc->now_us - esc->commutated_us;
+    uint8_t next = (uint8_t)(esc->sector + 1u);
 
-    esc->sector = (uint8_t)((esc->sector + 1u) % 6u);
+    if (next == 6u) {
+        next = 0u;
+    }
+    esc->sector = next;
     drive_sector(esc);
-    esc->hal.bemf_select(esc->hal.ctx, phase_of(esc, steps[esc->sector].open),
-                         steps[esc->sector].rising);
+    esc->hal.bemf_select(esc->hal.ctx, phase_of(esc, steps[next].open),
+                         steps[next].rising);
 
     if (esc->state == AK_ESC_RUN) {
         period = esc->period_us;
+        blank = div5(period);
+        timeout = 2u * period;
     } else {
         /* A lightly loaded rotor can run well ahead of the forced rate, so
          * blanking follows the sector just finished when that was shorter. */
-        period = swap_erpm_period(esc->ramp_erpm);
-        if (last_sector < period) {
-            period = last_sector;
-        }
+        timeout = swap_erpm_period(esc->ramp_erpm);
+        period = last_sector < timeout ? last_sector : timeout;
         esc->listen_us = period;
+        blank = period >> 3;
     }
-    blank = period / (esc->state == AK_ESC_RUN ? 5u : 8u);
     if (blank < esc->cfg.blank_min_us) {
         blank = esc->cfg.blank_min_us;
     }
@@ -143,8 +195,7 @@ static void commutate(ak_esc_t *esc)
     esc->samples = 0u;
     esc->edges_seen = 0u;
     esc->last_level = 2u;
-    timer_in(esc, esc->state == AK_ESC_RUN ? 2u * period
-                                           : swap_erpm_period(esc->ramp_erpm));
+    timer_in(esc, timeout);
 }
 
 static void begin_align(ak_esc_t *esc)
@@ -185,8 +236,13 @@ static void lose_rotor(ak_esc_t *esc, ak_esc_fault_t why)
 
 static void note_interval(ak_esc_t *esc, uint32_t interval)
 {
-    esc->interval_us[esc->interval_index] = interval;
-    esc->interval_index = (uint8_t)((esc->interval_index + 1u) % 6u);
+    uint8_t idx = esc->interval_index;
+
+    esc->interval_us[idx] = interval;
+    if (++idx == 6u) {
+        idx = 0u;
+    }
+    esc->interval_index = idx;
     if (esc->interval_count < 6u) {
         esc->interval_count++;
     }
@@ -206,7 +262,7 @@ static int add_trouble(ak_esc_t *esc)
  * less the time it took to confirm the crossing. */
 static uint32_t commutation_delay(const ak_esc_t *esc, uint32_t period)
 {
-    const uint32_t delay = period * (30u - esc->cfg.advance_deg) / 60u;
+    const uint32_t delay = div60(period * (30u - esc->cfg.advance_deg));
     const uint32_t late = esc->now_us - esc->post_since_us;
 
     return delay > late ? delay - late : 0u;
@@ -267,25 +323,26 @@ static void crossing_in_run(ak_esc_t *esc)
     if (esc->have_crossing) {
         const uint32_t interval = at - esc->last_crossing_us;
 
-        if (interval < esc->period_us / 2u || interval > 2u * esc->period_us ||
-            interval < swap_erpm_period(esc->cfg.max_erpm)) {
+        if (interval < (esc->period_us >> 1) || interval > 2u * esc->period_us ||
+            faster_than(interval, esc->cfg.max_erpm)) {
             if (add_trouble(esc)) {
                 return;
             }
         } else {
             /* Two intervals: rising and falling crossings are not evenly
              * spaced if the comparator has an offset. */
-            const uint32_t previous =
-                esc->interval_us[(esc->interval_index + 5u) % 6u];
+            const uint8_t prev_idx =
+                esc->interval_index == 0u ? 5u : (uint8_t)(esc->interval_index - 1u);
+            const uint32_t previous = esc->interval_us[prev_idx];
 
-            esc->period_us = (interval + previous) / 2u;
+            esc->period_us = (interval + previous) >> 1;
             note_interval(esc, interval);
             if (esc->trouble > 0u) {
                 esc->trouble--;
             }
         }
     }
-    if (esc->period_us > swap_erpm_period(esc->cfg.min_erpm)) {
+    if (slower_than(esc->period_us, esc->cfg.min_erpm)) {
         lose_rotor(esc, AK_ESC_FAULT_DESYNC);
         return;
     }
@@ -298,20 +355,21 @@ static void crossing_in_run(ak_esc_t *esc)
 
 void ak_esc_on_bemf(ak_esc_t *esc, uint32_t now_us, int above)
 {
-    unsigned level, after, need;
+    const ak_esc_state_t state = esc->state;
+    unsigned level, prev;
 
     esc->now_us = now_us;
-    if ((esc->state != AK_ESC_START && esc->state != AK_ESC_RUN) ||
+    if ((state != AK_ESC_START && state != AK_ESC_RUN) ||
         !esc->wait_crossing || !reached(now_us, esc->blank_until_us)) {
         return;
     }
-    if (esc->state == AK_ESC_START && esc->ramp_erpm < esc->cfg.listen_erpm) {
+    if (state == AK_ESC_START && esc->ramp_erpm < esc->cfg.listen_erpm) {
         return; /* open loop: the timer alone moves the field */
     }
 
     level = above ? 1u : 0u;
-    if (esc->last_level != 2u && level != esc->last_level &&
-        esc->edges_seen < 255u) {
+    prev = esc->last_level;
+    if (prev <= 1u && level != prev && esc->edges_seen < 255u) {
         esc->edges_seen++;
     }
     esc->last_level = (uint8_t)level;
@@ -319,18 +377,21 @@ void ak_esc_on_bemf(ak_esc_t *esc, uint32_t now_us, int above)
         esc->samples++;
     }
 
-    after = level == steps[esc->sector].rising ? 1u : 0u;
-    if (!after) {
+    /* Even sectors fall (rising = 0), odd sectors rise (rising = 1). */
+    if (level != (esc->sector & 1u)) {
         /* Only a phase first seen on the near side can cross: just after
          * commutation the winding current clamps it to the far side. */
-        /* While starting, sectors are long, so ask for a steadier reading:
-         * it is what tells a turning rotor from noise on a stalled one. */
-        need = esc->state == AK_ESC_START ? 2u * esc->cfg.zc_samples : 1u;
-        if (esc->pre_run < 255u) {
-            esc->pre_run++;
-        }
-        if (esc->pre_run >= need) {
+        if (state == AK_ESC_RUN) {
             esc->seen_pre = 1u;
+        } else {
+            /* While starting, sectors are long, so ask for a steadier reading:
+             * it is what tells a turning rotor from noise on a stalled one. */
+            if (esc->pre_run < 255u) {
+                esc->pre_run++;
+            }
+            if (esc->pre_run >= 2u * esc->cfg.zc_samples) {
+                esc->seen_pre = 1u;
+            }
         }
         esc->post_count = 0u;
         return;
@@ -349,9 +410,9 @@ void ak_esc_on_bemf(ak_esc_t *esc, uint32_t now_us, int above)
     if (!esc->seen_pre) {
         /* While starting, a phase that stays on the far side means the rotor
          * is ahead of the field: move the field on. */
-        if (esc->state == AK_ESC_START && esc->edges_seen <= 2u &&
+        if (state == AK_ESC_START && esc->edges_seen <= 2u &&
             esc->post_count >= 2u * esc->cfg.zc_samples &&
-            reached(now_us, esc->blank_until_us + esc->listen_us / 8u)) {
+            reached(now_us, esc->blank_until_us + (esc->listen_us >> 3))) {
             esc->good_crossings = 0u;
             esc->have_crossing = 0u;
             esc->wait_crossing = 0u;
@@ -367,7 +428,7 @@ void ak_esc_on_bemf(ak_esc_t *esc, uint32_t now_us, int above)
         return; /* let the timeout deal with it */
     }
 
-    if (esc->state == AK_ESC_START) {
+    if (state == AK_ESC_START) {
         crossing_in_start(esc);
     } else {
         crossing_in_run(esc);
@@ -403,10 +464,20 @@ void ak_esc_on_timer(ak_esc_t *esc, uint32_t now_us)
 static uint16_t throttle_duty(const ak_esc_t *esc)
 {
     const uint32_t span = (uint32_t)(esc->cfg.max_duty - esc->cfg.min_duty);
+    const uint32_t num = span * (esc->throttle - AK_ESC_DSHOT_THROTTLE_MIN);
+#ifdef __ARM_FEATURE_IDIV
+    const uint32_t q = num / (AK_ESC_DSHOT_THROTTLE_MAX - AK_ESC_DSHOT_THROTTLE_MIN);
+#else
+    /* Exact num / 1999 without dividing (num <= 19990000). */
+    uint32_t q = ((num >> 7) * 16786u) >> 18;
 
-    return (uint16_t)(esc->cfg.min_duty +
-                      span * (esc->throttle - AK_ESC_DSHOT_THROTTLE_MIN) /
-                          (AK_ESC_DSHOT_THROTTLE_MAX - AK_ESC_DSHOT_THROTTLE_MIN));
+    if (q * 1999u > num) {
+        q--;
+    } else if ((q + 1u) * 1999u <= num) {
+        q++;
+    }
+#endif
+    return (uint16_t)(esc->cfg.min_duty + q);
 }
 
 static int32_t magnitude(int32_t x)
@@ -425,14 +496,23 @@ static void reply(ak_esc_t *esc, unsigned rate)
     if (esc->hal.dshot_reply == NULL) {
         return;
     }
-    if (esc->edt && esc->have_sense && n % 64u == 0u) {
-        value = ak_esc_dshot_edt_temperature(esc->sense.temp_c);
-    } else if (esc->edt && esc->have_sense && n % 64u == 21u) {
-        value = ak_esc_dshot_edt_voltage(esc->sense.bus_mv);
-    } else if (esc->edt && esc->have_sense && n % 64u == 42u) {
-        value = ak_esc_dshot_edt_current(
-            (uint32_t)magnitude(esc->sense.phase_ma));
-    } else {
+    if (esc->edt && esc->have_sense) {
+        switch (n & 63u) {
+        case 0u:
+            value = ak_esc_dshot_edt_temperature(esc->sense.temp_c);
+            goto send;
+        case 21u:
+            value = ak_esc_dshot_edt_voltage(esc->sense.bus_mv);
+            goto send;
+        case 42u:
+            value = ak_esc_dshot_edt_current(
+                (uint32_t)magnitude(esc->sense.phase_ma));
+            goto send;
+        default:
+            break;
+        }
+    }
+    {
         uint32_t revolution = 0u;
 
         if (esc->state == AK_ESC_RUN && esc->interval_count == 6u) {
@@ -442,6 +522,7 @@ static void reply(ak_esc_t *esc, unsigned rate)
         }
         value = ak_esc_dshot_erpm_value(revolution);
     }
+send:
     /* The reply runs at five quarters of the command bit rate. */
     esc->hal.dshot_reply(esc->hal.ctx, ak_esc_dshot_reply_levels(value),
                          rate * 1250u);

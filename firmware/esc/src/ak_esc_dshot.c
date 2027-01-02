@@ -6,41 +6,80 @@ unsigned ak_esc_dshot_decode_edges(const uint32_t *edges, uint32_t timer_hz,
 {
     /* Fifteen bit times, first pulse to last pulse, identify the rate. */
     const uint32_t span = edges[30] - edges[0];
-    unsigned rate = 0u;
-    uint32_t nominal = 0u;
+    const uint32_t t16 = timer_hz >> 4;
+    unsigned rate;
 
-    for (unsigned r = 150u; r <= 600u; r *= 2u) {
-        const uint32_t expect = timer_hz / (r * 1000u / 15u);
-        if (span >= expect - expect / 10u && span <= expect + expect / 10u) {
-            rate = r;
-            nominal = expect;
-        }
-    }
-    if (rate == 0u || nominal < 15u * 8u) {
-        return 0u; /* not DShot, or too coarse a timer to tell the bits apart */
+    /* Nominal span >= 120 ticks implies span >= 108; the longest valid span
+     * (1.1 * timer_hz / 10000 for DShot150) is strictly below timer_hz / 8192.
+     * Bounding span here also guarantees span * 6250 fits in uint32_t. */
+    if (span < 108u || span > (timer_hz >> 13)) {
+        return 0u;
     }
 
-    const uint32_t bit = span / 15u;
-    uint16_t value = 0u;
+    /* Compare span against timer_hz / (r * 1000 / 15) +/- 10 % without
+     * dividing: for r = 150, expect = t16 / 625, so +/- 10 % is
+     * 9 * t16 <= 6250 * span <= 11 * t16. Doubling the rate halves the span. */
+    {
+        const uint32_t s = span * 6250u;
+        const uint32_t lo = t16 * 9u;
+        const uint32_t hi = t16 * 11u;
 
-    for (unsigned i = 0u; i < 16u; i++) {
-        const uint32_t high = edges[2u * i + 1u] - edges[2u * i];
-
-        if (i < 15u) {
-            const uint32_t period = edges[2u * i + 2u] - edges[2u * i];
-            if (period < bit - bit / 4u || period > bit + bit / 4u) {
-                return 0u;
-            }
-        }
-        /* A 0 is 37.5 % of the bit and a 1 is 75 %. */
-        if (high < bit / 5u || high > bit - bit / 10u) {
+        if (t16 >= 300000u && s >= (lo >> 2) && s <= (hi >> 2)) {
+            rate = 600u;
+        } else if (t16 >= 150000u && s >= (lo >> 1) && s <= (hi >> 1)) {
+            rate = 300u;
+        } else if (t16 >= 75000u && s >= lo && s <= hi) {
+            rate = 150u;
+        } else {
             return 0u;
         }
-        value = (uint16_t)(((uint32_t)value << 1) |
-                           (high * 16u >= bit * 9u ? 1u : 0u));
     }
 
-    *word = value;
+    /* bit = span / 15 via reciprocal multiply (65536 / 15 = 4369.07). */
+    const uint32_t bit = (span * 4369u + 2184u) >> 16;
+    const uint32_t quarter = bit >> 2;
+    const uint32_t period_min = bit - quarter;
+    const uint32_t period_range = 2u * quarter;
+    /* A 0 is 37.5 % of the bit and a 1 is 75 %; accept 20 %..90 %. */
+    const uint32_t fifth = (bit * 51u) >> 8;
+    const uint32_t high_min = fifth;
+    const uint32_t high_range = bit - (fifth >> 1) - fifth;
+    const uint32_t high_mid = (bit * 9u + 15u) >> 4;
+
+    uint32_t value = 1u << 16;
+    const uint32_t *e = edges;
+    uint32_t start = e[0];
+
+    do {
+        const uint32_t high = e[1] - start;
+        const uint32_t next = e[2];
+        const uint32_t period = next - start;
+
+        if (period - period_min > period_range ||
+            high - high_min > high_range) {
+            return 0u;
+        }
+        value <<= 1;
+        if (high >= high_mid) {
+            value |= 1u;
+        }
+        start = next;
+        e += 2;
+    } while ((int32_t)value >= 0);
+
+    {
+        const uint32_t high = e[1] - start;
+
+        if (high - high_min > high_range) {
+            return 0u;
+        }
+        value <<= 1;
+        if (high >= high_mid) {
+            value |= 1u;
+        }
+    }
+
+    *word = (uint16_t)value;
     return rate;
 }
 
@@ -88,38 +127,44 @@ uint16_t ak_esc_dshot_edt_temperature(int16_t temp_c)
     return edt_value(0x2u, temp_c < 0 ? 0u : (uint32_t)temp_c);
 }
 
+/* Exact x / 250 for 0 <= x < 63750 (255 * 250); clamps above that. */
+static uint32_t div250_clamped(uint32_t x)
+{
+    if (x >= 255u * 250u) {
+        return 255u;
+    }
+    return (x * 67109u) >> 24;
+}
+
 uint16_t ak_esc_dshot_edt_voltage(uint32_t bus_mv)
 {
-    return edt_value(0x4u, bus_mv / 250u);
+    return edt_value(0x4u, div250_clamped(bus_mv));
 }
 
 uint16_t ak_esc_dshot_edt_current(uint32_t current_ma)
 {
-    return edt_value(0x6u, current_ma / 1000u);
+    return edt_value(0x6u, div250_clamped(current_ma >> 2));
 }
 
 uint32_t ak_esc_dshot_reply_levels(uint16_t value)
 {
-    static const uint8_t gcr[16] = {0x19, 0x1B, 0x12, 0x13, 0x1D, 0x15,
-                                    0x16, 0x17, 0x1A, 0x09, 0x0A, 0x0B,
-                                    0x1E, 0x0D, 0x0E, 0x0F};
+    /* 5-bit GCR symbols, bit-reversed so bit 0 is transmitted first. */
+    static const uint8_t gcr_rev[16] = {0x13, 0x1B, 0x09, 0x19, 0x17, 0x15,
+                                        0x0D, 0x1D, 0x0B, 0x12, 0x0A, 0x1A,
+                                        0x0F, 0x16, 0x0E, 0x1E};
     const unsigned data = value & 0x0FFFu;
     const unsigned crc = (~(data ^ (data >> 4) ^ (data >> 8))) & 0x0Fu;
-    const unsigned word = (data << 4) | crc;
-    uint32_t symbols = 0u;
+    uint32_t s = (uint32_t)gcr_rev[data >> 8] |
+                 ((uint32_t)gcr_rev[(data >> 4) & 0x0Fu] << 5) |
+                 ((uint32_t)gcr_rev[data & 0x0Fu] << 10) |
+                 ((uint32_t)gcr_rev[crc] << 15);
 
-    for (unsigned i = 0u; i < 4u; i++) {
-        symbols = (symbols << 5) | gcr[(word >> (12u - 4u * i)) & 0x0Fu];
-    }
-
-    /* A 1 in the symbol stream is a change of level. The start bit is the
-     * first fall from the idle high, so level 0 is always low. */
-    uint32_t levels = 0u;
-    unsigned level = 0u;
-
-    for (unsigned i = 1u; i < AK_ESC_REPLY_BITS; i++) {
-        level ^= (unsigned)((symbols >> (20u - i)) & 1u);
-        levels |= (uint32_t)level << i;
-    }
-    return levels;
+    /* A 1 in the symbol stream is a change of level (prefix XOR). The start
+     * bit is the first fall from the idle high, so bit 0 is always low. */
+    s ^= s << 1;
+    s ^= s << 2;
+    s ^= s << 4;
+    s ^= s << 8;
+    s ^= s << 16;
+    return (s << 1) & 0x1FFFFEu;
 }
