@@ -650,6 +650,127 @@ static void test_dn_says_why_it_is_off(void)
            d.off == (uint8_t)AK_DYN_NOTCH_RUNNING && d.enabled == 1u);
 }
 
+static void test_dn_hardening(void)
+{
+    static ak_dyn_notch_t d;
+
+    /* Non-finite loop rates and bands are refused safely. */
+    ak_dyn_notch_init(&d, (float)NAN, DN_MIN_HZ, DN_MAX_HZ, 3u,
+                      AK_DYN_NOTCH_FFT_POINTS);
+    expect("NaN loop_hz disables the dynamic notch",
+           d.enabled == 0u && d.off == (uint8_t)AK_DYN_NOTCH_OFF_RATE);
+
+    ak_dyn_notch_init(&d, (float)INFINITY, DN_MIN_HZ, DN_MAX_HZ, 3u,
+                      AK_DYN_NOTCH_FFT_POINTS);
+    expect("+Inf loop_hz disables the dynamic notch",
+           d.enabled == 0u && d.off == (uint8_t)AK_DYN_NOTCH_OFF_RATE);
+
+    ak_dyn_notch_init(&d, DN_LOOP_FLIGHT, -50.0f, DN_MAX_HZ, 3u,
+                      AK_DYN_NOTCH_FFT_POINTS);
+    expect("negative min_hz is refused",
+           d.enabled == 0u && d.off == (uint8_t)AK_DYN_NOTCH_OFF_BAND);
+
+    ak_dyn_notch_init(&d, DN_LOOP_FLIGHT, (float)NAN, DN_MAX_HZ, 3u,
+                      AK_DYN_NOTCH_FFT_POINTS);
+    expect("NaN min_hz is refused",
+           d.enabled == 0u && d.off == (uint8_t)AK_DYN_NOTCH_OFF_BAND);
+
+    ak_dyn_notch_init(&d, DN_LOOP_FLIGHT, DN_MIN_HZ, (float)INFINITY, 3u,
+                      AK_DYN_NOTCH_FFT_POINTS);
+    expect("+Inf max_hz is refused",
+           d.enabled == 0u && d.off == (uint8_t)AK_DYN_NOTCH_OFF_BAND);
+
+    /* Band wholly above Nyquist must be refused rather than leaving
+     * max_hz < min_hz and first_bin past the mirror. */
+    ak_dyn_notch_init(&d, DN_LOOP_FLIGHT, 5000.0f, 6000.0f, 3u,
+                      AK_DYN_NOTCH_FFT_POINTS);
+    expect("band wholly above Nyquist is refused",
+           d.enabled == 0u && d.off == (uint8_t)AK_DYN_NOTCH_OFF_BAND);
+
+    /* Extreme decimation ratio clamps to uint16_t max without UB. */
+    ak_dyn_notch_init(&d, DN_LOOP_FLIGHT, 0.0f, 0.001f, 1u,
+                      AK_DYN_NOTCH_FFT_POINTS);
+    expect("tiny max_hz clamps decim_by to 65535 safely",
+           d.enabled == 1u && d.decim_by == 65535u &&
+           d.first_bin >= 1u && d.last_bin <= d.points / 2u - 1u &&
+           d.first_bin <= d.last_bin);
+
+    /* Non-finite Q is ignored; biquad rejects +Inf Q as OFF. */
+    ak_dyn_notch_init(&d, DN_LOOP_FLIGHT, DN_MIN_HZ, DN_MAX_HZ, 3u,
+                      AK_DYN_NOTCH_FFT_POINTS);
+    ak_dyn_notch_set_q(&d, 4.0f);
+    ak_dyn_notch_set_q(&d, (float)NAN);
+    ak_dyn_notch_set_q(&d, (float)INFINITY);
+    ak_dyn_notch_set_q(&d, -(float)INFINITY);
+    expect("non-finite Q leaves the configured Q intact", d.q == 4.0f);
+
+    ak_filter_biquad_t bq;
+    expect("biquad notch returns OFF for +Inf Q",
+           ak_filter_biquad_notch_set(&bq, 300.0f, (float)INFINITY,
+                                      1.0f / DN_LOOP_FLIGHT) == AK_FILTER_OFF);
+
+    /* Non-finite gyro samples are dropped without poisoning the window or the
+     * engaged notch state. */
+    ak_dyn_notch_init(&d, DN_LOOP_FLIGHT, DN_MIN_HZ, DN_MAX_HZ, 2u,
+                      AK_DYN_NOTCH_FFT_POINTS);
+    (void)measure(&d, DN_LOOP_FLIGHT, 450.0, 100.0, 2);
+    expect("engaged notch rejects NaN input cleanly",
+           ak_dyn_notch_filter(&d, 0u, (float)NAN) == 0.0f &&
+           isfinite(d.notch[0][0].s1) && isfinite(d.notch[0][0].s2));
+    expect("engaged notch rejects +Inf input cleanly",
+           ak_dyn_notch_filter(&d, 0u, (float)INFINITY) == 0.0f &&
+           isfinite(d.notch[0][0].s1) && isfinite(d.notch[0][0].s2));
+    expect("subsequent finite sample stays finite after bad input",
+           isfinite(ak_dyn_notch_filter(&d, 0u, 1.0f)));
+
+    float bad_gyro[3] = { (float)NAN, 1.0f, 1.0f };
+    ak_dyn_notch_push(&d, bad_gyro);
+    expect("non-finite gyro sample is not accumulated",
+           d.decim == 0u && d.fill[0] == 0u);
+
+    /* Direct non-finite buffer injection is consumed and skipped safely. */
+    for (int k = 0; k < AK_DYN_NOTCH_FFT_POINTS; k++) {
+        d.buf[0][k] = 1.0f;
+    }
+    d.buf[0][10] = (float)INFINITY;
+    d.fill[0] = AK_DYN_NOTCH_FFT_POINTS;
+    d.axis = 0u;
+    uint32_t prev_skip = d.skipped;
+    expect("poisoned window is skipped cleanly",
+           ak_dyn_notch_update(&d, 9000000u) == -1 &&
+           d.skipped == prev_skip + 1u && d.fill[0] == 0u &&
+           isfinite(d.centre_hz[0][0]));
+
+    /* Huge finite tone (which would overflow re*re) and subnormal tone stay
+     * finite and still locate the peak accurately. */
+    ak_dyn_notch_init(&d, DN_LOOP_FLIGHT, DN_MIN_HZ, DN_MAX_HZ, 1u,
+                      AK_DYN_NOTCH_FFT_POINTS);
+    push_tone(&d, window_samples(&d), DN_LOOP_FLIGHT, 450.0, 1e25);
+    expect("huge finite tone updates without overflow",
+           ak_dyn_notch_update(&d, 1000000u) == 0 && d.have[0] == 1u &&
+           isfinite(d.floor) && fabsf(d.centre_hz[0][0] - 450.0f) < d.bin_hz);
+
+    ak_dyn_notch_init(&d, DN_LOOP_FLIGHT, DN_MIN_HZ, DN_MAX_HZ, 1u,
+                      AK_DYN_NOTCH_FFT_POINTS);
+    push_tone(&d, window_samples(&d), DN_LOOP_FLIGHT, 450.0, 1e-25);
+    expect("tiny finite tone updates without underflow",
+           ak_dyn_notch_update(&d, 1000000u) == 0 && d.have[0] == 1u &&
+           isfinite(d.floor) && fabsf(d.centre_hz[0][0] - 450.0f) < d.bin_hz);
+
+    /* Large out-of-band DC energy must not drive the in-band floor negative. */
+    ak_dyn_notch_init(&d, DN_LOOP_FLIGHT, 100.0f, 600.0f, 2u,
+                      AK_DYN_NOTCH_FFT_POINTS);
+    for (int i = 0; i < window_samples(&d); i++) {
+        float s = (float)(1000.0 + 0.01 * sin(2.0 * M_PI * 104.0 *
+                                              (double)i / (double)DN_LOOP_FLIGHT));
+        float g[3] = { s, s, s };
+        ak_dyn_notch_push(&d, g);
+    }
+    (void)ak_dyn_notch_update(&d, 1000000u);
+    expect("strong DC never drives noise floor negative",
+           isfinite(d.floor) && d.floor >= 0.0f);
+}
+
 void test_dyn_notch(void)
 {
     test_dn_an_unmeasured_bank_is_a_wire();
@@ -667,4 +788,5 @@ void test_dyn_notch(void)
     test_dn_interpolates_between_bins();
     test_dn_silence_is_not_a_peak();
     test_dn_drops_rather_than_overwrites();
+    test_dn_hardening();
 }

@@ -11,6 +11,7 @@
 
 #include "ak_filter.h"
 
+#include <float.h>
 #include <stddef.h>
 
 #include "ak_math.h"
@@ -190,7 +191,9 @@ void ak_filter_pt3_reset(ak_filter_pt3_t *f)
  */
 static ak_filter_status_t biquad_set(ak_filter_biquad_t *f, float freq_hz, float q, float dt, int notch)
 {
-    if (!(freq_hz > 0.0f) || !(dt > 0.0f)) {
+    if (!(freq_hz > 0.0f && freq_hz <= FLT_MAX) ||
+        !(dt > 0.0f && dt <= FLT_MAX) ||
+        !(q >= -FLT_MAX && q <= FLT_MAX)) {
         f->b0 = 1.0f;
         f->b1 = 0.0f;
         f->b2 = 0.0f;

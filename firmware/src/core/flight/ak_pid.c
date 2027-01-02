@@ -1,23 +1,38 @@
 #include "ak_pid.h"
 
+#include <float.h>
+
 #include "ak_math.h"
+
+static int is_finite_f(float x)
+{
+    return x >= -FLT_MAX && x <= FLT_MAX;
+}
+
+static float finite_or(float x, float fallback)
+{
+    return is_finite_f(x) ? x : fallback;
+}
 
 void ak_pid_init(ak_pid_t *pid, float kp, float ki, float kd,
                  float i_limit, float out_limit, float d_lpf1_hz)
 {
-    pid->kp = kp;
-    pid->ki = ki;
-    pid->kd = kd;
-    pid->i_limit = i_limit;
-    pid->out_limit = out_limit;
+    if (pid == 0) {
+        return;
+    }
+    pid->kp = finite_or(kp, 0.0f);
+    pid->ki = finite_or(ki, 0.0f);
+    pid->kd = finite_or(kd, 0.0f);
+    pid->i_limit = (i_limit >= 0.0f && i_limit <= FLT_MAX) ? i_limit : 0.0f;
+    pid->out_limit = (out_limit >= 0.0f && out_limit <= FLT_MAX) ? out_limit : 0.0f;
 
-    pid->d_lpf1_hz = d_lpf1_hz;
+    pid->d_lpf1_hz = (d_lpf1_hz > 0.0f && d_lpf1_hz <= FLT_MAX) ? d_lpf1_hz : 0.0f;
     pid->d_lpf2_hz = 0.0f;
     /* No interval yet, so no coefficients: the first update builds them for
      * the dt it is actually called with. A `d_dt` of zero would be a real
      * interval and would let a wrong guess stand. */
     pid->d_dt = -1.0f;
-    ak_filter_pt1_init(&pid->d_lpf1, d_lpf1_hz, 0.0f);
+    ak_filter_pt1_init(&pid->d_lpf1, pid->d_lpf1_hz, 0.0f);
     ak_filter_pt1_init(&pid->d_lpf2, 0.0f, 0.0f);
 
     /* Off until asked for: the two 5.1 upgrades change nothing by default. */
@@ -70,9 +85,12 @@ void ak_pid_reset(ak_pid_t *pid)
 void ak_pid_set_d_max(ak_pid_t *pid, float ratio, float gyro_gain,
                       float sp_gain)
 {
-    pid->d_max_ratio = ratio > 1.0f ? ratio : 1.0f;
-    pid->d_max_gyro_gain = gyro_gain;
-    pid->d_max_sp_gain = sp_gain;
+    if (pid == 0) {
+        return;
+    }
+    pid->d_max_ratio = (ratio > 1.0f && ratio <= FLT_MAX) ? ratio : 1.0f;
+    pid->d_max_gyro_gain = (gyro_gain >= 0.0f && gyro_gain <= FLT_MAX) ? gyro_gain : 0.0f;
+    pid->d_max_sp_gain = (sp_gain >= 0.0f && sp_gain <= FLT_MAX) ? sp_gain : 0.0f;
 }
 
 /*
@@ -105,38 +123,62 @@ static float d_max_multiplier(ak_pid_t *pid, float d_input, float dt)
     const float sp_factor = (sp < 0.0f ? -sp : sp) * pid->d_max_sp_gain;
     const float boost = gyro_factor > sp_factor ? gyro_factor : sp_factor;
     float mult = 1.0f + (pid->d_max_ratio - 1.0f) * boost;
-    mult = ak_filter_pt2_apply(&pid->d_max_lowpass, mult);
-    if (mult > pid->d_max_ratio) {
+    if (!is_finite_f(mult)) {
         mult = pid->d_max_ratio;
     }
+    mult = ak_filter_pt2_apply(&pid->d_max_lowpass, mult);
+    if (!is_finite_f(mult)) {
+        ak_filter_pt2_reset(&pid->d_max_lowpass);
+        const float s = pid->d_max_lowpass.b1 + pid->d_max_lowpass.p;
+        pid->d_max_lowpass.s1 = s;
+        pid->d_max_lowpass.s2 = s;
+        mult = 1.0f;
+    }
+    mult = ak_clampf(mult, 1.0f, pid->d_max_ratio);
     pid->d_max_mult = mult;
     return mult;
 }
 
 void ak_pid_set_anti_gravity(ak_pid_t *pid, float i_accel, float p_boost)
 {
-    pid->ag_i_accel = i_accel;
-    pid->ag_p_boost = p_boost;
+    if (pid == 0) {
+        return;
+    }
+    pid->ag_i_accel = finite_or(i_accel, 0.0f);
+    pid->ag_p_boost = finite_or(p_boost, 1.0f);
 }
 
 void ak_pid_set_feedforward_speed(ak_pid_t *pid, float kfd)
 {
-    pid->kfd = kfd;
+    if (pid == 0) {
+        return;
+    }
+    pid->kfd = finite_or(kfd, 0.0f);
 }
 
 void ak_pid_set_ff_input(ak_pid_t *pid, float speed)
 {
-    pid->ff_input = speed;
+    if (pid == 0) {
+        return;
+    }
+    pid->ff_input = finite_or(speed, 0.0f);
 }
 
 void ak_pid_set_gain_scale(ak_pid_t *pid, float scale, float i_scale)
 {
-    pid->gain_scale = scale;
-    pid->i_scale = i_scale;
+    if (pid == 0) {
+        return;
+    }
+    pid->gain_scale = finite_or(scale, 1.0f);
+    pid->i_scale = finite_or(i_scale, 1.0f);
 }
 
 void ak_pid_set_dterm_lpf(ak_pid_t *pid, float lpf1_hz, float lpf2_hz, float dt)
 {
+    if (pid == 0 || !is_finite_f(lpf1_hz) || !is_finite_f(lpf2_hz) ||
+        !(dt > 0.0f && dt <= FLT_MAX)) {
+        return;
+    }
     if (lpf1_hz == pid->d_lpf1_hz && lpf2_hz == pid->d_lpf2_hz &&
         dt == pid->d_dt) {
         return;
@@ -150,11 +192,17 @@ void ak_pid_set_dterm_lpf(ak_pid_t *pid, float lpf1_hz, float lpf2_hz, float dt)
 
 void ak_pid_set_feedforward(ak_pid_t *pid, float kff)
 {
-    pid->kff = kff;
+    if (pid == 0) {
+        return;
+    }
+    pid->kff = finite_or(kff, 0.0f);
 }
 
 void ak_pid_set_iterm_relax(ak_pid_t *pid, float hz)
 {
+    if (pid == 0 || !is_finite_f(hz)) {
+        return;
+    }
     if (hz != pid->relax_hz) {
         pid->relax_hz = hz;
         pid->relax_dt = -1.0f; /* rebuilt for the next update's interval */
@@ -185,15 +233,17 @@ static float relax_factor(ak_pid_t *pid, float setpoint, float dt)
 
 float ak_pid_update(ak_pid_t *pid, float setpoint, float measurement, float dt)
 {
-    if (dt <= 0.0f) {
+    if (pid == 0 || !(dt > 0.0f && dt <= FLT_MAX) ||
+        !is_finite_f(setpoint) || !is_finite_f(measurement)) {
         return 0.0f;
     }
 
-    float error = setpoint - measurement;
-    pid->p_term = pid->kp * pid->gain_scale * pid->ag_p_boost * error;
-    pid->ff_term = (pid->kff * setpoint + pid->kfd * pid->ff_input) *
-                   pid->gain_scale;
-    pid->relax_factor = relax_factor(pid, setpoint, dt);
+    float error = finite_or(setpoint - measurement, 0.0f);
+    pid->p_term = finite_or(pid->kp * pid->gain_scale * pid->ag_p_boost * error, 0.0f);
+    pid->ff_term = finite_or((pid->kff * setpoint + pid->kfd * finite_or(pid->ff_input, 0.0f)) *
+                                 pid->gain_scale,
+                             0.0f);
+    pid->relax_factor = finite_or(relax_factor(pid, setpoint, dt), 1.0f);
 
     /*
      * Conditional integration: the integral moves only while the loop still has
@@ -240,14 +290,30 @@ float ak_pid_update(ak_pid_t *pid, float setpoint, float measurement, float dt)
      */
     /* The feed-forward is part of what the controller is already spending, so
      * it counts towards the limit the integral may not push past. */
-    const float spent = pid->p_term + pid->ff_term;
-    float candidate = ak_clampf(pid->integral +
-                                    (pid->ki + pid->ag_i_accel) * pid->i_scale *
-                                        error * dt *
-                                        pid->relax_factor,
-                                -pid->i_limit, pid->i_limit);
-    if (!((spent + candidate > pid->out_limit && error > 0.0f) ||
-          (spent + candidate < -pid->out_limit && error < 0.0f))) {
+    const float spent = finite_or(pid->p_term + pid->ff_term, 0.0f);
+    const float i_step = finite_or((pid->ki + pid->ag_i_accel) * pid->i_scale *
+                                       error * dt * pid->relax_factor,
+                                   0.0f);
+    float raw_candidate = pid->integral + i_step;
+    if (!is_finite_f(raw_candidate)) {
+        raw_candidate = pid->integral;
+    }
+    float candidate = ak_clampf(raw_candidate, -pid->i_limit, pid->i_limit);
+    /* Refuse growing the integral further into an already-saturated output,
+     * while still allowing an opposite-signed integral to unwind toward 0. */
+    const int winding_pos = candidate > pid->integral && candidate > 0.0f &&
+                            spent + candidate > pid->out_limit;
+    const int winding_neg = candidate < pid->integral && candidate < 0.0f &&
+                            spent + candidate < -pid->out_limit;
+    if (winding_pos) {
+        if (pid->integral < 0.0f) {
+            pid->integral = 0.0f;
+        }
+    } else if (winding_neg) {
+        if (pid->integral > 0.0f) {
+            pid->integral = 0.0f;
+        }
+    } else {
         pid->integral = candidate;
     }
 
@@ -255,7 +321,7 @@ float ak_pid_update(ak_pid_t *pid, float setpoint, float measurement, float dt)
     if (pid->kd != 0.0f) {
         float rate = 0.0f;
         if (pid->have_prev) {
-            rate = (measurement - pid->prev_meas) / dt;
+            rate = finite_or((measurement - pid->prev_meas) / dt, 0.0f);
         }
         /* Built for the interval this update is running at, whether or not
          * anybody moved the cutoff. Safe in any call order: a PID used on its
@@ -265,13 +331,19 @@ float ak_pid_update(ak_pid_t *pid, float setpoint, float measurement, float dt)
 
         pid->d_filtered = ak_filter_pt1_apply(&pid->d_lpf1, rate);
         pid->d_filtered = ak_filter_pt1_apply(&pid->d_lpf2, pid->d_filtered);
-        d_term = pid->kd * pid->gain_scale * pid->d_filtered *
-                 d_max_multiplier(pid, pid->d_filtered, dt);
+        if (!is_finite_f(pid->d_filtered)) {
+            ak_filter_pt1_reset(&pid->d_lpf1);
+            ak_filter_pt1_reset(&pid->d_lpf2);
+            pid->d_filtered = 0.0f;
+        }
+        d_term = finite_or(pid->kd * pid->gain_scale * pid->d_filtered *
+                               d_max_multiplier(pid, pid->d_filtered, dt),
+                           0.0f);
     }
     pid->d_term = d_term;
     pid->prev_meas = measurement;
     pid->have_prev = 1;
 
-    float output = pid->p_term + pid->integral - d_term + pid->ff_term;
+    float output = finite_or(pid->p_term + pid->integral - d_term + pid->ff_term, 0.0f);
     return ak_clampf(output, -pid->out_limit, pid->out_limit);
 }

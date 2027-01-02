@@ -1,40 +1,76 @@
 #include "ak_mixer.h"
 
+#include <float.h>
+
 #include "ak_math.h"
+
+static float finite_or_zero(float v)
+{
+    return (v >= -FLT_MAX && v <= FLT_MAX) ? v : 0.0f;
+}
+
+static float clamp_finite(float v, float lo, float hi, float fallback)
+{
+    if (!(v >= -FLT_MAX && v <= FLT_MAX)) {
+        return fallback;
+    }
+    return ak_clampf(v, lo, hi);
+}
+
+static uint8_t mixer_row_count(const ak_mixer_t *mixer)
+{
+    return mixer->count <= AK_MIXER_ROWS ? mixer->count : (uint8_t)AK_MIXER_ROWS;
+}
 
 void ak_mixer_apply_scaled(const ak_mixer_t *mixer, float throttle, float roll,
                            float pitch, float yaw, float motor_scale,
                            float servo_scale, ak_outputs_t *out)
 {
+    if (out == 0) {
+        return;
+    }
     for (int i = 0; i < AK_MAX_MOTORS; i++) {
         out->motor[i] = 0.0f;
     }
     for (int i = 0; i < AK_MAX_SERVOS; i++) {
         out->servo[i] = 0.0f;
     }
+    if (mixer == 0) {
+        return;
+    }
+
+    throttle = finite_or_zero(throttle);
+    roll = finite_or_zero(roll);
+    pitch = finite_or_zero(pitch);
+    yaw = finite_or_zero(yaw);
+    motor_scale = finite_or_zero(motor_scale);
+    servo_scale = finite_or_zero(servo_scale);
 
     /* Rows are consumed in order within each kind: the nth motor row is motor
      * n, the nth servo row is servo n. Indexing by row position instead wasted
      * every servo row of a table that puts its servos first - which is exactly
      * what the elevon-wing table does, and what the selftest caught. */
+    uint8_t count = mixer_row_count(mixer);
     uint8_t motor = 0;
     uint8_t servo = 0;
 
-    for (uint8_t row = 0; row < mixer->count; row++) {
+    for (uint8_t row = 0; row < count; row++) {
         float scale = mixer->kind[row] == AK_OUT_SERVO ? servo_scale
                                                        : motor_scale;
+        float diff = finite_or_zero(mixer->coeff[row][1] * roll +
+                                    mixer->coeff[row][2] * pitch +
+                                    mixer->coeff[row][3] * yaw);
         float value = mixer->offset[row] +
                       mixer->coeff[row][0] * throttle +
-                      (mixer->coeff[row][1] * roll + mixer->coeff[row][2] * pitch +
-                       mixer->coeff[row][3] * yaw) * scale;
+                      diff * scale;
 
         if (mixer->kind[row] == AK_OUT_SERVO) {
-            value = ak_clampf(value, -1.0f, 1.0f);
+            value = clamp_finite(value, -1.0f, 1.0f, 0.0f);
             if (servo < AK_MAX_SERVOS) {
                 out->servo[servo++] = value;
             }
         } else {
-            value = ak_clampf(value, 0.0f, 1.0f);
+            value = clamp_finite(value, 0.0f, 1.0f, 0.0f);
             if (motor < AK_MAX_MOTORS) {
                 out->motor[motor++] = value;
             }
@@ -73,20 +109,38 @@ static float authority_scale(float base, float min_differential,
 void ak_mixer_apply_limited(const ak_mixer_t *mixer, float throttle,
                             const float torque[3], ak_outputs_t *out)
 {
+    if (mixer == 0 || torque == 0 || out == 0) {
+        if (out != 0) {
+            ak_mixer_apply_scaled(0, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, out);
+        }
+        return;
+    }
+
     /* While armed, the motors never stop: the floor is the airframe's, and the
-     * throttle never goes below it or above full. */
-    float base = ak_clampf(throttle, mixer->motor_idle, 1.0f);
+     * throttle never goes below it or above full. Non-finite throttle falls
+     * back to idle rather than full power. */
+    float idle = clamp_finite(mixer->motor_idle, 0.0f, 1.0f, 0.0f);
+    float base = clamp_finite(throttle, idle, 1.0f, idle);
+    float t0 = finite_or_zero(torque[0]);
+    float t1 = finite_or_zero(torque[1]);
+    float t2 = finite_or_zero(torque[2]);
 
     float min_differential = 0.0f;
     float max_differential = 0.0f;
+    int overflow = 0;
+    uint8_t count = mixer_row_count(mixer);
 
-    for (uint8_t row = 0; row < mixer->count; row++) {
+    for (uint8_t row = 0; row < count; row++) {
         if (mixer->kind[row] == AK_OUT_SERVO) {
             continue;
         }
-        float differential = mixer->coeff[row][1] * torque[0] +
-                             mixer->coeff[row][2] * torque[1] +
-                             mixer->coeff[row][3] * torque[2];
+        float differential = mixer->coeff[row][1] * t0 +
+                             mixer->coeff[row][2] * t1 +
+                             mixer->coeff[row][3] * t2;
+        if (!(differential >= -FLT_MAX && differential <= FLT_MAX)) {
+            overflow = 1;
+            break;
+        }
         if (differential < min_differential) {
             min_differential = differential;
         }
@@ -95,10 +149,10 @@ void ak_mixer_apply_limited(const ak_mixer_t *mixer, float throttle,
         }
     }
 
-    float scale = authority_scale(base, min_differential, max_differential,
-                                  mixer->motor_idle);
-    ak_mixer_apply_scaled(mixer, base, torque[0], torque[1], torque[2], scale,
-                          1.0f, out);
+    float scale = overflow ? 0.0f
+                           : authority_scale(base, min_differential,
+                                             max_differential, idle);
+    ak_mixer_apply_scaled(mixer, base, t0, t1, t2, scale, 1.0f, out);
 }
 
 /*
@@ -385,7 +439,8 @@ int ak_mixer_has_axis(const ak_mixer_t *mixer, unsigned axis)
      * column for the yaw question says a rudderless wing can yaw. */
     unsigned col = axis + AK_MIXER_COL_ROLL;
 
-    for (uint8_t row = 0u; row < mixer->count; row++) {
+    uint8_t count = mixer_row_count(mixer);
+    for (uint8_t row = 0u; row < count; row++) {
         if (mixer->coeff[row][col] != 0.0f) {
             return 1;
         }

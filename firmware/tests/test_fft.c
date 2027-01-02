@@ -38,6 +38,7 @@
  * would turn a check of the transform into a check of the window.
  */
 
+#include <float.h>
 #include <math.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -501,6 +502,88 @@ static void test_fft_where_a_peak_may_be_found(void)
            past_mirror == k0);
 }
 
+static void test_fft_hardening(void)
+{
+    static float re[64], im[64], save_re[64], save_im[64];
+
+    /* Zero input transforms cleanly to all zeros. */
+    memset(re, 0, sizeof re);
+    memset(im, 0, sizeof im);
+    expect("zero FFT input succeeds", ak_fft_forward(re, im, 64u) == 0);
+    int all_zero = 1;
+    for (int i = 0; i < 64; i++) {
+        if (re[i] != 0.0f || im[i] != 0.0f) {
+            all_zero = 0;
+        }
+    }
+    expect("zero FFT output stays zero", all_zero);
+
+    /* Subnormal input stays finite and yields accurate scaled magnitude. */
+    for (int i = 0; i < 64; i++) {
+        re[i] = 1e-40f * (float)sin(2.0 * M_PI * 8.0 * (double)i / 64.0);
+        im[i] = 0.0f;
+    }
+    expect("subnormal FFT input succeeds", ak_fft_forward(re, im, 64u) == 0);
+    int all_finite = 1;
+    for (int i = 0; i < 64; i++) {
+        if (!isfinite(re[i]) || !isfinite(im[i])) {
+            all_finite = 0;
+        }
+    }
+    expect("subnormal FFT output stays finite", all_finite);
+
+    re[10] = 1e-40f;
+    im[10] = 0.0f;
+    expect("subnormal bin magnitude avoids underflow to zero",
+           ak_fft_bin_magnitude(re, im, 10u) > 5e-41f);
+    re[11] = 1e30f;
+    im[11] = 1e30f;
+    float big_mag = ak_fft_bin_magnitude(re, im, 11u);
+    expect("huge finite bin magnitude avoids overflow to Inf",
+           isfinite(big_mag) && big_mag > 1.3e30f && big_mag < 1.5e30f);
+
+    /* Non-finite and butterfly-overflowing inputs fail cleanly without
+     * modifying the caller's buffers. */
+    const float bad_vals[4] = { (float)NAN, (float)INFINITY, -(float)INFINITY,
+                                FLT_MAX };
+    for (int c = 0; c < 4; c++) {
+        for (int i = 0; i < 64; i++) {
+            re[i] = (float)i * 0.25f;
+            im[i] = 0.0f;
+        }
+        if (c == 3) {
+            re[7] = bad_vals[c];
+        } else {
+            im[19] = bad_vals[c];
+        }
+        memcpy(save_re, re, sizeof re);
+        memcpy(save_im, im, sizeof im);
+        expect("non-finite or overflowing FFT input is rejected",
+               ak_fft_forward(re, im, 64u) == -1);
+        expect("rejected FFT input leaves buffers untouched",
+               memcmp(re, save_re, sizeof re) == 0 &&
+               memcmp(im, save_im, sizeof im) == 0);
+    }
+
+    /* Non-finite bins are skipped by peak search; NULL arrays return 0. */
+    memset(re, 0, sizeof re);
+    memset(im, 0, sizeof im);
+    re[5] = (float)INFINITY;
+    re[6] = (float)NAN;
+    re[12] = 2.0f;
+    expect("peak search skips NaN and Inf bins",
+           ak_fft_peak_bin(re, im, 64u, 1u, 32u) == 12);
+    expect("bin magnitude handles NULL safely",
+           ak_fft_bin_magnitude(NULL, im, 0u) == 0.0f &&
+           ak_fft_bin_magnitude(re, NULL, 0u) == 0.0f);
+    for (int i = 0; i < 64; i++) {
+        re[i] = (float)NAN;
+        im[i] = 0.0f;
+    }
+    expect("peak search returns -1 when every bin is non-finite",
+           ak_fft_peak_bin(re, im, 64u, 1u, 32u) == -1);
+}
+
 void test_fft(void)
 {
     test_fft_against_the_definition();
@@ -511,4 +594,5 @@ void test_fft(void)
     test_fft_the_window();
     test_fft_the_boundary();
     test_fft_where_a_peak_may_be_found();
+    test_fft_hardening();
 }

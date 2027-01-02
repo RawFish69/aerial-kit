@@ -1,6 +1,13 @@
 #include "filter/ak_fft.h"
 
+#include <float.h>
+
 #include "flight/ak_math.h"
+
+static int is_finite_f(float x)
+{
+    return x >= -FLT_MAX && x <= FLT_MAX;
+}
 
 /*
  * A radix-2 Cooley-Tukey FFT. See ak_fft.h for what the decisions are.
@@ -45,6 +52,18 @@ int ak_fft_forward(float *re, float *im, uint16_t n)
     }
 
     count = (int)n;
+
+    /* Reject non-finite values and magnitudes large enough to overflow a
+     * butterfly stage (each partial DFT sum is bounded by 2*n*max_abs), so the
+     * caller's arrays are left untouched on failure. */
+    float limit = FLT_MAX / (4.0f * (float)count);
+    for (i = 0; i < count; i++) {
+        if (!(re[i] >= -limit && re[i] <= limit) ||
+            !(im[i] >= -limit && im[i] <= limit)) {
+            return -1;
+        }
+    }
+
     bits  = fft_log2(n);
 
     /* Bit-reversal permutation: element i moves to the position whose index is
@@ -122,10 +141,23 @@ void ak_fft_window_apply(float *x, uint16_t n, ak_fft_window_t window)
 
 float ak_fft_bin_magnitude(const float *re, const float *im, uint16_t bin)
 {
+    if (re == 0 || im == 0) {
+        return 0.0f;
+    }
     float r = re[bin];
     float i = im[bin];
-
-    return ak_sqrtf(r * r + i * i);
+    if (!is_finite_f(r) || !is_finite_f(i)) {
+        return 0.0f;
+    }
+    float ar = r < 0.0f ? -r : r;
+    float ai = i < 0.0f ? -i : i;
+    float m = ar > ai ? ar : ai;
+    if (m == 0.0f) {
+        return 0.0f;
+    }
+    float sr = r / m;
+    float si = i / m;
+    return m * ak_sqrtf(sr * sr + si * si);
 }
 
 int ak_fft_peak_bin(const float *re, const float *im, uint16_t n,
@@ -157,6 +189,9 @@ int ak_fft_peak_bin(const float *re, const float *im, uint16_t n,
     }
 
     for (i = (int)first; i <= (int)last; i++) {
+        if (!is_finite_f(re[i]) || !is_finite_f(im[i])) {
+            continue;
+        }
         float mag = ak_fft_bin_magnitude(re, im, (uint16_t)i);
 
         if (best < 0 || mag > best_mag) {

@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "ak_mixer.h"
+#include "ak_pid.h"
 #include "tests.h"
 
 static float mean_motor(const ak_outputs_t *out)
@@ -265,6 +266,127 @@ static void test_single_motor_wing_has_no_yaw(void)
            out.motor[1] == 0.0f && out.motor[2] == 0.0f && out.motor[3] == 0.0f);
 }
 
+static void test_mixer_and_pid_hardening(void)
+{
+    ak_outputs_t out;
+    int all_finite;
+
+    /* Elevon-wing differential thrust mixing saturation preserves mean thrust
+     * within [0, 1] and keeps full elevon travel. */
+    float yaw_heavy[3] = { 0.4f, -0.3f, 0.9f };
+    ak_mixer_apply_limited(&ak_mixer_elevon_wing, 0.2f, yaw_heavy, &out);
+    expect("elevon wing low-throttle yaw keeps right motor >= 0 and mean thrust 0.2",
+           out.motor[1] >= 0.0f && out.motor[0] <= 1.0f &&
+           fabsf(0.5f * (out.motor[0] + out.motor[1]) - 0.2f) < 1e-4f);
+    expect("elevon wing keeps unscaled elevon travel under yaw saturation",
+           fabsf(out.servo[0] - (-0.7f)) < 1e-4f &&
+           fabsf(out.servo[1] - 0.1f) < 1e-4f);
+
+    ak_mixer_apply_limited(&ak_mixer_elevon_wing, 0.9f, yaw_heavy, &out);
+    expect("elevon wing high-throttle yaw clamps left motor <= 1 and mean thrust 0.9",
+           out.motor[0] <= 1.0f && out.motor[1] >= 0.0f &&
+           fabsf(0.5f * (out.motor[0] + out.motor[1]) - 0.9f) < 1e-4f);
+
+    ak_mixer_apply_limited(&ak_mixer_elevon_wing, 0.0f, yaw_heavy, &out);
+    expect("elevon wing zero throttle yields stopped motors under yaw demand",
+           out.motor[0] == 0.0f && out.motor[1] == 0.0f);
+
+    /* Non-finite throttle / torque (including 0 * +Inf trap on elevon wing)
+     * never produce NaN or Inf outputs. */
+    float inf_yaw[3] = { 0.5f, 0.0f, (float)INFINITY };
+    ak_mixer_apply_limited(&ak_mixer_elevon_wing, 0.5f, inf_yaw, &out);
+    all_finite = isfinite(out.motor[0]) && isfinite(out.motor[1]) &&
+                 isfinite(out.servo[0]) && isfinite(out.servo[1]);
+    expect("elevon wing +Inf yaw produces finite outputs and keeps roll elevons",
+           all_finite && out.motor[0] == 0.5f && out.motor[1] == 0.5f &&
+           fabsf(out.servo[0] + 0.5f) < 1e-4f &&
+           fabsf(out.servo[1] - 0.5f) < 1e-4f);
+
+    float nan_torque[3] = { (float)NAN, (float)INFINITY, -(float)INFINITY };
+    ak_mixer_apply_limited(&ak_mixer_elevon_wing, (float)NAN, nan_torque, &out);
+    expect("elevon wing NaN throttle/torque falls back to zero/idle safely",
+           out.motor[0] == 0.0f && out.motor[1] == 0.0f &&
+           out.servo[0] == 0.0f && out.servo[1] == 0.0f);
+
+    float pos_inf_thr[3] = { 0.0f, 0.0f, 0.0f };
+    ak_mixer_apply_limited(&ak_mixer_quad_x, (float)INFINITY, pos_inf_thr, &out);
+    expect("quad +Inf throttle falls back to idle rather than full power",
+           fabsf(out.motor[0] - ak_mixer_quad_x.motor_idle) < 1e-5f);
+
+    /* Custom mixer with count > AK_MIXER_ROWS and NaN motor_idle is bounded. */
+    ak_mixer_t bad = ak_mixer_quad_x;
+    bad.count = 255u;
+    bad.motor_idle = (float)NAN;
+    ak_mixer_apply_limited(&bad, 0.3f, pos_inf_thr, &out);
+    expect("oversized mixer count and NaN idle stay bounded and finite",
+           isfinite(out.motor[0]) && out.motor[0] >= 0.0f &&
+           out.motor[0] <= 1.0f);
+
+    /* Null mixer pointers are handled cleanly. */
+    ak_mixer_apply_limited(0, 0.5f, pos_inf_thr, &out);
+    expect("NULL mixer zeroes outputs",
+           out.motor[0] == 0.0f && out.servo[0] == 0.0f);
+
+    /* PID anti-windup under sustained saturation and opposite-sign unwind. */
+    ak_pid_t pid;
+    ak_pid_init(&pid, 0.5f, 1.0f, 0.02f, 0.3f, 0.6f, 80.0f);
+    /* First build up positive integral while unsaturated. */
+    for (int i = 0; i < 40; i++) {
+        (void)ak_pid_update(&pid, 0.4f, 0.0f, 0.01f);
+    }
+    expect("PID builds positive integral before saturation",
+           pid.integral > 0.10f && pid.integral <= 0.3f);
+
+    /* Sustained positive saturation must not increase integral further. */
+    float pre_sat_i = pid.integral;
+    for (int i = 0; i < 200; i++) {
+        float u = ak_pid_update(&pid, 5.0f, 0.0f, 0.01f);
+        if (u > 0.6f + 1e-5f || u < -0.6f - 1e-5f) {
+            pre_sat_i = -999.0f;
+        }
+    }
+    expect("sustained positive saturation blocks further windup",
+           pre_sat_i >= 0.0f && pid.integral <= pre_sat_i + 1e-6f);
+
+    /* Sudden huge opposite-sign saturation must unwind stored positive
+     * integral to 0 (and not wind up negative while saturated). */
+    int rev_bounded = 1;
+    for (int i = 0; i < 200; i++) {
+        float u = ak_pid_update(&pid, -5.0f, 0.0f, 0.01f);
+        if (u < -0.6f - 1e-5f || u > 0.6f + 1e-5f) {
+            rev_bounded = 0;
+        }
+    }
+    expect("saturated reversal output stays within out_limit", rev_bounded);
+    expect("opposite-sign saturation unwinds integral to zero without negative windup",
+           fabsf(pid.integral) < 1e-5f);
+
+    /* Non-finite PID inputs, dt, and negative limits never poison state. */
+    float saved_i = pid.integral;
+    expect("PID ignores NaN dt",
+           ak_pid_update(&pid, 1.0f, 0.0f, (float)NAN) == 0.0f);
+    expect("PID ignores +Inf dt",
+           ak_pid_update(&pid, 1.0f, 0.0f, (float)INFINITY) == 0.0f);
+    expect("PID ignores NaN setpoint",
+           ak_pid_update(&pid, (float)NAN, 0.0f, 0.01f) == 0.0f);
+    expect("PID ignores -Inf measurement",
+           ak_pid_update(&pid, 0.0f, -(float)INFINITY, 0.01f) == 0.0f);
+    expect("PID state stays finite after non-finite inputs",
+           pid.integral == saved_i && isfinite(pid.d_filtered) &&
+           isfinite(pid.prev_meas));
+
+    /* Tiny subnormal dt overflows raw derivative; output stays finite. */
+    float tiny_u = ak_pid_update(&pid, 1.0f, 0.0f, 1e-40f);
+    expect("tiny subnormal dt yields finite PID output and D state",
+           isfinite(tiny_u) && isfinite(pid.d_filtered) && isfinite(pid.d_term));
+
+    /* Negative limits sanitize to 0 rather than inverting clamp bounds. */
+    ak_pid_init(&pid, 1.0f, 1.0f, 0.0f, -0.5f, -0.5f, -10.0f);
+    expect("negative PID limits sanitize to zero",
+           pid.i_limit == 0.0f && pid.out_limit == 0.0f &&
+           ak_pid_update(&pid, 10.0f, 0.0f, 0.01f) == 0.0f);
+}
+
 void test_mixer_authority(void)
 {
     test_idle_floor();
@@ -274,4 +396,5 @@ void test_mixer_authority(void)
     test_disarmed_is_still_stopped();
     test_airframe_selects_the_mix();
     test_single_motor_wing_has_no_yaw();
+    test_mixer_and_pid_hardening();
 }

@@ -1,5 +1,6 @@
 #include "filter/ak_dyn_notch.h"
 
+#include <float.h>
 #include <string.h>
 
 #include "filter/ak_fft.h"
@@ -28,6 +29,11 @@
  * the same thing here. */
 #define AK_DYN_NOTCH_FLOOR_FACTOR 2.0f
 
+static int is_finite_f(float v)
+{
+    return v >= -FLT_MAX && v <= FLT_MAX;
+}
+
 static float clampf(float v, float lo, float hi)
 {
     if (v < lo) {
@@ -39,10 +45,20 @@ static float clampf(float v, float lo, float hi)
     return v;
 }
 
-/* Round to the nearest bin, as an int. */
-static int nearest_bin(float hz, float bin_hz)
+/* Round to the nearest bin, clamped in float before casting to int. */
+static int nearest_bin(float hz, float bin_hz, int lo, int hi)
 {
-    return (int)(hz / bin_hz + 0.5f);
+    if (!(bin_hz > 0.0f && bin_hz <= FLT_MAX) || !is_finite_f(hz)) {
+        return lo;
+    }
+    float b = hz / bin_hz + 0.5f;
+    if (!(b >= (float)lo)) {
+        return lo;
+    }
+    if (b > (float)hi) {
+        return hi;
+    }
+    return (int)b;
 }
 
 void ak_dyn_notch_init(ak_dyn_notch_t *d, float loop_hz, float min_hz,
@@ -79,7 +95,7 @@ void ak_dyn_notch_init(ak_dyn_notch_t *d, float loop_hz, float min_hz,
     /* The gate, before anything else: see decision 4 in the header. A caller
      * reads `enabled` and says so; nothing below is a frequency it could not
      * reach. */
-    if (loop_hz < AK_DYN_NOTCH_UPDATE_MIN_HZ) {
+    if (!(loop_hz >= AK_DYN_NOTCH_UPDATE_MIN_HZ && loop_hz <= FLT_MAX)) {
         d->enabled = 0u;
         d->off     = (uint8_t)AK_DYN_NOTCH_OFF_RATE;
         return;
@@ -91,7 +107,7 @@ void ak_dyn_notch_init(ak_dyn_notch_t *d, float loop_hz, float min_hz,
      * nobody asked for, and leaving them crossed makes `clampf(centre, min,
      * max)` below return `hi` - a notch *under* the band it was measured in.
      * A module that says "no" is the only honest answer. */
-    if (!(max_hz > min_hz)) {
+    if (!(min_hz >= 0.0f && max_hz > min_hz && max_hz <= FLT_MAX)) {
         d->enabled = 0u;
         d->off     = (uint8_t)AK_DYN_NOTCH_OFF_BAND;
         return;
@@ -113,8 +129,11 @@ void ak_dyn_notch_init(ak_dyn_notch_t *d, float loop_hz, float min_hz,
     if (max_hz > 0.0f) {
         by = nyquist / max_hz;
     }
-    if (by < 1.0f) {
+    if (!(by >= 1.0f)) {
         by = 1.0f;
+    }
+    if (by > 65535.0f) {
+        by = 65535.0f;
     }
     d->decim_by = (uint16_t)by;
     if (d->decim_by < 1u) {
@@ -137,22 +156,21 @@ void ak_dyn_notch_init(ak_dyn_notch_t *d, float loop_hz, float min_hz,
     if (d->max_hz > d->fs_hz * 0.5f) {
         d->max_hz = d->fs_hz * 0.5f;
     }
+    if (!(d->max_hz > d->min_hz)) {
+        d->enabled = 0u;
+        d->off     = (uint8_t)AK_DYN_NOTCH_OFF_BAND;
+        return;
+    }
 
     /* The band the search may look in. Bin 0 is the mean - the bias the
      * calibration already removed - and is never a vibration, so the low edge
      * is bin 1 at the earliest. The high edge stops one bin short of the
      * mirror, which is also what guarantees a peak's upper shoulder at bin+1
      * is a real bin and not a wrap. */
-    int first = nearest_bin(d->min_hz, d->bin_hz);
-    int last  = nearest_bin(d->max_hz, d->bin_hz);
     int top   = (int)(d->points / 2u) - 1;
+    int first = nearest_bin(d->min_hz, d->bin_hz, 1, top);
+    int last  = nearest_bin(d->max_hz, d->bin_hz, 1, top);
 
-    if (first < 1) {
-        first = 1;
-    }
-    if (last > top) {
-        last = top;
-    }
     if (last < first) {
         /* A band narrower than a bin is not a band. Fall back to the bin the
          * low edge names, clamped into range, rather than searching nothing. */
@@ -178,12 +196,19 @@ void ak_dyn_notch_push(ak_dyn_notch_t *d, const float gyro[3])
 {
     int a;
 
-    if (d == 0 || gyro == 0 || !d->enabled) {
+    if (d == 0 || gyro == 0 || !d->enabled || d->decim_by == 0u) {
         return;
     }
 
     for (a = 0; a < AK_DYN_NOTCH_AXES; a++) {
-        d->accum[a] += gyro[a];
+        if (!is_finite_f(gyro[a])) {
+            return;
+        }
+    }
+
+    for (a = 0; a < AK_DYN_NOTCH_AXES; a++) {
+        float sum = d->accum[a] + gyro[a];
+        d->accum[a] = is_finite_f(sum) ? sum : d->accum[a];
     }
 
     d->decim++;
@@ -255,7 +280,7 @@ static void bank_rebuild(ak_dyn_notch_t *d, int a)
 
 void ak_dyn_notch_set_q(ak_dyn_notch_t *d, float q)
 {
-    if (d != 0) {
+    if (d != 0 && is_finite_f(q)) {
         d->q = q;
     }
 }
@@ -267,6 +292,9 @@ float ak_dyn_notch_filter(ak_dyn_notch_t *d, uint8_t axis, float x)
     if (d == 0 || !d->enabled || axis >= (uint8_t)AK_DYN_NOTCH_AXES) {
         return x;
     }
+    if (!is_finite_f(x)) {
+        return 0.0f;
+    }
 
     /* Ascending in frequency, which is the order the tracking keeps them in, so
      * the chain is the same chain whatever the slots were named. A slot with no
@@ -277,6 +305,10 @@ float ak_dyn_notch_filter(ak_dyn_notch_t *d, uint8_t axis, float x)
     for (p = 0; p < d->count; p++) {
         if (d->engaged[axis][p]) {
             x = ak_filter_biquad_apply(&d->notch[axis][p], x);
+            if (!is_finite_f(x)) {
+                ak_filter_biquad_reset(&d->notch[axis][p]);
+                return 0.0f;
+            }
         }
     }
     return x;
@@ -302,7 +334,7 @@ int ak_dyn_notch_update(ak_dyn_notch_t *d, uint32_t now_us)
 {
     int a, k, p;
 
-    if (d == 0 || !d->enabled) {
+    if (d == 0 || !d->enabled || !ak_fft_size_ok(d->points)) {
         return -1;
     }
 
@@ -315,15 +347,37 @@ int ak_dyn_notch_update(ak_dyn_notch_t *d, uint32_t now_us)
         return -1;
     }
 
-    /* Copy the window out and window it. Hann rather than rectangular: a motor
-     * fundamental almost never sits on a bin, and a rectangular window's leak
-     * from a strong harmonic is what a peak tracker follows by mistake. */
+    /* Copy the window out, validate finiteness, and normalise extreme scales
+     * so power (re*re + im*im) cannot overflow to Inf or underflow subnormals
+     * to zero. Peak ratios and parabolic interpolation are scale-invariant. */
+    float max_abs = 0.0f;
     for (k = 0; k < (int)d->points; k++) {
-        d->fft_re[k] = d->buf[a][k];
+        float s = d->buf[a][k];
+        if (!is_finite_f(s)) {
+            d->skipped++;
+            d->fill[a] = 0u;
+            d->axis    = (uint8_t)((a + 1) % AK_DYN_NOTCH_AXES);
+            return -1;
+        }
+        float mag = s < 0.0f ? -s : s;
+        if (mag > max_abs) {
+            max_abs = mag;
+        }
+        d->fft_re[k] = s;
         d->fft_im[k] = 0.0f;
     }
+    if (max_abs > 1e18f || (max_abs > 0.0f && max_abs < 1e-18f)) {
+        for (k = 0; k < (int)d->points; k++) {
+            d->fft_re[k] /= max_abs;
+        }
+    }
     ak_fft_window_apply(d->fft_re, d->points, AK_FFT_WINDOW_HANN);
-    (void)ak_fft_forward(d->fft_re, d->fft_im, d->points);
+    if (ak_fft_forward(d->fft_re, d->fft_im, d->points) != 0) {
+        d->skipped++;
+        d->fill[a] = 0u;
+        d->axis    = (uint8_t)((a + 1) % AK_DYN_NOTCH_AXES);
+        return -1;
+    }
 
     /* Power, not magnitude: the reference measures in power, and the floor
      * factor and the parabola below are both the reference's, so mixing units
@@ -335,8 +389,15 @@ int ak_dyn_notch_update(ak_dyn_notch_t *d, uint32_t now_us)
     for (k = 0; k < (int)d->points; k++) {
         float re = d->fft_re[k];
         float im = d->fft_im[k];
+        float pw = re * re + im * im;
 
-        d->power[k] = re * re + im * im;
+        if (!is_finite_f(pw)) {
+            d->skipped++;
+            d->fill[a] = 0u;
+            d->axis    = (uint8_t)((a + 1) % AK_DYN_NOTCH_AXES);
+            return -1;
+        }
+        d->power[k] = pw;
     }
 
     /* The strongest local maxima in the band, at least two bins apart. Two
@@ -391,15 +452,25 @@ int ak_dyn_notch_update(ak_dyn_notch_t *d, uint32_t now_us)
     for (p = 0; p < nchosen; p++) {
         int b = chosen[p];
 
-        total -= AK_DYN_NOTCH_SHOULDER * d->power[b - 1];
+        if (b - 1 >= (int)d->first_bin) {
+            total -= AK_DYN_NOTCH_SHOULDER * d->power[b - 1];
+        }
         total -= d->power[b];
-        total -= AK_DYN_NOTCH_SHOULDER * d->power[b + 1];
+        if (b + 1 <= (int)d->last_bin) {
+            total -= AK_DYN_NOTCH_SHOULDER * d->power[b + 1];
+        }
     }
     bins -= nchosen;
     if (bins < 1) {
         bins = 1;
     }
+    if (!(total > 0.0f && total <= FLT_MAX)) {
+        total = 0.0f;
+    }
     d->floor = (total / (float)bins) * AK_DYN_NOTCH_FLOOR_FACTOR;
+    if (!(d->floor > 0.0f && d->floor <= FLT_MAX)) {
+        d->floor = 0.0f;
+    }
 
     /* Sort ascending in frequency, so slot p is always the p'th lowest peak.
      * Without this the slots swap when two peaks cross and every notch jumps
@@ -445,21 +516,30 @@ int ak_dyn_notch_update(ak_dyn_notch_t *d, uint32_t now_us)
         float mean_bin = (float)b;
         float denom = AK_DYN_NOTCH_TWO * (y0 - AK_DYN_NOTCH_TWO * y1 + y2);
 
-        if (denom != 0.0f) {
-            mean_bin += (y0 - y2) / denom;
+        if (denom < 0.0f) {
+            float delta = (y0 - y2) / denom;
+            if (is_finite_f(delta)) {
+                mean_bin += clampf(delta, -0.5f, 0.5f);
+            }
         }
 
-        float centre = clampf(mean_bin * d->bin_hz, d->min_hz, d->max_hz);
+        float raw_centre = mean_bin * d->bin_hz;
+        if (!is_finite_f(raw_centre)) {
+            continue;
+        }
+        float centre = clampf(raw_centre, d->min_hz, d->max_hz);
 
-        if (first_time) {
+        if (first_time || !is_finite_f(d->centre_hz[a][kept])) {
             /* Nothing to smooth against yet. Snap, rather than walk in from
              * the even spread the init laid down. */
             d->centre_hz[a][kept] = centre;
         } else {
             /* Decision 6: how fast the centre may walk depends on how far above
              * the floor the peak is - up to ten times faster for a strong one. */
-            float speedup = clampf(d->power[b] / d->floor, 1.0f,
-                                   AK_DYN_NOTCH_MAX_SPEEDUP);
+            float speedup = d->floor > 0.0f
+                                ? clampf(d->power[b] / d->floor, 1.0f,
+                                         AK_DYN_NOTCH_MAX_SPEEDUP)
+                                : AK_DYN_NOTCH_MAX_SPEEDUP;
             float gain = ak_lpf_alpha(AK_DYN_NOTCH_SMOOTH_HZ * speedup, dt);
 
             d->centre_hz[a][kept] += gain * (centre - d->centre_hz[a][kept]);
