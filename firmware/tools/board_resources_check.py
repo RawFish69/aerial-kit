@@ -173,6 +173,92 @@ def check_the_TREES_OWN_boards():
                "(%d pins)" % count)
 
 
+def check_board_default_airframes():
+    """Every board's default airframe must fit its own declared output shape."""
+    import re
+
+    boards_dir = os.path.join(ROOT, "src", "boards")
+    # Airframe id -> (motors, servos) from ak_mixer.c.
+    mixer_c = open(os.path.join(ROOT, "src", "core", "flight", "ak_mixer.c")).read()
+    # Map airframe index -> mixer symbol via ak_mixer_for_airframe().
+    switch_match = re.search(
+        r"ak_mixer_for_airframe\s*\([^)]*\)\s*\{(.*?)\n\}", mixer_c, re.S)
+    expect("ak_mixer_for_airframe() parsed from ak_mixer.c", switch_match is not None)
+    if not switch_match:
+        return
+    airframe_syms = {}
+    for case_id, sym in re.findall(
+            r"case\s+(\d+)u?:\s*return\s+&(ak_mixer_[a-z0-9_]+)\s*;",
+            switch_match.group(1)):
+        airframe_syms[int(case_id)] = sym
+    default_match = re.search(
+        r"default:\s*return\s+&(ak_mixer_[a-z0-9_]+)\s*;", switch_match.group(1))
+    if default_match:
+        airframe_syms.setdefault(0, default_match.group(1))
+
+    mixer_shapes = {}
+    for sym in set(airframe_syms.values()):
+        m = re.search(
+            r"const\s+ak_mixer_t\s+" + re.escape(sym) + r"\s*=\s*\{(.*?)\n\};",
+            mixer_c, re.S)
+        if not m:
+            continue
+        body = m.group(1)
+        km = re.search(r"\.kind\s*=\s*\{([^}]+)\}", body, re.S)
+        cm = re.search(r"\.count\s*=\s*(\d+)", body)
+        if km and cm:
+            kinds = re.findall(r"AK_OUT_(?:MOTOR|SERVO)", km.group(1))[:int(cm.group(1))]
+            mixer_shapes[sym] = (kinds.count("AK_OUT_MOTOR"), kinds.count("AK_OUT_SERVO"))
+
+    for board, header in br.load(boards_dir):
+        board_c = os.path.join(os.path.dirname(header), "board.c")
+        header_txt = br.strip_comments(open(header).read())
+        src_txt = br.strip_comments(open(board_c).read())
+        af_m = re.search(
+            r"ak_board_default_airframe\s*\(\s*void\s*\)\s*\{\s*return\s+(\d+)u?\s*;",
+            src_txt)
+        expect("%s declares numeric ak_board_default_airframe()" % board,
+               af_m is not None)
+        if not af_m:
+            continue
+        af = int(af_m.group(1))
+        expect("%s default airframe %d maps to a known mixer" % (board, af),
+               af in airframe_syms and airframe_syms[af] in mixer_shapes)
+        if af not in airframe_syms or airframe_syms[af] not in mixer_shapes:
+            continue
+        need_m, need_s = mixer_shapes[airframe_syms[af]]
+
+        # Resolve motors/servos from board.c's ak_board_output_shape() or board.h.
+        sh_m = re.search(
+            r"ak_board_output_shape\s*\([^)]*\)\s*\{([^}]+)\}", src_txt, re.S)
+        if sh_m:
+            body = sh_m.group(1)
+            mm = re.search(r"\*motors\s*=\s*([A-Za-z0-9_]+)\s*;", body)
+            sm = re.search(r"\*servos\s*=\s*([A-Za-z0-9_]+)\s*;", body)
+        else:
+            mm = sm = None
+
+        def resolve_count(tok):
+            if tok is None:
+                return None
+            tok_num = tok.rstrip("uUlL")
+            if tok_num.isdigit():
+                return int(tok_num)
+            if tok == "AK_MAX_SERVOS":
+                return 2
+            if tok == "AK_MAX_MOTORS":
+                return 4
+            dm = re.search(r"#define\s+" + re.escape(tok) + r"\s+(\d+)u?", header_txt)
+            return int(dm.group(1)) if dm else None
+
+        have_m = resolve_count(mm.group(1) if mm else None)
+        have_s = resolve_count(sm.group(1) if sm else None)
+        expect("%s default airframe %d (%s: %dm %ds) fits board shape (%sm %ss)"
+               % (board, af, airframe_syms[af], need_m, need_s, have_m, have_s),
+               have_m is not None and have_s is not None and
+               have_m >= need_m and have_s >= need_s)
+
+
 def main():
     print("board_resources_check: the validator, against boards with known answers")
     check_a_board_that_must_fail()
@@ -180,6 +266,7 @@ def main():
     check_the_fitted_gate()
     check_it_refuses_what_it_cannot_read()
     check_the_TREES_OWN_boards()
+    check_board_default_airframes()
     print("board_resources_check: %d checks, %d failed" % (checks, failures))
     return 1 if failures else 0
 

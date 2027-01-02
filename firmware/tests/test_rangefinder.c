@@ -257,6 +257,17 @@ static void test_spike_filter(void)
     expect("which is counted as neither a rejection nor a fault",
            rgf.rejected == 0u && rgf.faults == 0u);
 
+    /* A gap long enough to overflow 32-bit AK_RANGE_SPIKE_MM_S * elapsed / 1000
+     * (~74.5 h) must not wrap the limit negative and reject readings forever. */
+    part_reset();
+    (void)ak_rangefinder_open(&rgf, &fake_bus, 0);
+    part_distance(1900);
+    (void)ak_rangefinder_read(&rgf, 1000u, &mm);
+    part_distance(200);
+    expect("a very long gap does not overflow the spike limit",
+           ak_rangefinder_read(&rgf, 1000u + 270000000u, &mm) == 1 &&
+               mm == 200 && rgf.rejected == 0u);
+
     /* --- staleness -------------------------------------------------------- */
 
     part_reset();

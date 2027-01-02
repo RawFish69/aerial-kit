@@ -89,17 +89,17 @@ void ak_battery_sample(ak_battery_t *battery, float pin_volts, float dt_s)
 {
     battery->pin_volts = pin_volts;
 
-    if (pin_volts < 0.0f) {
-        /* The board could not read its own ADC. That is not a pack that is not
-         * there, and it is not a voltage either, so the last good reading
-         * stands - a sensor that stops answering is not an empty battery. */
+    if (!(pin_volts >= 0.0f)) {
+        /* The board could not read its own ADC (negative), or produced a NaN.
+         * That is not a pack that is not there, and it is not a voltage either,
+         * so the last good reading stands. */
         return;
     }
 
     float raw = pin_volts * battery->divider_ratio;
     battery->raw_volts = raw;
 
-    if (raw > battery->reject_above_v) {
+    if (!(raw <= battery->reject_above_v)) {
         battery->rejected++;
         return;
     }
@@ -139,7 +139,7 @@ void ak_battery_sample(ak_battery_t *battery, float pin_volts, float dt_s)
         if (alpha > 1.0f) {
             alpha = 1.0f;
         }
-        if (alpha < 0.0f) {
+        if (!(alpha > 0.0f)) {
             alpha = 0.0f;
         }
         battery->volts += alpha * (raw - battery->volts);

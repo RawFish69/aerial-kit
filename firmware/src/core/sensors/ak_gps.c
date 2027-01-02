@@ -263,7 +263,9 @@ void ak_gps_report(const ak_gps_t *gps, ak_printf_fn out)
     /* Whether the navigator would use it, and why not when it would not: the
      * numbers above are for a person to look at, and this is the one the
      * firmware actually decides on. */
-    if (gps->fix.fix_type < AK_GPS_FIX_3D) {
+    if (!gps->fix.fix_ok) {
+        out("usable:    no - the receiver does not trust this fix\n");
+    } else if (gps->fix.fix_type < AK_GPS_FIX_3D) {
         out("usable:    no - a 2D fix has no height to anchor an altitude "
             "to\n");
     } else if (gps->fix.satellites < gps->min_sats) {

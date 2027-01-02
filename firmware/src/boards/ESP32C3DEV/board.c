@@ -454,7 +454,7 @@ void ak_board_battery_report(ak_printf_fn out)
         AK_BOARD_VBAT_GPIO, AK_BOARD_VBAT_UNIT, AK_BOARD_VBAT_CHANNEL);
     if (!vbat_ready) {
         out("           no divider fitted. Set AK_BOARD_VBAT_FITTED in\n"
-            "           src/boards/ESP32DEV/board.h when the pair is in\n");
+            "           src/boards/ESP32C3DEV/board.h when the pair is in\n");
         return;
     }
     ak_esp_adc_report(out);

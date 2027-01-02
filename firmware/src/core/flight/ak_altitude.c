@@ -150,9 +150,18 @@ void ak_altitude_gps(ak_altitude_t *alt, float gps_msl_m, float dt_s)
 
     /* How wrong we are, according to the one sensor that cannot drift. The
      * correction is a leak rather than a step, because a few metres of GPS
-     * noise stepping into the height every 200 ms is a height that twitches. */
+     * noise stepping into the height every 200 ms is a height that twitches.
+     * Guard against non-positive/NaN intervals and clamp the gain so a long
+     * GPS outage cannot overshoot past the GPS height on the first fix back. */
+    if (!(dt_s > 0.0f)) {
+        return;
+    }
+    float gain = alt->gps_correction_per_s * dt_s;
+    if (gain > 1.0f) {
+        gain = 1.0f;
+    }
     float error = gps_height_m - alt->height_m;
-    float correction = error * alt->gps_correction_per_s * dt_s;
+    float correction = error * gain;
     alt->offset_m += correction;
     alt->height_m += correction;
 }

@@ -18,8 +18,10 @@
  * about a payload; the layout is now a claim about the upstream.
  */
 
+#include <stdarg.h>
 #include <stdint.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "ak_gps.h"
@@ -345,10 +347,49 @@ static void test_fix_quality(void)
            ak_gps_fix_valid(&gps, 4000, 1000) == 0);
 }
 
+static char gps_report_buf[512];
+
+static int gps_report_sink(const char *fmt, ...)
+{
+    va_list args;
+    size_t used = strlen(gps_report_buf);
+    va_start(args, fmt);
+    int n = vsnprintf(gps_report_buf + used, sizeof gps_report_buf - used,
+                      fmt, args);
+    va_end(args);
+    return n;
+}
+
+static void test_report_matches_fix_valid(void)
+{
+    ak_gps_t gps;
+    ak_ubx_nav_pvt_t pvt;
+    uint8_t payload[AK_GPS_UBX_NAV_PVT_LENGTH];
+    uint8_t frame[8 + AK_GPS_UBX_NAV_PVT_LENGTH];
+
+    ak_gps_init(&gps);
+    memset(&pvt, 0, sizeof pvt);
+    pvt.fix_type = AK_GPS_FIX_3D;
+    pvt.flags = 0x00; /* receiver does not trust the fix */
+    pvt.satellites = 11;
+    pvt.latitude = 521234567;
+    pvt.longitude = 49876543;
+    payload_from(&pvt, payload);
+    uint16_t length = build_pvt(frame, payload);
+    feed_all(&gps, frame, length, 1000);
+
+    gps_report_buf[0] = '\0';
+    ak_gps_report(&gps, gps_report_sink);
+    expect("gps report agrees with fix_valid when fix_ok is clear",
+           ak_gps_fix_valid(&gps, 1000, 1000) == 0 &&
+               strstr(gps_report_buf, "usable:    no - the receiver does not trust this fix") != 0);
+}
+
 void test_gps(void)
 {
     test_framing_against_a_captured_frame();
     test_nav_pvt();
     test_recovery();
     test_fix_quality();
+    test_report_matches_fix_valid();
 }

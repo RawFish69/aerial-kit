@@ -50,6 +50,7 @@ done <<'SESSIONS'
 40 winglost
 40 wing1
 40 wing1lost
+25 wing1lost recover
 16 bench
 75 mission
 70 fence
@@ -80,6 +81,7 @@ done <<'SESSIONS'
 55 wing noisy
 20 quad noisy
 20 quad rxfailsafe
+25 quad recover
 3 fault
 300 mission quad hold
 300 mission hold

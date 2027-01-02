@@ -1828,6 +1828,230 @@ static void test_stopping_an_idle_velocity_hold(void)
            !nav.velocity_active && nav.climb_i == 0.0f && nav.rate_count == 0);
 }
 
+static void test_mission_resets_prior_rth_state(void)
+{
+    ak_nav_t nav;
+    ak_nav_input_t in;
+    ak_rc_command_t out;
+
+    ak_nav_init(&nav);
+    ak_nav_set_profile(&nav, AK_NAV_PROFILE_QUAD);
+    ak_nav_set_home(&nav, 521000000, 40000000, 20000);
+    ak_nav_set_waypoint(&nav, 0, 521100000, 40000000);
+    ak_nav_set_waypoint_count(&nav, 1);
+
+    /* Simulate a prior RTH that ended descending/landing with stale loop state. */
+    expect("engage succeeds before simulating stale state",
+           ak_nav_engage(&nav, 50000) == 1);
+    nav.descending = 1;
+    nav.landing = 1;
+    nav.hover_ms = 1500u;
+    nav.hold_landing = 1;
+    nav.no_fix_ms = 9000u;
+    nav.hold_steps = 42u;
+    nav.climb_i = 0.18f;
+    nav.alt_i = 0.12f;
+    nav.hold_n_m_s = 1.5f;
+    nav.hold_e_m_s = -1.2f;
+    nav.nudge_ms = 4000u;
+    nav.nudge_gave_up = 1;
+    nav.rate_count = 5u;
+    nav.climb_m_s = -1.0f;
+
+    ak_nav_disengage(&nav);
+    expect("disengage clears descent and landing latches",
+           !nav.descending && !nav.landing && nav.hover_ms == 0u &&
+               !nav.hold_landing && nav.no_fix_ms == 0u &&
+               nav.climb_i == 0.0f && nav.alt_i == 0.0f);
+
+    /* Even if a caller starts a mission directly after a dirty RTH without
+     * calling disengage, ak_nav_start_mission resets the whole loop state. */
+    nav.descending = 1;
+    nav.landing = 1;
+    nav.hover_ms = 1500u;
+    nav.hold_landing = 1;
+    nav.no_fix_ms = 9000u;
+    nav.hold_steps = 42u;
+    nav.climb_i = 0.18f;
+    nav.alt_i = 0.12f;
+    nav.hold_n_m_s = 1.5f;
+    nav.hold_e_m_s = -1.2f;
+    nav.nudge_ms = 4000u;
+    nav.nudge_gave_up = 1;
+    nav.rate_count = 5u;
+    nav.climb_m_s = -1.0f;
+
+    expect("starting a mission resets prior RTH/hold state",
+           ak_nav_start_mission(&nav, 50000) == 1 &&
+               !nav.descending && !nav.landing && nav.hover_ms == 0u &&
+               !nav.hold_landing && nav.no_fix_ms == 0u &&
+               nav.hold_steps == 0u && nav.climb_i == 0.0f &&
+               nav.alt_i == 0.0f && nav.hold_n_m_s == 0.0f &&
+               nav.hold_e_m_s == 0.0f && nav.nudge_ms == 0u &&
+               !nav.nudge_gave_up && nav.rate_count == 0u &&
+               nav.climb_m_s == 0.0f);
+
+    memset(&in, 0, sizeof in);
+    in.lat_e7 = 521000000;
+    in.lon_e7 = 40000000;
+    in.alt_mm = 50000;
+    in.gps_valid = 1;
+    in.yaw_aligned = 1;
+    in.max_tilt_rad = 0.6109f;
+    in.dt_s = 0.02f;
+    (void)ak_nav_step(&nav, &in, &out);
+    expect("mission holds its starting altitude instead of descending to home",
+           !nav.descending && !nav.landing &&
+               fabsf(out.throttle - nav.cruise) < 0.05f);
+
+    /* Direct re-engage without disengage also clears climb_i. */
+    nav.climb_i = 0.2f;
+    expect("re-engaging directly clears climb_i",
+           ak_nav_engage(&nav, 45000) == 1 && nav.climb_i == 0.0f);
+}
+
+static ak_rc_input_t rc_cmd_frame(uint32_t now_ms, int arm, float throttle,
+                                  float roll, int manual)
+{
+    ak_rc_config_t cfg;
+    ak_rc_default_config(&cfg);
+    ak_rc_input_t rc;
+    for (int i = 0; i < AK_RC_CHANNELS; i++) {
+        rc.channel[i] = (uint16_t)cfg.mid;
+    }
+    rc.channel[AK_RC_ROLL] = roll >= 0.0f
+        ? (uint16_t)((float)cfg.mid + roll * (float)(cfg.max - cfg.mid))
+        : (uint16_t)((float)cfg.mid + roll * (float)(cfg.mid - cfg.min));
+    rc.channel[AK_RC_THROTTLE] =
+        (uint16_t)((float)cfg.min + throttle * (float)(cfg.max - cfg.min));
+    rc.channel[AK_RC_ARM] = (uint16_t)(arm ? cfg.max : cfg.min);
+    if (manual) {
+        rc.channel[6] = (uint16_t)cfg.max;
+    } else {
+        rc.channel[6] = (uint16_t)cfg.min;
+    }
+    rc.last_update_ms = now_ms;
+    rc.valid = 1;
+    return rc;
+}
+
+static void test_rc_failsafe_and_recovery_edges(void)
+{
+    /* Quadrotor: failsafe stays latched until arm off AND throttle low. */
+    {
+        ak_flight_t flight;
+        flight_with_outputs(&flight, &ak_mixer_quad_x);
+        uint32_t t = 0u;
+        for (int i = 0; i < 900; i++) {
+            t += 1000u;
+            ak_imu_sample_t imu = level_imu(t);
+            ak_rc_input_t rc = rc_cmd_frame(t / 1000u, 1,
+                                            i < 700 ? 0.0f : 0.4f, 0.0f, 0);
+            ak_flight_step(&flight, &imu, &rc, t, t / 1000u);
+        }
+        expect("quad armed before link loss",
+               ak_flight_state(&flight) == AK_FLIGHT_ARMED);
+
+        ak_rc_input_t frozen = rc_cmd_frame(t / 1000u, 1, 0.4f, 0.0f, 0);
+        for (int i = 0; i < 300; i++) {
+            t += 1000u;
+            ak_imu_sample_t imu = level_imu(t);
+            ak_flight_step(&flight, &imu, &frozen, t, t / 1000u);
+        }
+        expect("quad enters failsafe with motors stopped on link loss",
+               ak_flight_state(&flight) == AK_FLIGHT_FAILSAFE &&
+                   ak_flight_outputs(&flight)->motor[0] == 0.0f);
+
+        /* Link back, arm still on, throttle low: stays latched. */
+        for (int i = 0; i < 1000; i++) {
+            t += 1000u;
+            ak_imu_sample_t imu = level_imu(t);
+            ak_rc_input_t rc = rc_cmd_frame(t / 1000u, 1, 0.0f, 0.5f, 0);
+            ak_flight_step(&flight, &imu, &rc, t, t / 1000u);
+        }
+        expect("quad failsafe stays latched with arm on even if sticks move",
+               ak_flight_state(&flight) == AK_FLIGHT_FAILSAFE &&
+                   ak_flight_outputs(&flight)->motor[0] == 0.0f);
+
+        /* Arm off but throttle still high: stays latched. */
+        for (int i = 0; i < 50; i++) {
+            t += 1000u;
+            ak_imu_sample_t imu = level_imu(t);
+            ak_rc_input_t rc = rc_cmd_frame(t / 1000u, 0, 0.5f, 0.0f, 0);
+            ak_flight_step(&flight, &imu, &rc, t, t / 1000u);
+        }
+        expect("quad failsafe stays latched while throttle is high",
+               ak_flight_state(&flight) == AK_FLIGHT_FAILSAFE &&
+                   ak_flight_outputs(&flight)->motor[0] == 0.0f);
+
+        /* Arm off and throttle low: clears to disarmed. */
+        for (int i = 0; i < 10; i++) {
+            t += 1000u;
+            ak_imu_sample_t imu = level_imu(t);
+            ak_rc_input_t rc = rc_cmd_frame(t / 1000u, 0, 0.0f, 0.0f, 0);
+            ak_flight_step(&flight, &imu, &rc, t, t / 1000u);
+        }
+        expect("quad failsafe clears once arm is off and throttle is low",
+               ak_flight_state(&flight) == AK_FLIGHT_DISARMED);
+    }
+
+    /* Twin-motor and single-motor elevon wings: descend on link loss, stay
+     * descending with centred sticks, recover on moved sticks after
+     * fs_recover_ms (even when returning directly into manual mode). */
+    const ak_mixer_t *wings[2] = {
+        &ak_mixer_elevon_wing, &ak_mixer_elevon_wing_single
+    };
+    const uint32_t airframes[2] = { 1u, 7u };
+    for (int w = 0; w < 2; w++) {
+        ak_flight_t flight;
+        flight_with_outputs(&flight, wings[w]);
+        flight.airframe = airframes[w];
+        flight.rc_cfg.manual_channel = 7u;
+        ak_flight_apply_config(&flight);
+
+        uint32_t t = 0u;
+        for (int i = 0; i < 900; i++) {
+            t += 1000u;
+            ak_imu_sample_t imu = level_imu(t);
+            ak_rc_input_t rc = rc_cmd_frame(t / 1000u, 1,
+                                            i < 700 ? 0.0f : 0.5f, 0.0f, 0);
+            ak_flight_step(&flight, &imu, &rc, t, t / 1000u);
+        }
+        ak_rc_input_t frozen = rc_cmd_frame(t / 1000u, 1, 0.5f, 0.0f, 0);
+        for (int i = 0; i < 300; i++) {
+            t += 1000u;
+            ak_imu_sample_t imu = level_imu(t);
+            ak_flight_step(&flight, &imu, &frozen, t, t / 1000u);
+        }
+        expect("elevon wing circles down on link loss with prop airflow",
+               ak_flight_state(&flight) == AK_FLIGHT_DESCEND &&
+                   ak_flight_outputs(&flight)->motor[0] > 0.05f);
+
+        for (int i = 0; i < 800; i++) {
+            t += 1000u;
+            ak_imu_sample_t imu = level_imu(t);
+            ak_rc_input_t rc = rc_cmd_frame(t / 1000u, 1, 0.5f, 0.0f, 1);
+            ak_flight_step(&flight, &imu, &rc, t, t / 1000u);
+        }
+        expect("elevon wing stays circling down with centred sticks",
+               ak_flight_state(&flight) == AK_FLIGHT_DESCEND);
+
+        for (int i = 0; i < 5; i++) {
+            t += 1000u;
+            ak_imu_sample_t imu = level_imu(t);
+            ak_rc_input_t rc = rc_cmd_frame(t / 1000u, 1, 0.5f, 0.4f, 1);
+            ak_flight_step(&flight, &imu, &rc, t, t / 1000u);
+        }
+        expect("elevon wing hands back to pilot on moved stick (manual)",
+               ak_flight_state(&flight) == AK_FLIGHT_ARMED &&
+                   fabsf(flight.torque[0] - 0.4f) < 0.02f);
+        if (w == 1) {
+            expect("single-motor wing keeps motor 2 at zero through recovery",
+                   ak_flight_outputs(&flight)->motor[1] == 0.0f);
+        }
+    }
+}
+
 void test_navigation(void)
 {
     test_distance_and_bearing();
@@ -1843,6 +2067,7 @@ void test_navigation(void)
     test_gps_loss_holds();
     test_mission();
     test_quad_mission();
+    test_mission_resets_prior_rth_state();
     test_floor_and_fence();
     test_fence_ceiling();
     test_loiter_steps_the_altitude_loop_once();
@@ -1851,4 +2076,5 @@ void test_navigation(void)
     test_flight_core_takes_guidance();
     test_disarmed_is_not_a_failsafe();
     test_stopping_an_idle_velocity_hold();
+    test_rc_failsafe_and_recovery_edges();
 }

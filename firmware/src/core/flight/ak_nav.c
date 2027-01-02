@@ -104,19 +104,16 @@ void ak_nav_set_home(ak_nav_t *nav, int32_t lat_e7, int32_t lon_e7,
     nav->have_home = 1;
 }
 
-int ak_nav_engage(ak_nav_t *nav, int32_t current_alt_mm)
+static void reset_nav_loop(ak_nav_t *nav)
 {
-    if (!nav->have_home) {
-        return 0;
-    }
-    nav->hold_alt_mm = current_alt_mm;
-    /* The window starts empty, so the first sixth of a second of the return
-     * cannot be flown on a rate measured before it began. */
+    /* The window starts empty, so the first sixth of a second cannot be flown
+     * on a rate measured before this engagement or mission began. */
     nav->rate_next = 0;
     nav->rate_count = 0;
     nav->rate_age_ms = 0;
     nav->climb_m_s = 0.0f;
-    /* And the wind the last return learned is not this return's wind. */
+    /* Wind, standing pitch/throttle and descent latches belong to one flight
+     * manoeuvre and must not leak across RTH, disengage or mission start. */
     nav->hold_n_m_s = 0.0f;
     nav->hold_e_m_s = 0.0f;
     nav->hold_steps = 0;
@@ -126,21 +123,31 @@ int ak_nav_engage(ak_nav_t *nav, int32_t current_alt_mm)
     nav->no_fix_ms = 0;
     nav->nudge_ms = 0;
     nav->nudge_gave_up = 0;
-    /* And the standing pitch the last flight learned is not this one's: a wing
-     * that learned it carrying a heavy pack, or in a thermal, hands it back. */
     nav->alt_i = 0.0f;
+    nav->climb_i = 0.0f;
     nav->hover_ms = 0;
-    nav->active = 1;
     nav->steps = 0;
+}
+
+int ak_nav_engage(ak_nav_t *nav, int32_t current_alt_mm)
+{
+    if (!nav->have_home) {
+        return 0;
+    }
+    nav->hold_alt_mm = current_alt_mm;
+    reset_nav_loop(nav);
+    nav->active = 1;
     return 1;
 }
 
 void ak_nav_disengage(ak_nav_t *nav)
 {
     nav->active = 0;
-    /* A landing in place is a descent the navigator was flying, so handing the
-     * aircraft back ends it: if the navigator is engaged again it starts from
-     * the top, including the wait before anything comes down. */
+    /* A landing in place or return descent ends when the aircraft is handed
+     * back: engaging again (or starting a mission) starts clean. */
+    nav->descending = 0;
+    nav->landing = 0;
+    nav->hover_ms = 0;
     nav->hold_landing = 0;
     nav->no_fix_ms = 0;
     nav->climb_i = 0.0f;
@@ -179,13 +186,13 @@ int ak_nav_start_mission(ak_nav_t *nav, int32_t current_alt_mm)
      * altitude the navigator holds, because a mission is not a reason to
      * change height. */
     nav->hold_alt_mm = current_alt_mm;
+    reset_nav_loop(nav);
     nav->active = 1;
     nav->mission = 1;
     nav->waypoint_index = 0;
     nav->waypoints_reached = 0;
     nav->last_counted_index = -1;
     nav->at_target = 0;
-    nav->steps = 0;
     return 1;
 }
 

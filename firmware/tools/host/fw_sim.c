@@ -514,6 +514,18 @@ static int      sim_wing_lost;
 static int      sim_wing_single;
 static float    wing_motor2_peak;
 
+/* Link-recovery SIL modifier (`quad recover`, `wing1lost recover`). */
+static int      sim_recover;
+static int      recover_stage;
+static uint32_t recover_since_ms;
+static float    recover_roll_deg;
+static int      recover_seen_fs1;
+static int      recover_seen_fs2;
+static int      recover_seen_disarmed;
+static int      recover_seen_descend1;
+static int      recover_seen_descend2;
+static int      recover_seen_armed;
+
 /* Ends the run and prints the checks: called by a scenario that has seen what
  * it was waiting for - the lost wing reaching the ground - as well as by the
  * clock running out. Declared here because the scenario runs before the
@@ -2183,16 +2195,18 @@ static void mission_step(void)
         typed_at = 0;
         return;
     }
-    if (mission_stage == 1 && virtual_ms > 4000u) {
+    /* Waypoints are entered while still on the ground (before arming at 1.5 s):
+     * `mission add` writes parameters and is refused once armed. */
+    if (mission_stage == 1 && virtual_ms > 1100u) {
         mission_stage = 2;
         mission_type_waypoint(0);
         return;
     }
-    if (mission_stage == 2 && virtual_ms > 4500u) {
+    if (mission_stage == 2 && virtual_ms > 1200u) {
         mission_stage = 3; /* the channel was set on the ground, above */
         return;
     }
-    if (mission_stage == 3 && virtual_ms > 5500u) {
+    if (mission_stage == 3 && virtual_ms > 1250u) {
         mission_stage = 4;
         mission_type_waypoint(1);
         return;
@@ -3515,7 +3529,7 @@ static void refuse_step(void)
     if (refuse_stage == 1 && virtual_ms > 2400u) {
         refuse_stage = 2;
         typed_line = "calibrate\ncalibrate rc\ncalibrate vbat 12.6\n"
-                     "calibrate accel 0\nsave\n";
+                     "calibrate accel 0\nsave\nmission add 52.1 4.9\n";
         typed_at = 0;
         return;
     }
@@ -4147,7 +4161,48 @@ static void scenario(void)
         }
         break;
     case STEP_LOSE_LINK:
-        if (sim_wing_lost) {
+        if (sim_wing_lost && sim_recover) {
+            uint32_t r_elapsed = virtual_ms - recover_since_ms;
+            if (recover_stage == 0 && elapsed > 1500u) {
+                recover_stage = 1;
+                recover_since_ms = virtual_ms;
+                typed_line = "status\n";
+                typed_at = 0;
+            } else if (recover_stage == 1 && r_elapsed > 300u) {
+                recover_seen_descend1 =
+                    console_count("state:     circling down");
+                rc_link_lost = 0;
+                rc_roll = 0.0f;
+                rc_pitch = 0.0f;
+                rc_yaw = 0.0f;
+                printf("sim: %6u ms  link restored, sticks centred\n",
+                       virtual_ms);
+                recover_stage = 2;
+                recover_since_ms = virtual_ms;
+            } else if (recover_stage == 2 && r_elapsed > 1000u) {
+                recover_stage = 3;
+                recover_since_ms = virtual_ms;
+                typed_line = "status\n";
+                typed_at = 0;
+            } else if (recover_stage == 3 && r_elapsed > 300u) {
+                recover_seen_descend2 =
+                    console_count("state:     circling down");
+                rc_roll = -0.5f;
+                printf("sim: %6u ms  pilot moves roll stick left\n",
+                       virtual_ms);
+                recover_stage = 4;
+                recover_since_ms = virtual_ms;
+            } else if (recover_stage == 4 && r_elapsed > 1000u) {
+                recover_roll_deg = ak_rad2deg(plant_roll);
+                recover_stage = 5;
+                recover_since_ms = virtual_ms;
+                typed_line = "status\n";
+                typed_at = 0;
+            } else if (recover_stage == 5 && r_elapsed > 300u) {
+                recover_seen_armed = console_said("state:     armed");
+                sim_finish();
+            }
+        } else if (sim_wing_lost) {
             /* The wing with no navigator is coming down in its circle, and the
              * ground is what ends it. The plant's height is not floored for a
              * wing - the quadrotor's vertical model is the one with a ground
@@ -4163,6 +4218,52 @@ static void scenario(void)
                  * through it and report a descent measured from below the
                  * field. The numbers the checks read are the ones at
                  * touchdown. */
+                sim_finish();
+            }
+        } else if (sim_airframe == SIM_QUAD && sim_recover) {
+            uint32_t r_elapsed = virtual_ms - recover_since_ms;
+            if (recover_stage == 0 && elapsed > 600u) {
+                rc_link_lost = 0;
+                rc_arm = 1;
+                rc_throttle = 0.0f;
+                rc_roll = 0.5f;
+                printf("sim: %6u ms  link back, arm on, throttle low\n",
+                       virtual_ms);
+                recover_stage = 1;
+                recover_since_ms = virtual_ms;
+            } else if (recover_stage == 1 && r_elapsed > 600u) {
+                recover_stage = 2;
+                recover_since_ms = virtual_ms;
+                typed_line = "status\n";
+                typed_at = 0;
+            } else if (recover_stage == 2 && r_elapsed > 300u) {
+                recover_seen_fs1 = console_count("state:     failsafe");
+                rc_arm = 0;
+                rc_throttle = 0.5f;
+                rc_roll = 0.0f;
+                printf("sim: %6u ms  arm off, throttle still high\n",
+                       virtual_ms);
+                recover_stage = 3;
+                recover_since_ms = virtual_ms;
+            } else if (recover_stage == 3 && r_elapsed > 600u) {
+                recover_stage = 4;
+                recover_since_ms = virtual_ms;
+                typed_line = "status\n";
+                typed_at = 0;
+            } else if (recover_stage == 4 && r_elapsed > 300u) {
+                recover_seen_fs2 = console_count("state:     failsafe");
+                rc_arm = 0;
+                rc_throttle = 0.0f;
+                printf("sim: %6u ms  arm off, throttle low\n", virtual_ms);
+                recover_stage = 5;
+                recover_since_ms = virtual_ms;
+            } else if (recover_stage == 5 && r_elapsed > 600u) {
+                recover_stage = 6;
+                recover_since_ms = virtual_ms;
+                typed_line = "status\n";
+                typed_at = 0;
+            } else if (recover_stage == 6 && r_elapsed > 300u) {
+                recover_seen_disarmed = console_said("state:     disarmed");
                 sim_finish();
             }
         } else if (sim_airframe == SIM_WING) {
@@ -5061,6 +5162,13 @@ static void sim_finish(void)
                    "write stalls the loop",
                    armed_save ? "the console says why, and writes nothing"
                               : "the save ran on an armed aircraft");
+
+            int armed_mission_add = console_said("mission: refusing - the aircraft "
+                                                 "is armed");
+            report(armed_mission_add,
+                   "and mission add refuses while armed so parameters stay guarded",
+                   armed_mission_add ? "the console says why, and writes nothing"
+                                     : "mission add ran on an armed aircraft");
         }
 
         int pack = console_said("calibrate vbat: 99.00 V is not a pack this "
@@ -5913,7 +6021,7 @@ static void sim_finish(void)
      * 9.75 volts at ten and a half seconds, so both answers are on the tape -
      * the same pack before and after.
      */
-    if (sim_airframe == SIM_QUAD) {
+    if (sim_airframe == SIM_QUAD && !sim_recover) {
         int counted = console_said("3S,");
         int healthy = console_said("V a cell - ok");
 
@@ -5973,7 +6081,21 @@ static void sim_finish(void)
                "the aircraft armed and the mixer drove the motors", detail);
     }
 
-    if (sim_wing_lost) {
+    if (sim_wing_lost && sim_recover) {
+        report(recover_seen_descend1 == 1,
+               "the lost wing enters circling down before link returns",
+               recover_seen_descend1 == 1 ? "first status is circling down"
+                                          : "missing circling down state");
+        report(recover_seen_descend2 == 2,
+               "centred sticks past fs_recover_ms stay circling down",
+               recover_seen_descend2 == 2 ? "second status is still circling down"
+                                          : "handed back with centred sticks");
+        snprintf(detail, sizeof detail, "armed %d, roll %.1f deg",
+                 recover_seen_armed, (double)recover_roll_deg);
+        report(recover_seen_armed && recover_roll_deg < -10.0f,
+               "moving a stick after fs_recover_ms hands control back",
+               detail);
+    } else if (sim_wing_lost) {
         /*
          * The rule for a wing whose pilot is gone and which has no
          * navigator: land as it circles down. Not the quadrotor's answer -
@@ -6244,10 +6366,20 @@ static void sim_finish(void)
         /* And `output test` refuses to drive the pins of an armed aircraft -
          * the one rule that makes it safe to have a command that writes the
          * outputs without the flight core. */
-        int refused = console_said("output test: refusing");
-        report(refused, "the output test refuses while armed",
-               refused ? "the console says it refused"
-                       : "the output test did not refuse");
+        if (sim_recover) {
+            snprintf(detail, sizeof detail,
+                     "fs1 %d, fs2 %d, disarmed %d",
+                     recover_seen_fs1, recover_seen_fs2, recover_seen_disarmed);
+            report(recover_seen_fs1 == 1 && recover_seen_fs2 == 2 &&
+                       recover_seen_disarmed == 1,
+                   "quad failsafe stays latched until arm off and throttle low",
+                   detail);
+        } else {
+            int refused = console_said("output test: refusing");
+            report(refused, "the output test refuses while armed",
+                   refused ? "the console says it refused"
+                           : "the output test did not refuse");
+        }
 
         if (link_lost_ms == 0u) {
             snprintf(detail, sizeof detail, "the link was never lost");
@@ -6291,12 +6423,14 @@ static void sim_finish(void)
          * errors and never armed, so the two checks above are also the proof
          * that this one is not a lie.
          */
-        int sbus_frames = console_said("receiver:  sbus,");
-        snprintf(detail, sizeof detail, "the simulator's receiver spoke %s",
-                 sim_rc_protocol == AK_RC_PROTOCOL_SBUS ? "sbus" : "crsf");
-        report(sim_rc_protocol == AK_RC_PROTOCOL_SBUS && sbus_frames,
-               "and the receiver it was told to read is the one it read",
-               detail);
+        if (!sim_recover) {
+            int sbus_frames = console_said("receiver:  sbus,");
+            snprintf(detail, sizeof detail, "the simulator's receiver spoke %s",
+                     sim_rc_protocol == AK_RC_PROTOCOL_SBUS ? "sbus" : "crsf");
+            report(sim_rc_protocol == AK_RC_PROTOCOL_SBUS && sbus_frames,
+                   "and the receiver it was told to read is the one it read",
+                   detail);
+        }
     }
 
     printf("sim: %s (%d check%s failed)\n", failures == 0 ? "PASS" : "FAIL",
@@ -6998,6 +7132,15 @@ static const console_line_t console_script_wing1_lost[] = {
     { 700u, "set airframe 7\n" },
     { 1200u, "preflight\n" },
     { 14000u, "status\n" },
+};
+
+static const console_line_t console_script_wing1_lost_recover[] = {
+    { 700u, "set airframe 7\n" },
+    { 1200u, "preflight\n" },
+};
+
+static const console_line_t console_script_quad_recover[] = {
+    { 200u, "set rc_protocol 1\n" },
 };
 
 /*
@@ -7863,6 +8006,19 @@ int main(int argc, char **argv)
             }
             if (strcmp(argv[i], "rxfailsafe") == 0) {
                 sim_rx_failsafe_on_link_loss = 1;
+            }
+            /* `recover`: mid-flight RC link restoration checks on quad and wing. */
+            if (strcmp(argv[i], "recover") == 0) {
+                sim_recover = 1;
+                if (sim_wing_lost && sim_wing_single) {
+                    console_script = console_script_wing1_lost_recover;
+                    console_lines = sizeof console_script_wing1_lost_recover /
+                                    sizeof console_script_wing1_lost_recover[0];
+                } else if (sim_airframe == SIM_QUAD) {
+                    console_script = console_script_quad_recover;
+                    console_lines = sizeof console_script_quad_recover /
+                                    sizeof console_script_quad_recover[0];
+                }
             }
             /* `badfix`: the fix degrades to four satellites partway home. */
             if (strcmp(argv[i], "badfix") == 0) {

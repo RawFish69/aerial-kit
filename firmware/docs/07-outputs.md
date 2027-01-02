@@ -62,6 +62,8 @@ the answer is a board contract entry and not a weaker check:
 | Board | `ak_board_default_airframe()` | Why |
 | --- | --- | --- |
 | `FEATHER_F405` | `7` - the single-motor elevon wing | brings out 2 motor pads (PA6/PA7) and 2 servo pads (PC6/PB9) |
+| `AERIALKIT_F405` | `0` - the quad-X, the core's own default | brings out 4 motor pads (PA6/PA7/PB0/PB1) and 2 servo pads (PA0/PA1) |
+| `AERIALKIT_GHF435` | `1` - the twin-motor elevon wing | drives 2 motor pads (PB6/PB7) and 2 servo pads (PB8/PB9); `0` is refused |
 | `ESP32DEV`, `ESP32S3DEV` | `0` - the quad-X, the core's own default | four motor pads, which is what the quad-X mix needs |
 | `ESP32C3DEV` | `1` - the twin-motor elevon wing | two RMT motor channels and two LEDC servo channels, matching 2 motors + 2 servos (`set airframe 7` also fits; `0` is refused) |
 

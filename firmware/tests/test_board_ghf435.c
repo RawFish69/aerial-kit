@@ -28,7 +28,9 @@
 #include "ak_bus.h"
 #include "ak_params.h"
 #include "ak_board.h"
+#include "ak_flight.h"
 #include "ak_log.h"
+#include "ak_mixer.h"
 #include "ak_imu.h"
 #include "ak_rc.h"
 #include "ak_rc_receiver.h"
@@ -435,6 +437,46 @@ void test_board_ghf435(void)
     ak_board_output_shape(&motors, &servos);
     expect("two motors and two servos, which is what this board is",
            motors == 2u && servos == 2u);
+
+    {
+        const uint32_t airframe = ak_board_default_airframe();
+        const ak_mixer_t *mix = ak_mixer_for_airframe(airframe);
+        unsigned mix_motors = 0u, mix_servos = 0u;
+        for (uint8_t i = 0u; mix != 0 && i < mix->count; i++) {
+            if (mix->kind[i] == AK_OUT_SERVO) {
+                mix_servos++;
+            } else {
+                mix_motors++;
+            }
+        }
+        expect("GHF435 defaults to airframe 1 (twin-motor elevon wing)",
+               airframe == 1u && mix == &ak_mixer_elevon_wing &&
+                   mix_motors == motors && mix_servos == servos);
+
+        ak_flight_t f;
+        ak_arm_state_t arm_state;
+        ak_rc_command_t cmd;
+        memset(&cmd, 0, sizeof cmd);
+        cmd.arm_request = 1;
+        ak_flight_init(&f, mix);
+        f.airframe = airframe;
+        ak_flight_apply_airframe(&f);
+        ak_flight_set_board_outputs(&f, motors, servos);
+        ak_flight_arm_state(&f, &cmd, &arm_state);
+        expect("flight core accepts GHF435 default airframe on GHF435 shape",
+               (arm_state.flags & AK_ARM_FLAG(AK_ARM_OUTPUTS)) == 0u);
+
+        ak_flight_init(&f, ak_mixer_for_airframe(0u));
+        ak_flight_set_board_outputs(&f, motors, servos);
+        f.link_live = 1;
+        f.imu_valid = 1;
+        f.arm_released = 1;
+        f.est.converged = 1;
+        ak_flight_arm_state(&f, &cmd, &arm_state);
+        expect("flight core refuses quad-X (airframe 0) on GHF435 shape",
+               (arm_state.flags & AK_ARM_FLAG(AK_ARM_OUTPUTS)) != 0u &&
+                   ak_flight_arm_check(&f, &cmd, 0) == AK_ARM_OUTPUTS);
+    }
 
     /*
      * And the four pads are the *aircraft's* own.

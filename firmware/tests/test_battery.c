@@ -240,6 +240,18 @@ static void test_the_traps(void)
     expect("a board that cannot read its own ADC does not become an empty one",
            b.volts == held && b.samples == samples &&
                b.state == AK_BATTERY_OK);
+
+    /* Non-finite readings and intervals must not poison the pack estimate. */
+    ak_battery_sample(&b, (float)NAN, 0.1f);
+    expect("a NaN ADC reading leaves the battery estimate intact",
+           b.volts == held && b.samples == samples &&
+               b.state == AK_BATTERY_OK);
+    ak_battery_sample(&b, (float)INFINITY, 0.1f);
+    expect("an infinite ADC reading is rejected",
+           b.rejected == 1u && b.volts == held && b.state == AK_BATTERY_OK);
+    ak_battery_sample(&b, pin_of(10.0f), (float)NAN);
+    expect("a NaN dt leaves the filtered voltage intact",
+           b.volts == held && b.state == AK_BATTERY_OK);
 }
 
 static void test_the_filter(void)

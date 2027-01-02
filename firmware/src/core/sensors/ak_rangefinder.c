@@ -93,14 +93,12 @@ int ak_rangefinder_read(ak_rangefinder_t *rgf, uint32_t now_ms,
     if (rgf->distance_mm >= 0 && now_ms != rgf->last_ms) {
         int32_t step = read_mm - rgf->distance_mm;
         uint32_t elapsed_ms = now_ms - rgf->last_ms;
-        int32_t limit_mm;
-
         if (step < 0) {
             step = -step;
         }
-        limit_mm = (int32_t)((int64_t)AK_RANGE_SPIKE_MM_S *
-                             (int64_t)elapsed_ms / 1000);
-        if (step > limit_mm) {
+        int64_t limit_mm = (int64_t)AK_RANGE_SPIKE_MM_S *
+                           (int64_t)elapsed_ms / 1000;
+        if ((int64_t)step > limit_mm) {
             rgf->rejected++;
             return AK_RANGE_NOTHING;
         }

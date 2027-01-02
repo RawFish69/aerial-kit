@@ -1060,6 +1060,12 @@ static int mission_command(ak_printf_fn out, int argc, const char *const *argv)
     }
 
     if (ak_str_eq(what, "add")) {
+        if (!ak_flight_config_writable(&flight)) {
+            out("mission: refusing - the aircraft is %s, and adding a "
+                "waypoint modifies parameters\n",
+                ak_flight_state_name(ak_flight_state(&flight)));
+            return -1;
+        }
         if (argc < 4) {
             out("mission: add <lat> <lon>, in degrees\n");
             return -1;

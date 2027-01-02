@@ -240,10 +240,41 @@ static void test_the_barometer_stops_answering(void)
            fabsf(ak_altitude_height_m(&no_gps) - 100.0f) < 0.5f);
 }
 
+static void test_gps_timeout_and_bad_dt(void)
+{
+    ak_altitude_t alt;
+    float p50 = (float)((double)SEA_LEVEL_PA *
+                        pow(1.0 - 50.0 / 44330.0, 5.25500));
+
+    ak_altitude_init(&alt);
+    ak_altitude_set_baro_reference(&alt, SEA_LEVEL_PA);
+    ak_altitude_set_gps_reference(&alt, HOME_ALT_MSL_M);
+    ak_altitude_baro(&alt, p50);
+    ak_altitude_gps(&alt, HOME_ALT_MSL_M + 50.0f, 0.2f);
+
+    /* A 30 s GPS outage followed by a fix 10 m higher must clamp the leak gain
+     * to 1.0 rather than overshooting past 60 m. */
+    ak_altitude_gps(&alt, HOME_ALT_MSL_M + 60.0f, 30.0f);
+    expect("a long gps gap clamps correction instead of overshooting",
+           fabsf(ak_altitude_height_m(&alt) - 60.0f) < 0.5f &&
+               fabsf(alt.offset_m - 10.0f) < 0.5f);
+
+    /* Negative and NaN intervals must not move or poison the fused height. */
+    float held_h = ak_altitude_height_m(&alt);
+    float held_off = alt.offset_m;
+    ak_altitude_gps(&alt, HOME_ALT_MSL_M + 90.0f, -5.0f);
+    expect("negative gps dt leaves fused height untouched",
+           ak_altitude_height_m(&alt) == held_h && alt.offset_m == held_off);
+    ak_altitude_gps(&alt, HOME_ALT_MSL_M + 90.0f, (float)NAN);
+    expect("NaN gps dt leaves fused height unpoisoned",
+           ak_altitude_height_m(&alt) == held_h && alt.offset_m == held_off);
+}
+
 void test_altitude(void)
 {
     test_fusion_beats_both();
     test_one_sensor_alone();
     test_the_reference();
     test_the_barometer_stops_answering();
+    test_gps_timeout_and_bad_dt();
 }

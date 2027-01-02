@@ -133,15 +133,20 @@ const char *ak_board_name(void)
 }
 
 /*
- * Quad-X: the core's default, and what this board has always flown. Said out
- * loud rather than left out, because the entry point is the board contract and
- * a board that cannot fly the default has to be able to say so - see the note
- * in ak_board.h, and src/boards/FEATHER_F405/board.c, which is the board that
- * does.
+ * Twin-motor elevon wing (airframe 1): two motors and two elevon servos, an
+ * exact 1:1 match for this board's output shape (TMR4 CH1/CH2 on PB6/PB7, TMR2
+ * CH1/CH2 on PB8/PB9).
+ *
+ * The core's own default is 0 (quad-X), which needs four motors this board
+ * cannot drive - leaving it at 0 makes a fresh boot fail preflight and the
+ * arming fit check (`this mix needs 4 motors and 0 servos; the board drives
+ * 2 and 2`). Airframe 7 (single-motor elevon wing) remains available via
+ * `set airframe 7`, while 0 is refused by the arming gate. See ak_board.h and
+ * src/boards/ESP32C3DEV/board.c.
  */
 uint32_t ak_board_default_airframe(void)
 {
-    return 0u;
+    return 1u;
 }
 
 void ak_board_led_set(int on)

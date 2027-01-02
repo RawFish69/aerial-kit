@@ -31,7 +31,9 @@
 #include "ak_bus.h"
 #include "ak_board.h"
 #include "ak_flashlog.h"
+#include "ak_flight.h"
 #include "ak_log.h"
+#include "ak_mixer.h"
 #include "ak_params.h"
 #include "ak_rc.h"
 #include "ak_rc_receiver.h"
@@ -451,6 +453,24 @@ void test_board_f405(void)
     unsigned motors = 0;
     unsigned servos = 0;
     ak_board_output_shape(&motors, &servos);
+    {
+        const uint32_t airframe = ak_board_default_airframe();
+        const ak_mixer_t *mix = ak_mixer_for_airframe(airframe);
+        ak_flight_t f;
+        ak_arm_state_t arm_state;
+        ak_rc_command_t cmd;
+        memset(&cmd, 0, sizeof cmd);
+        cmd.arm_request = 1;
+        ak_flight_init(&f, mix);
+        f.airframe = airframe;
+        ak_flight_apply_airframe(&f);
+        ak_flight_set_board_outputs(&f, motors, servos);
+        ak_flight_arm_state(&f, &cmd, &arm_state);
+        expect("AERIALKIT_F405 defaults to quad-X and fits its output shape",
+               airframe == 0u && mix == &ak_mixer_quad_x &&
+                   motors == 4u && servos == 2u &&
+                   (arm_state.flags & AK_ARM_FLAG(AK_ARM_OUTPUTS)) == 0u);
+    }
     expect("four motors and two servos, which is what this board drives",
            motors == 4u && servos == 2u);
     /* And the register side of the same claim, because the servo bank is an
