@@ -61,21 +61,21 @@ SX1280/RFX2401C RF and control side.
 [Dual-role ExpressLRS and diagnostic firmware](firmware/elrs-usb-tx-rev-a3/) ·
 [Native-USB bench guide](docs/RADIO-BENCH.md)
 
-### Web configurator & flight simulator
+### Web flight simulator & configurator
 
-[**Open the configurator**](https://rawfish69.github.io/aerial-kit/) · [**Open the flight simulator**](https://rawfish69.github.io/aerial-kit/sim/) · [Guide](docs/web-configurator.md)
+[**Open the flight simulator**](https://rawfish69.github.io/aerial-kit/sim/) · [**Open the configurator**](https://rawfish69.github.io/aerial-kit/) · [Guide](docs/web-configurator.md)
+
+<p align="center">
+  <img src="docs/web-sim-demo.webp" alt="Aerial Kit Web Flight Simulator in a 600 m 3D open world starting in FPV cockpit view, then Follow orbit with 3D X-Ray thrust vectors and live NMPC (iLQR) gain tuner, and a quick look at the top-down A* path planner" width="100%">
+</p>
+
+***Web Flight Simulator** (`/sim/`): interactive 6-DOF browser simulator in a 600 m open world with `NMPC (iLQR)`, `Geometric`, `Cascade PID`, `MPPI`, and fixed-wing `L1 + TECS` controllers — FPV cockpit HUD, chase orbit, 3D X-Ray force vectors, live gain tuning, manual flight, and click-to-fly A\* path planning.*
 
 <p align="center">
   <img src="docs/configurator-demo.webp" alt="Aerial Kit Web Configurator in Modern Dark theme showing live 3D CAD attitude for AK Q5 Mk1 and AK W2 Mk1, CRSF receiver sticks and channels, motor outputs with eRPM telemetry, and 10 Hz live streaming" width="100%">
 </p>
 
 ***Web Configurator** (built-in demo board, Modern Dark default): live 3D CAD attitude (`AK Q5 Mk1`, `AK W2 Mk1`, `AK W1 Mk1`), CRSF receiver sticks and channels, motor mixer and bidirectional eRPM/temperature telemetry, and real-time 10 Hz streaming over USB or a local bridge (Light, Classic, and OG themes are also included).*
-
-<p align="center">
-  <img src="docs/web-sim-demo.webp" alt="Aerial Kit Web Flight Simulator in a 600 m 3D open world showing AK Q5 Mk1 flying gates under NMPC (iLQR), 3D X-Ray thrust vectors and live gain tuner, FPV cockpit HUD, and top-down A* path planner" width="100%">
-</p>
-
-***Web Flight Simulator** (`/sim/`): interactive 6-DOF browser simulator in a 600 m open world with `NMPC (iLQR)`, `Geometric`, `Cascade PID`, `MPPI`, and fixed-wing `L1 + TECS` controllers, live gain tuning, 3D X-Ray force vectors, Follow/FPV/Free/Map cameras, manual flight, and click-to-fly A\* path planning.*
 
 ### Hovering & Landing (IMU + Barometer + GPS)
 
