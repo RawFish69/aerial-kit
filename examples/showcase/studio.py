@@ -21,6 +21,7 @@ import mujoco
 import numpy as np
 from PIL import Image
 
+from fetch_assets import build_skybox_cubemap, has_cc0_sky
 from scenery import Terrain, forest_assets, make_sky
 
 REPO = Path(__file__).resolve().parents[2]
@@ -50,17 +51,42 @@ def shot_from(eye, target, fovy: float = 40.0) -> Shot:
                 math.degrees(math.asin(d[2] / dist)), fovy)
 
 
+def resolve_sky(sky_id: str | None = None, sky_yaw_deg: float = 0.0,
+                sun: tuple[float, float, float] | None = None,
+                sky_kwargs: dict | None = None) -> tuple[dict[str, bytes], tuple[float, float, float]]:
+    """Return ``(cubemap_pngs, sun_light_dir)`` using CC0 HDRI when available or procedural fallback."""
+    if sky_id and has_cc0_sky(sky_id):
+        faces_png, to_sun = build_skybox_cubemap(sky_id, size=1024, yaw_deg=sky_yaw_deg)
+        light_dir = sun if sun is not None else (-to_sun[0], -to_sun[1], -to_sun[2])
+        return faces_png, light_dir
+    light_dir = sun if sun is not None else (-0.45, 0.35, -0.62)
+    faces_png = make_sky(to_sun=tuple(-v for v in light_dir), **(sky_kwargs or {}))
+    return faces_png, light_dir
+
+
 def world_xml(terrain: Terrain, static_geoms, vehicle_bodies, assets, width: int, height: int,
-              sun=(-0.45, 0.35, -0.62), gain: float = 1.0) -> tuple[str, dict]:
+              sun: tuple[float, float, float] | None = (-0.45, 0.35, -0.62), gain: float = 1.0,
+              sky_id: str | None = None, sky_yaw_deg: float = 0.0,
+              sun_rgb_base: tuple[float, float, float] = (3.25, 3.00, 2.62),
+              fill_rgb_base: tuple[float, float, float] = (0.78, 0.92, 1.20),
+              bounce_rgb_base: tuple[float, float, float] = (0.75, 0.76, 0.68),
+              extent: float = 30.0, zfar: float = 80.0, shadowclip: float = 2.4,
+              haze: float = 0.0, haze_rgb: tuple[float, float, float] = (0.76, 0.84, 0.93)) -> tuple[str, dict]:
     """(MJCF, in-memory asset files) for a scene. ``gain`` scales every light."""
     n = terrain.heights.shape[0]
-    # Filament averages the three directional lights where OpenGL adds them.
     if renderer_name() != "filament":
         gain /= 3.0
-    sky = make_sky(to_sun=tuple(-v for v in sun))
-    sun_rgb, fill_rgb, bounce_rgb = (" ".join(f"{gain * v:.3f}" for v in rgb) for rgb in
-                                     ((3.2, 2.95, 2.55), (0.72, 0.86, 1.15), (0.80, 0.80, 0.70)))
+    # When sky_id is requested and sun is left at default None, align light with HDRI sun.
+    sky, sun_dir = resolve_sky(sky_id=sky_id, sky_yaw_deg=sky_yaw_deg, sun=sun)
+    sun_dir_arr = np.asarray(sun_dir, float)
+    sun_dir_arr /= max(float(np.linalg.norm(sun_dir_arr)), 1e-9)
+    sun_rgb, fill_rgb, bounce_rgb = (
+        " ".join(f"{gain * v:.3f}" for v in rgb)
+        for rgb in (sun_rgb_base, fill_rgb_base, bounce_rgb_base)
+    )
     faces = " ".join(f'{face}="{face}.png"' for face in sky)
+    haze_alpha = 1.0 if haze > 0.0 else 0.0
+    haze_s = f"{haze_rgb[0]:.3f} {haze_rgb[1]:.3f} {haze_rgb[2]:.3f} {haze_alpha:.3f}"
     xml = f"""\
 <mujoco model="showcase">
   <compiler angle="radian" meshdir="/"/>
@@ -68,26 +94,28 @@ def world_xml(terrain: Terrain, static_geoms, vehicle_bodies, assets, width: int
     <global offwidth="{width}" offheight="{height}"/>
     <quality shadowsize="8192" offsamples="8"/>
     <headlight active="0"/>
-    <map znear="0.0004" zfar="60" haze="0" shadowclip="1"/>
-    <rgba haze="0.72 0.80 0.90 0" fog="0.72 0.80 0.90 0"/>
+    <map znear="0.0004" zfar="{zfar:g}" haze="{haze:g}" shadowclip="{shadowclip:g}"/>
+    <rgba haze="{haze_s}" fog="{haze_s}"/>
   </visual>
-  <statistic extent="25" center="0 0 0"/>
+  <statistic extent="{extent:g}" center="0 0 0"/>
   <asset>
     <texture name="sky" type="skybox" {faces}/>
     <texture name="ground" type="2d" file="ground.png"/>
-    <material name="ground" texture="ground" texrepeat="1 1" texuniform="false" specular="0.02"
-              rgba="0.80 0.80 0.80 1"
-              shininess="0.02" roughness="0.95"/>
+    <material name="ground" texture="ground" texrepeat="1 1" texuniform="false" specular="0.04"
+              rgba="0.88 0.88 0.88 1"
+              shininess="0.04" roughness="0.92"/>
     <hfield name="land" nrow="{n}" ncol="{n}"
             size="{terrain.half_m} {terrain.half_m} {terrain.height_m} 0.5"/>
     {chr(10).join('    ' + a for a in forest_assets())}
     {chr(10).join('    ' + a for a in assets)}
   </asset>
   <worldbody>
-    <light name="sun" type="directional" pos="0 0 60" dir="{sun[0]} {sun[1]} {sun[2]}"
-           diffuse="{sun_rgb}" specular="0.5 0.5 0.5" castshadow="true"/>
-    <light name="sky_fill" type="directional" pos="0 0 60" dir="0.55 -0.25 -0.55"
-           diffuse="{fill_rgb}" specular="0.05 0.05 0.05" castshadow="false"/>
+    <light name="sun" type="directional" pos="0 0 80"
+           dir="{sun_dir_arr[0]:.4f} {sun_dir_arr[1]:.4f} {sun_dir_arr[2]:.4f}"
+           diffuse="{sun_rgb}" specular="0.55 0.55 0.52" castshadow="true"/>
+    <light name="sky_fill" type="directional" pos="0 0 80"
+           dir="{-0.6 * sun_dir_arr[0]:.4f} {-0.6 * sun_dir_arr[1]:.4f} -0.6500"
+           diffuse="{fill_rgb}" specular="0.08 0.09 0.11" castshadow="false"/>
     <light name="ground_bounce" type="directional" pos="0 0 -60" dir="-0.15 0.30 0.90"
            diffuse="{bounce_rgb}" specular="0 0 0" castshadow="false"/>
     <geom name="land" type="hfield" hfield="land" material="ground" contype="0" conaffinity="0"/>
@@ -119,11 +147,11 @@ class Studio:
         self._opt = mujoco.MjvOption()
         self._opt.geomgroup[:] = (1, 1, 1, 0, 0, 0)
         self._opt.sitegroup[:] = 0
-        self._scn = mujoco.MjvScene(self.model, maxgeom=20000)
+        self._scn = mujoco.MjvScene(self.model, maxgeom=24000)
         if self.renderer == "filament":
             self._init_filament()
         else:
-            self._classic = mujoco.Renderer(self.model, self.size[1], self.size[0], max_geom=20000)
+            self._classic = mujoco.Renderer(self.model, self.size[1], self.size[0], max_geom=24000)
 
     def _init_filament(self) -> None:
         from mujoco import mjrf
@@ -169,11 +197,13 @@ def trail(points, radius: float, rgb, alpha=(0.0, 0.85), name: str = "trail",
     ``dash=(on, off)`` draws ``on`` segments and leaves out the next ``off``.
     """
     points = np.asarray(points, float)
+    if len(points) < 2:
+        return []
     geoms = []
     for k, (a, b) in enumerate(zip(points[:-1], points[1:])):
         if np.linalg.norm(b - a) < 1e-4 or (dash and k % sum(dash) >= dash[0]):
             continue
-        w = (k + 1) / (len(points) - 1)
+        w = (k + 1) / max(1, len(points) - 1)
         opacity = alpha[0] + (alpha[1] - alpha[0]) * w
         geoms.append(f'<geom name="{name}{k}" type="cylinder" size="{radius:.4f}" '
                      f'fromto="{" ".join(f"{v:.4f}" for v in (*a, *b))}" '
@@ -181,8 +211,64 @@ def trail(points, radius: float, rgb, alpha=(0.0, 0.85), name: str = "trail",
     return geoms
 
 
+def mocap_trail_xml(count: int, seg_half_len: float, radius: float,
+                    rgb: tuple[float, float, float],
+                    alpha: tuple[float, float] = (0.04, 0.78),
+                    prefix: str = "comet") -> str:
+    """Pre-allocated mocap capsule segments for a dynamic comet-tail flown path."""
+    bodies = []
+    for k in range(count):
+        w = (k + 1) / max(1, count)
+        op = alpha[0] + (alpha[1] - alpha[0]) * (w ** 1.25)
+        bodies.append(
+            f'    <body name="{prefix}_{k}" mocap="true" pos="0 0 -50">\n'
+            f'      <geom type="capsule" size="{radius:.4f} {seg_half_len:.4f}" '
+            f'rgba="{rgb[0]:.3f} {rgb[1]:.3f} {rgb[2]:.3f} {op:.3f}" '
+            f'contype="0" conaffinity="0" group="1"/>\n'
+            f'    </body>'
+        )
+    return "\n".join(bodies)
+
+
+def _z_align_quat(direction: np.ndarray) -> np.ndarray:
+    """Unit quaternion rotating ``+Z`` onto unit vector ``direction``."""
+    d = direction / max(float(np.linalg.norm(direction)), 1e-12)
+    if d[2] > 0.999999:
+        return np.array([1.0, 0.0, 0.0, 0.0])
+    if d[2] < -0.999999:
+        return np.array([0.0, 1.0, 0.0, 0.0])
+    axis = np.array([-d[1], d[0], 0.0])
+    axis /= np.linalg.norm(axis)
+    half = 0.5 * math.acos(float(np.clip(d[2], -1.0, 1.0)))
+    return np.array([math.cos(half), *(math.sin(half) * axis)])
+
+
+def update_mocap_trail(studio: Studio, points: np.ndarray, count: int,
+                       prefix: str = "comet") -> None:
+    """Pose ``count`` mocap segments uniformly along ``points`` (oldest -> newest)."""
+    pts = np.asarray(points, float)
+    if len(pts) < 2:
+        return
+    diffs = np.diff(pts, axis=0)
+    ds = np.linalg.norm(diffs, axis=1)
+    cum = np.concatenate([[0.0], np.cumsum(ds)])
+    total = float(cum[-1])
+    if total < 1e-4:
+        return
+    samples = np.linspace(0.0, total, count + 1)
+    interp = np.column_stack([np.interp(samples, cum, pts[:, ax]) for ax in range(3)])
+    for k in range(count):
+        bid = mujoco.mj_name2id(studio.model, mujoco.mjtObj.mjOBJ_BODY, f"{prefix}_{k}")
+        mid = int(studio.model.body_mocapid[bid])
+        a, b = interp[k], interp[k + 1]
+        studio.data.mocap_pos[mid] = 0.5 * (a + b)
+        studio.data.mocap_quat[mid] = _z_align_quat(b - a)
+
+
 def seamless(frames: list[Image.Image], overlap: int) -> list[Image.Image]:
     """Make a loop of ``len(frames) - overlap`` frames by dissolving the tail into the head."""
+    if overlap <= 0:
+        return list(frames)
     n = len(frames) - overlap
     out = list(frames[:n])
     for i in range(overlap):
@@ -201,11 +287,11 @@ def save_still(image: Image.Image, name: str, out: Path = MEDIA) -> Path:
 
 
 def save_clip(frames: list[Image.Image], name: str, fps: float, out: Path = MEDIA,
-              limit_mb: float = 4.8) -> Path:
+              limit_mb: float = 4.6) -> Path:
     """A looping animated WebP, re-encoded at lower quality until it fits."""
     out.mkdir(parents=True, exist_ok=True)
     path = out / f"{name}.webp"
-    for quality in (78, 68, 58, 48, 40, 32):
+    for quality in (80, 72, 64, 56, 48, 40, 32):
         frames[0].save(path, "WEBP", save_all=True, append_images=frames[1:], loop=0,
                        duration=round(1000.0 / fps), quality=quality, method=4)
         if path.stat().st_size <= limit_mb * 1e6:

@@ -1,7 +1,8 @@
-"""Procedural outdoor scenery for the showcase renders: terrain, trees, rocks.
+"""Outdoor scenery for the showcase renders: CC0 PBR-splatted terrain, trees, rocks, water.
 
-Everything is generated from a seed, so a render is repeatable and there are no
-third-party art files. World frame is MuJoCo's ENU, metres.
+Uses downloaded Poly Haven CC0 terrain textures (``.local/assets/showcase/``) when
+present, and falls back deterministically to procedural synthesis when offline.
+World frame is MuJoCo's ENU, metres.
 """
 
 from __future__ import annotations
@@ -12,6 +13,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
+from scipy.ndimage import gaussian_filter
+
+from fetch_assets import load_texture_array
 
 
 def _noise(rng, size: int, cells: int) -> np.ndarray:
@@ -19,6 +23,35 @@ def _noise(rng, size: int, cells: int) -> np.ndarray:
     low = rng.random((cells + 1, cells + 1))
     img = Image.fromarray((low * 255).astype(np.uint8)).resize((size, size), Image.BICUBIC)
     return np.asarray(img, float) / 255.0
+
+
+def _tile_cc0_or_fallback(rng, tex_id: str, px: int, tiles_fine: int, tiles_coarse: int,
+                          fallback_a: tuple[float, float, float],
+                          fallback_b: tuple[float, float, float],
+                          tint: tuple[float, float, float] = (1.0, 1.0, 1.0)) -> np.ndarray:
+    """Multi-scale anti-repetitive tiling of a CC0 texture across a ``(px, px, 3)`` canvas."""
+    src = load_texture_array(tex_id, size=1024)
+    if src is None:
+        n1 = _noise(rng, px, max(8, tiles_coarse * 4))[..., None]
+        n2 = _noise(rng, px, min(512, tiles_fine * 14))[..., None]
+        base = np.array(fallback_a, np.float32) * (1.0 - n1) + np.array(fallback_b, np.float32) * n1
+        base *= (0.82 + 0.36 * n2).astype(np.float32)
+        return base * np.array(tint, np.float32)
+
+    sh, sw, _ = src.shape
+    idx = np.arange(px, dtype=np.int32)
+    # Fine detail pass
+    fine_step_x = (idx * tiles_fine * sw // px) % sw
+    fine_step_y = (idx * tiles_fine * sh // px) % sh
+    fine = src[fine_step_y[:, None], fine_step_x[None, :]]
+    # Rotated/offset medium pass breaks any visible grid periodicity
+    med_step_x = ((idx * tiles_coarse * sw // px) + sw // 3) % sw
+    med_step_y = ((idx * tiles_coarse * sh // px) + sh // 2) % sh
+    med = np.rot90(src, 1)[med_step_y[:, None], med_step_x[None, :]]
+    blend = _noise(rng, px, max(10, tiles_coarse * 2))[..., None].astype(np.float32)
+    mixed = fine * (0.62 + 0.26 * (blend - 0.5)) + med * (0.38 - 0.26 * (blend - 0.5))
+    macro = (0.86 + 0.28 * _noise(rng, px, 18))[..., None].astype(np.float32)
+    return mixed * macro * np.array(tint, np.float32)
 
 
 @dataclass
@@ -41,6 +74,25 @@ class Terrain:
                                       + (h[i + 1, j] * (1 - b) + h[i + 1, j + 1] * b) * a))
 
 
+def _slope_map(heights: np.ndarray, half_m: float, height_m: float, px: int) -> np.ndarray:
+    """Surface slope ``tan(theta)`` upsampled smoothly to ``(px, px)``, row 0 = +y."""
+    n = heights.shape[0]
+    cell = (2.0 * half_m) / (n - 1)
+    gy, gx = np.gradient(heights * height_m, cell)
+    slope = np.hypot(gx, gy)
+    # Row 0 of texture PNG corresponds to +y (last row of heights).
+    flipped = slope[::-1, :]
+    pil = Image.fromarray(np.clip(flipped / 2.5 * 255.0, 0, 255).astype(np.uint8)).resize((px, px), Image.BICUBIC)
+    return np.asarray(pil, np.float32) / 255.0 * 2.5
+
+
+def _height_image(heights: np.ndarray, height_m: float, px: int) -> np.ndarray:
+    """Height in metres upsampled to ``(px, px)`` matching PNG orientation (row 0 = +y)."""
+    flipped = np.clip(heights[::-1, :], 0.0, 1.0)
+    pil = Image.fromarray((flipped * 65535.0).astype(np.uint16)).resize((px, px), Image.BICUBIC)
+    return (np.asarray(pil, np.float32) / 65535.0) * float(height_m)
+
+
 def make_terrain(seed: int, half_m: float = 220.0, hill_m: float = 22.0, flat_radius_m: float = 90.0,
                  runway: bool = True, texture_px: int = 3072) -> Terrain:
     """Gentle ground: flat where the flying happens, hills around the horizon."""
@@ -56,23 +108,18 @@ def make_terrain(seed: int, half_m: float = 220.0, hill_m: float = 22.0, flat_ra
 
     px = texture_px
     scale = px / (2 * half_m)
-    # Meadow: two greens and dry patches at several sizes, then grain.
-    a = _noise(rng, px, 14)[..., None]
-    b = _noise(rng, px, 60)[..., None]
-    c = _noise(rng, px, 260)[..., None]
-    grass = np.array([74, 104, 48]) * (1 - a) + np.array([108, 128, 58]) * a
-    dry = np.array([150, 138, 84])
-    k = np.clip((b - 0.56) * 4.0, 0, 1)
-    grass = grass * (1 - 0.7 * k) + dry * 0.7 * k
-    grass *= 0.84 + 0.32 * c
-    grass += rng.normal(0.0, 5.0, (px, px, 1))
-    img = Image.fromarray(np.clip(grass, 0, 255).astype(np.uint8))
+    grass = _tile_cc0_or_fallback(rng, "aerial_grass_rock", px, 26, 7,
+                                  (74, 104, 48), (112, 132, 60), tint=(0.94, 1.02, 0.88))
+    rock_tex = _tile_cc0_or_fallback(rng, "aerial_rocks_02", px, 22, 6,
+                                     (118, 114, 104), (146, 140, 128))
+    slope = _slope_map(heights, half_m, hill_m, px)[..., None]
+    rock_w = np.clip((slope - 0.28) * 2.4, 0.0, 0.85)
+    base = grass * (1.0 - rock_w) + rock_tex * rock_w
+    img = Image.fromarray(np.clip(base, 0, 255).astype(np.uint8))
 
     def to_px(x, y):
-        # Row 0 of the image is the +y edge of the heightfield.
         return ((x + half_m) * scale, (half_m - y) * scale)
 
-    # Field parcels, tinted, around the flying area.
     tint = Image.new("RGBA", img.size, (0, 0, 0, 0))
     d = ImageDraw.Draw(tint)
     for _ in range(46):
@@ -86,41 +133,175 @@ def make_terrain(seed: int, half_m: float = 220.0, hill_m: float = 22.0, flat_ra
             corners.append(to_px(cx + x * math.cos(ang) - y * math.sin(ang),
                                  cy + x * math.sin(ang) + y * math.cos(ang)))
         if math.hypot(cx, cy) > 45:
-            d.polygon(corners, fill=colour + (135,))
-            for t in np.arange(-h / 2 + 1.5, h / 2, 2.6):      # furrows
-                p = [to_px(cx + sx * w / 2 * math.cos(ang) - t * math.sin(ang),
-                           cy + sx * w / 2 * math.sin(ang) + t * math.cos(ang)) for sx in (-1, 1)]
-                d.line(p, fill=(60, 48, 30, 60), width=max(1, int(0.5 * scale)))
-    img = Image.alpha_composite(img.convert("RGBA"), tint.filter(ImageFilter.GaussianBlur(1.2)))
+            d.polygon(corners, fill=colour + (95,))
+    img = Image.alpha_composite(img.convert("RGBA"), tint.filter(ImageFilter.GaussianBlur(1.4)))
 
-    # Dirt tracks and a mown strip give the eye something to judge motion by.
     d = ImageDraw.Draw(img)
 
     def track(points, width_m, colour):
         curve = []
-        for t in np.linspace(0, 1, 400):          # a Bezier through the control points
+        for t in np.linspace(0, 1, 400):
             q = np.array(points, float)
             while len(q) > 1:
                 q = (1 - t) * q[:-1] + t * q[1:]
             curve.append(to_px(*q[0]))
         d.line(curve, fill=colour, width=max(1, int(width_m * scale)), joint="curve")
 
-    track([(-half_m, -34), (-60, 10), (10, -70), (half_m, -28)], 3.2, (140, 118, 86, 235))
-    track([(-30, -half_m), (46, -40), (20, 60), (70, half_m)], 2.4, (132, 112, 82, 235))
+    track([(-half_m, -34), (-60, 10), (10, -70), (half_m, -28)], 3.2, (140, 118, 86, 215))
+    track([(-30, -half_m), (46, -40), (20, 60), (70, half_m)], 2.4, (132, 112, 82, 215))
     if runway:
-        d.polygon([to_px(-38, -6), to_px(34, -6), to_px(34, 4), to_px(-38, 4)], fill=(114, 136, 62, 215))
+        d.polygon([to_px(-38, -6), to_px(34, -6), to_px(34, 4), to_px(-38, 4)], fill=(114, 136, 62, 200))
         for x in np.arange(-34, 32, 8.0):
             d.polygon([to_px(x, -1.3), to_px(x + 3.5, -1.3), to_px(x + 3.5, -0.7), to_px(x, -0.7)],
                       fill=(226, 226, 214, 255))
-        for x in (-38, 34):
-            for y in (-6, 4):
-                d.ellipse([to_px(x - 0.5, y + 0.5), to_px(x + 0.5, y - 0.5)], fill=(236, 112, 36, 255))
-    # One grain over everything, so tracks and strip do not look painted on.
     ground = np.asarray(img.convert("RGB"), float)
-    ground *= 0.82 + 0.36 * _noise(rng, px, 420)[..., None]
-    ground += rng.normal(0.0, 6.0, (px, px, 1))
     out = io.BytesIO()
     Image.fromarray(np.clip(ground, 0, 255).astype(np.uint8)).save(out, format="PNG")
+    return Terrain(half_m, hill_m, heights, out.getvalue())
+
+
+def make_airfield_terrain(seed: int = 19, half_m: float = 190.0, hill_m: float = 24.0,
+                          arena_rx: float = 34.0, arena_ry: float = 26.0,
+                          berm_xy: tuple[float, float] = (14.5, 5.2),
+                          berm_height_m: float = 1.05,
+                          texture_px: int = 3584) -> Terrain:
+    """FPV racing airfield: mowed grass stadium infield, tabletop berm, rolling CC0 hills."""
+    rng = np.random.default_rng(seed)
+    n = 257
+    axis = np.linspace(-half_m, half_m, n)
+    xx, yy = np.meshgrid(axis, axis)
+    ell_r = np.hypot(xx / arena_rx, yy / arena_ry)
+    rise = np.clip((ell_r - 1.35) / ((half_m / arena_rx) - 1.35), 0.0, 1.0) ** 1.45
+    hills = 0.58 * _noise(rng, n, 6) + 0.28 * _noise(rng, n, 15) + 0.14 * _noise(rng, n, 33)
+    h_m = hill_m * rise * np.clip(hills * 1.45 - 0.20, 0.0, 1.0)
+    # Smooth tabletop berm under the elevated racing gate
+    d_berm = np.hypot((xx - berm_xy[0]) / 5.2, (yy - berm_xy[1]) / 4.4)
+    h_m += berm_height_m * np.exp(-(d_berm ** 2.4))
+    # Gentle natural micro-undulation outside the tarmac
+    h_m += 0.10 * (_noise(rng, n, 26) - 0.5) * np.clip((ell_r - 0.85) * 1.5, 0.0, 1.0)
+    h_m = gaussian_filter(np.maximum(h_m, 0.0), sigma=0.85) + 0.05
+    heights = np.clip(h_m / hill_m, 0.0, 1.0)
+
+    px = texture_px
+    grass = _tile_cc0_or_fallback(rng, "aerial_grass_rock", px, 34, 9,
+                                  (60, 98, 44), (96, 124, 54), tint=(0.78, 0.98, 0.76))
+    rock_tex = _tile_cc0_or_fallback(rng, "aerial_rocks_02", px, 24, 6,
+                                     (118, 114, 106), (146, 140, 130), tint=(0.94, 0.94, 0.96))
+    dirt_tex = _tile_cc0_or_fallback(rng, "coast_sand_rocks_02", px, 28, 7,
+                                     (142, 122, 94), (164, 144, 112), tint=(0.92, 0.88, 0.80))
+
+    # Mowed motorsport / airfield diagonal stripes inside the stadium arena
+    ax_px = np.linspace(-half_m, half_m, px, dtype=np.float32)
+    x_img, y_img = np.meshgrid(ax_px, ax_px[::-1])
+    in_arena = np.clip(1.30 - np.hypot(x_img / arena_rx, y_img / arena_ry), 0.0, 1.0)
+    stripe_phase = np.sin((x_img * 0.78 + y_img * 0.62) * (math.pi / 4.2))
+    mow = 1.0 + 0.075 * np.tanh(3.2 * stripe_phase) * in_arena
+    canvas = grass * mow[..., None]
+
+    # Blend rocky outcrops onto steeper outer hills
+    slope = _slope_map(heights, half_m, hill_m, px)[..., None]
+    w_rock = np.clip((slope - 0.30) * 2.2, 0.0, 0.88)
+    canvas = canvas * (1.0 - w_rock) + rock_tex * w_rock
+
+    # Gravel/dirt service shoulder near the paddock (-5..-22, -16..-28)
+    d_pad = np.maximum(np.abs(x_img - 0.0) - 16.0, np.abs(y_img - (-18.5)) - 4.2)
+    w_dirt = np.clip(1.0 - d_pad / 3.0, 0.0, 0.65)[..., None]
+    canvas = canvas * (1.0 - w_dirt) + dirt_tex * w_dirt
+
+    out = io.BytesIO()
+    Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8)).save(out, format="PNG")
+    return Terrain(half_m, hill_m, heights, out.getvalue())
+
+
+def make_coastal_valley_terrain(seed: int = 23, half_m: float = 260.0, hill_m: float = 48.0,
+                                sea_level_m: float = 3.2, texture_px: int = 3584) -> Terrain:
+    """Smooth coastal headland ridge sweeping down to a sandy cove and turquoise bay.
+
+    No vertical spires and no horizontal elevation stripes: all material transitions
+    are driven by smooth 3D surface slope, curvature, and multi-scale CC0 textures.
+    """
+    rng = np.random.default_rng(seed)
+    n = 321
+    axis = np.linspace(-half_m, half_m, n)
+    xx, yy = np.meshgrid(axis, axis)
+
+    # Curved coastal bluff running along the (+x, +y) arc, opening onto a turquoise bay in (-x, -y).
+    coast_curve = 0.44 * xx + 0.72 * yy + 14.0 * np.sin(xx / 58.0) - 9.0 * np.cos(yy / 50.0) + 10.0
+    land_ramp = 6.2 * np.tanh(coast_curve / 34.0) + 7.2
+
+    # Sculpted coastal headland bench (~11..15 m) near the flight corridor, backed by
+    # sweeping 30..44 m coastal mountains beyond r > 75 m.
+    ridge_crest = 5.4 * np.exp(-(((xx - 26.0) / 38.0) ** 2 + ((yy - 18.0) / 30.0) ** 2))
+    west_bluff = 8.5 * np.exp(-(((xx + 66.0) / 46.0) ** 2 + ((yy - 56.0) / 40.0) ** 2))
+    east_peak = 18.0 * np.exp(-(((xx - 92.0) / 58.0) ** 2 + ((yy - 68.0) / 54.0) ** 2))
+    far_range = 26.0 * np.clip((np.hypot(xx, yy) - 82.0) / (half_m - 82.0), 0.0, 1.0) ** 1.30
+    far_range *= (0.45 + 0.55 * _noise(rng, n, 7)) * np.clip((coast_curve + 45.0) / 80.0, 0.08, 1.0)
+
+    organic = (3.4 * (_noise(rng, n, 9) - 0.46)
+               + 1.6 * (_noise(rng, n, 21) - 0.5)
+               + 0.6 * (_noise(rng, n, 47) - 0.5)) * np.clip((coast_curve + 18.0) / 55.0, 0.12, 1.0)
+
+    h_m = land_ramp + ridge_crest + west_bluff + east_peak + far_range + organic
+    # Sheltered sandy cove in (-26, -20) so sparkling coastal water sits directly under the low carve.
+    cove_bowl = 5.8 * np.exp(-(((xx + 26.0) / 42.0) ** 2 + ((yy + 20.0) / 36.0) ** 2))
+    h_m -= cove_bowl
+    h_m = gaussian_filter(np.clip(h_m, 0.40, hill_m - 0.5), sigma=1.6)
+    heights = np.clip(h_m / hill_m, 0.0, 1.0)
+
+    px = texture_px
+    grass = _tile_cc0_or_fallback(rng, "aerial_grass_rock", px, 30, 8,
+                                  (58, 96, 44), (96, 122, 54), tint=(0.78, 0.97, 0.76))
+    rock_tex = _tile_cc0_or_fallback(rng, "aerial_rocks_02", px, 26, 7,
+                                     (112, 109, 104), (144, 139, 132), tint=(0.92, 0.93, 0.96))
+    sand_tex = _tile_cc0_or_fallback(rng, "coast_sand_rocks_02", px, 28, 8,
+                                     (182, 166, 134), (204, 190, 158), tint=(1.02, 0.98, 0.92))
+
+    elev = _height_image(heights, hill_m, px)[..., None]
+    slope = _slope_map(heights, half_m, hill_m, px)[..., None]
+    patch_noise = (_noise(rng, px, 32)[..., None] - 0.5) * 0.18
+
+    # Natural slope-driven rock outcrops (no horizontal contour stripes!)
+    w_rock = np.clip((slope + patch_noise - 0.19) * 3.1, 0.0, 0.94)
+    land_rgb = grass * (1.0 - w_rock) + rock_tex * w_rock
+
+    # Sandy/pebbly shoreline transition within ~2.0 m above sea level on gentle slopes
+    shore_band = np.clip(1.0 - (elev - sea_level_m) / (2.1 + 1.4 * patch_noise), 0.0, 1.0)
+    shore_gentle = np.clip(1.35 - slope * 1.6, 0.15, 1.0)
+    w_sand = shore_band * shore_gentle
+    land_rgb = land_rgb * (1.0 - w_sand) + sand_tex * w_sand
+
+    # Shallow-to-deep coastal bathymetry below sea_level_m (seen through translucent water plane)
+    depth = np.clip(sea_level_m - elev, 0.0, 10.0)
+    shallow_rgb = sand_tex * 0.52 + np.array([26.0, 118.0, 128.0], np.float32) * 0.48
+    deep_rgb = np.array([12.0, 52.0, 82.0], np.float32)
+    sea_bed = shallow_rgb * np.exp(-depth * 0.42) + deep_rgb * (1.0 - np.exp(-depth * 0.42))
+    # Subtle white foam line right at the water's edge
+    foam = np.exp(-(((elev - (sea_level_m + 0.05)) / 0.22) ** 2)) * (0.55 + 0.45 * _noise(rng, px, 90)[..., None])
+    w_under = np.clip((sea_level_m + 0.12 - elev) / 0.35, 0.0, 1.0)
+    canvas = land_rgb * (1.0 - w_under) + sea_bed * w_under
+    canvas = canvas * (1.0 - 0.55 * foam) + np.array([238.0, 244.0, 248.0], np.float32) * (0.55 * foam)
+
+    # Subtle ridge hiking trail winding up the headland
+    img = Image.fromarray(np.clip(canvas, 0, 255).astype(np.uint8)).convert("RGBA")
+    scale = px / (2.0 * half_m)
+
+    def to_px(x, y):
+        return ((x + half_m) * scale, (half_m - y) * scale)
+
+    trail_layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(trail_layer)
+    pts = [(-15.0, 38.0), (12.0, 26.0), (36.0, 24.0), (68.0, 34.0), (118.0, 62.0)]
+    curve = []
+    for t in np.linspace(0.0, 1.0, 300):
+        q = np.array(pts, float)
+        while len(q) > 1:
+            q = (1.0 - t) * q[:-1] + t * q[1:]
+        curve.append(to_px(*q[0]))
+    d.line(curve, fill=(154, 134, 104, 170), width=max(2, int(1.9 * scale)), joint="curve")
+    img = Image.alpha_composite(img, trail_layer.filter(ImageFilter.GaussianBlur(1.1)))
+
+    out = io.BytesIO()
+    img.convert("RGB").save(out, format="PNG")
     return Terrain(half_m, hill_m, heights, out.getvalue())
 
 
@@ -143,11 +324,7 @@ def _value3(points: np.ndarray, lattice: np.ndarray) -> np.ndarray:
 
 
 def make_sky(seed: int = 5, size: int = 768, to_sun=(0.45, -0.35, 0.62)) -> dict[str, bytes]:
-    """Skybox faces with a graded blue, broken cloud and a soft glow round the sun.
-
-    The face layout (which way each image runs) is the one MuJoCo's Filament
-    renderer draws.
-    """
+    """Procedural fallback skybox faces with graded blue, broken cloud, and sun glow."""
     lattice = np.random.default_rng(seed).random((64, 64, 64))
     sun = np.asarray(to_sun, float) / np.linalg.norm(to_sun)
     u, v = np.meshgrid((np.arange(size) + 0.5) / size, (np.arange(size) + 0.5) / size)
@@ -161,7 +338,6 @@ def make_sky(seed: int = 5, size: int = 768, to_sun=(0.45, -0.35, 0.62)) -> dict
     for name, comps in faces.items():
         d = np.stack(comps, axis=-1)
         d /= np.linalg.norm(d, axis=-1, keepdims=True)
-        # The cameras look along or below the horizon, so the gradient starts under it.
         lifted = d[..., 2] + 0.14
         height = np.clip(lifted, 0.0, 1.0)[..., None]
         horizon, zenith = np.array([212, 232, 255]), np.array([72, 132, 228])
@@ -219,7 +395,7 @@ def blob(rng, radius: float, squash: float, roughness: float, levels: int = 2):
 def tuft(rng, height: float = 0.16, blades: int = 7):
     """(vertices, faces) of a clump of grass blades, two-sided."""
     verts, faces = [], []
-    for k in range(blades):
+    for _ in range(blades):
         a = rng.uniform(0, 2 * math.pi)
         root = rng.uniform(-0.05, 0.05, 2)
         lean = rng.uniform(0.25, 0.8) * height
@@ -236,7 +412,7 @@ def pine(rng, height: float, tiers: int = 6, sides: int = 11):
     """(vertices, faces) of a conifer crown: jagged cones stacked up the trunk."""
     verts, faces = [], []
     for k in range(tiers):
-        f = 6.0 * k / tiers                      # the crown's shape does not depend on the tier count
+        f = 6.0 * k / tiers
         z0 = height * (0.20 + 0.11 * f)
         z1 = min(height, z0 + height * (0.34 - 0.02 * f))
         radius = height * (0.25 - 0.031 * f)
@@ -266,18 +442,17 @@ def forest_assets(seed: int = 3):
     """Mesh assets and materials shared by every tree and rock in a scene."""
     rng = np.random.default_rng(seed)
     assets = [
-        '<material name="bark" rgba="0.20 0.13 0.08 1" specular="0.05" shininess="0.05"/>',
-        '<material name="pine_a" rgba="0.07 0.19 0.08 1" specular="0.05" shininess="0.05"/>',
-        '<material name="pine_b" rgba="0.11 0.24 0.09 1" specular="0.05" shininess="0.05"/>',
-        '<material name="leaf_a" rgba="0.17 0.30 0.07 1" specular="0.05" shininess="0.05"/>',
-        '<material name="leaf_b" rgba="0.30 0.33 0.08 1" specular="0.05" shininess="0.05"/>',
-        '<material name="rock" rgba="0.56 0.55 0.50 1" specular="0.1" shininess="0.1"/>',
+        '<material name="bark" rgba="0.22 0.15 0.09 1" specular="0.04" shininess="0.05" roughness="0.92"/>',
+        '<material name="pine_a" rgba="0.09 0.22 0.10 1" specular="0.06" shininess="0.06" roughness="0.86"/>',
+        '<material name="pine_b" rgba="0.13 0.27 0.11 1" specular="0.06" shininess="0.06" roughness="0.86"/>',
+        '<material name="leaf_a" rgba="0.18 0.32 0.09 1" specular="0.06" shininess="0.06" roughness="0.85"/>',
+        '<material name="leaf_b" rgba="0.29 0.35 0.10 1" specular="0.06" shininess="0.06" roughness="0.85"/>',
+        '<material name="rock" rgba="0.54 0.52 0.48 1" specular="0.10" shininess="0.10" roughness="0.88"/>',
     ]
     for i, h in enumerate((5.0, 6.5, 4.0)):
         assets.append(mesh_asset(f"pine{i}", *pine(rng, h)))
     for i in range(3):
         assets.append(mesh_asset(f"crown{i}", *blob(rng, 1.0, 0.85, 0.45)))
-    # A mesh geom cannot be resized, so each rock size is its own mesh.
     for i, radius in enumerate((0.16, 0.28, 0.5)):
         assets.append(mesh_asset(f"rock{i}", *blob(rng, radius, 0.55, 0.6, 1)))
     for i in range(3):
@@ -319,27 +494,38 @@ def rock(rng, x: float, y: float, z: float, kind: str = "rock") -> str:
 
 
 def scatter(terrain: Terrain, seed: int, keep_clear, count: int = 420, rocks: int = 90,
-            inner_m: float = 20.0, outer_m: float = 200.0) -> list[str]:
+            inner_m: float = 20.0, outer_m: float = 200.0,
+            min_elev_m: float | None = None, max_elev_m: float | None = None) -> list[str]:
     """Trees in clumps and some rocks, skipping places ``keep_clear(x, y)`` wants open."""
     rng = np.random.default_rng(seed)
     geoms: list[str] = []
     placed = 0
-    while placed < count:
+    attempts = 0
+    while placed < count and attempts < count * 30:
+        attempts += 1
         r = math.sqrt(rng.uniform(inner_m ** 2, outer_m ** 2))
         a = rng.uniform(0, 2 * math.pi)
         kind = "pine" if rng.random() < 0.6 else "leaf"
         cx, cy = r * math.cos(a), r * math.sin(a)
-        for _ in range(int(rng.integers(3, 11))):
-            x, y = cx + rng.normal(0, 4.0), cy + rng.normal(0, 4.0)
-            if keep_clear(x, y) or max(abs(x), abs(y)) > terrain.half_m - 3:
+        for _ in range(int(rng.integers(3, 10))):
+            x, y = cx + rng.normal(0, 4.2), cy + rng.normal(0, 4.2)
+            if keep_clear(x, y) or max(abs(x), abs(y)) > terrain.half_m - 4:
                 continue
-            geoms += tree(rng, x, y, terrain.height_at(x, y) - 0.15, kind)
+            z = terrain.height_at(x, y)
+            if (min_elev_m is not None and z < min_elev_m) or (max_elev_m is not None and z > max_elev_m):
+                continue
+            geoms += tree(rng, x, y, z - 0.15, kind)
             placed += 1
+            if placed >= count:
+                break
     for _ in range(rocks):
-        r = math.sqrt(rng.uniform(4.0, 80.0 ** 2))
+        r = math.sqrt(rng.uniform(4.0, min(110.0, outer_m) ** 2))
         a = rng.uniform(0, 2 * math.pi)
         x, y = r * math.cos(a), r * math.sin(a)
-        if keep_clear(x, y):
+        if keep_clear(x, y) or max(abs(x), abs(y)) > terrain.half_m - 4:
             continue
-        geoms.append(rock(rng, x, y, terrain.height_at(x, y)))
+        z = terrain.height_at(x, y)
+        if min_elev_m is not None and z < min_elev_m - 0.8:
+            continue
+        geoms.append(rock(rng, x, y, z))
     return geoms

@@ -1,0 +1,481 @@
+{
+  "schema_version": 1,
+  "name": "dc5",
+  "description": "5-inch Deadcat FPV quadrotor frame (split interlocking 5mm carbon arms, CNC gunmetal O4 Pro camera cage, burnt-orange TPU tail pod & skids, 2207 motors, 5.1\" tri-blade props, 6S 1300mAh LiPo).",
+  "frame_convention": "FLU (+X forward, +Y left, +Z up), metres, origin at composite CG",
+  "mesh_frame": "vehicle_cg_flu_m",
+  "mass_properties": {
+    "total_mass_kg": 0.652,
+    "inertia_kg_m2": [
+      0.002002,
+      0.001809,
+      0.003393
+    ],
+    "cg_m": [
+      0.0,
+      0.0,
+      0.0
+    ],
+    "cg_cad_mm": [
+      -4.491,
+      0.0,
+      27.942
+    ]
+  },
+  "rotors": [
+    {
+      "name": "rear_right",
+      "position_m": [
+        -0.07351,
+        -0.086,
+        0.00256
+      ],
+      "spin": "cw"
+    },
+    {
+      "name": "front_right",
+      "position_m": [
+        0.06849,
+        -0.112,
+        0.00256
+      ],
+      "spin": "ccw"
+    },
+    {
+      "name": "rear_left",
+      "position_m": [
+        -0.07351,
+        0.086,
+        0.00256
+      ],
+      "spin": "ccw"
+    },
+    {
+      "name": "front_left",
+      "position_m": [
+        0.06849,
+        0.112,
+        0.00256
+      ],
+      "spin": "cw"
+    }
+  ],
+  "prop": {
+    "diameter_m": 0.12954,
+    "blades": 3,
+    "root_pitch_deg": 32.0,
+    "tip_pitch_deg": 14.0
+  },
+  "camera": {
+    "name": "fpv",
+    "position_m": [
+      0.09649,
+      0.0,
+      -0.00844
+    ],
+    "uptilt_deg": 25.0,
+    "fov_h_deg": 132.0,
+    "fov_v_deg": 90.0
+  },
+  "bounding_box_m": {
+    "min": [
+      -0.13738,
+      -0.15082,
+      -0.03074
+    ],
+    "max": [
+      0.12386,
+      0.15082,
+      0.03841
+    ],
+    "size": [
+      0.26124,
+      0.30164,
+      0.06915
+    ]
+  },
+  "clearances": {
+    "diagonal_wheelbase_mm": 243.66,
+    "tip_gap_front_lat_mm": 94.46,
+    "tip_gap_rear_lat_mm": 42.46,
+    "tip_gap_front_rear_mm": 14.82,
+    "max_cg_to_tip_reach_mm": 196.05,
+    "fpv_props_in_view_points": 0,
+    "fpv_min_prop_horiz_angle_deg": 68.25
+  },
+  "parts": [
+    {
+      "name": "carbon_matte",
+      "body": "body",
+      "material": "carbon_matte",
+      "faces": 6868
+    },
+    {
+      "name": "copper_coil",
+      "body": "body",
+      "material": "copper_coil",
+      "faces": 496
+    },
+    {
+      "name": "gps_ceramic",
+      "body": "body",
+      "material": "gps_ceramic",
+      "faces": 92
+    },
+    {
+      "name": "gunmetal_cnc",
+      "body": "body",
+      "material": "gunmetal_cnc",
+      "faces": 2328
+    },
+    {
+      "name": "lens_glass",
+      "body": "body",
+      "material": "lens_glass",
+      "faces": 124
+    },
+    {
+      "name": "lipo_wrap",
+      "body": "body",
+      "material": "lipo_wrap",
+      "faces": 284
+    },
+    {
+      "name": "pcb_dark",
+      "body": "body",
+      "material": "pcb_dark",
+      "faces": 184
+    },
+    {
+      "name": "steel_hardware",
+      "body": "body",
+      "material": "steel_hardware",
+      "faces": 1572
+    },
+    {
+      "name": "strap_orange",
+      "body": "body",
+      "material": "strap_orange",
+      "faces": 384
+    },
+    {
+      "name": "tpu_dark",
+      "body": "body",
+      "material": "tpu_dark",
+      "faces": 608
+    },
+    {
+      "name": "tpu_orange",
+      "body": "body",
+      "material": "tpu_orange",
+      "faces": 4252
+    },
+    {
+      "name": "vtx_silver",
+      "body": "body",
+      "material": "vtx_silver",
+      "faces": 204
+    },
+    {
+      "name": "xt60_yellow",
+      "body": "body",
+      "material": "xt60_yellow",
+      "faces": 12
+    },
+    {
+      "name": "front_left_rotor_gunmetal_cnc",
+      "body": "front_left_rotor",
+      "material": "gunmetal_cnc",
+      "faces": 1340
+    },
+    {
+      "name": "front_left_rotor_prop_smoke",
+      "body": "front_left_rotor",
+      "material": "prop_smoke",
+      "faces": 592
+    },
+    {
+      "name": "front_left_rotor_prop_tip",
+      "body": "front_left_rotor",
+      "material": "prop_tip",
+      "faces": 310
+    },
+    {
+      "name": "front_left_rotor_rotor_disc",
+      "body": "front_left_rotor",
+      "material": "rotor_disc",
+      "faces": 96
+    },
+    {
+      "name": "front_left_rotor_tpu_orange",
+      "body": "front_left_rotor",
+      "material": "tpu_orange",
+      "faces": 184
+    },
+    {
+      "name": "front_right_rotor_gunmetal_cnc",
+      "body": "front_right_rotor",
+      "material": "gunmetal_cnc",
+      "faces": 1366
+    },
+    {
+      "name": "front_right_rotor_prop_smoke",
+      "body": "front_right_rotor",
+      "material": "prop_smoke",
+      "faces": 586
+    },
+    {
+      "name": "front_right_rotor_prop_tip",
+      "body": "front_right_rotor",
+      "material": "prop_tip",
+      "faces": 310
+    },
+    {
+      "name": "front_right_rotor_rotor_disc",
+      "body": "front_right_rotor",
+      "material": "rotor_disc",
+      "faces": 96
+    },
+    {
+      "name": "front_right_rotor_tpu_orange",
+      "body": "front_right_rotor",
+      "material": "tpu_orange",
+      "faces": 184
+    },
+    {
+      "name": "rear_left_rotor_gunmetal_cnc",
+      "body": "rear_left_rotor",
+      "material": "gunmetal_cnc",
+      "faces": 1384
+    },
+    {
+      "name": "rear_left_rotor_prop_smoke",
+      "body": "rear_left_rotor",
+      "material": "prop_smoke",
+      "faces": 586
+    },
+    {
+      "name": "rear_left_rotor_prop_tip",
+      "body": "rear_left_rotor",
+      "material": "prop_tip",
+      "faces": 318
+    },
+    {
+      "name": "rear_left_rotor_rotor_disc",
+      "body": "rear_left_rotor",
+      "material": "rotor_disc",
+      "faces": 96
+    },
+    {
+      "name": "rear_left_rotor_tpu_orange",
+      "body": "rear_left_rotor",
+      "material": "tpu_orange",
+      "faces": 184
+    },
+    {
+      "name": "rear_right_rotor_gunmetal_cnc",
+      "body": "rear_right_rotor",
+      "material": "gunmetal_cnc",
+      "faces": 1344
+    },
+    {
+      "name": "rear_right_rotor_prop_smoke",
+      "body": "rear_right_rotor",
+      "material": "prop_smoke",
+      "faces": 592
+    },
+    {
+      "name": "rear_right_rotor_prop_tip",
+      "body": "rear_right_rotor",
+      "material": "prop_tip",
+      "faces": 314
+    },
+    {
+      "name": "rear_right_rotor_rotor_disc",
+      "body": "rear_right_rotor",
+      "material": "rotor_disc",
+      "faces": 96
+    },
+    {
+      "name": "rear_right_rotor_tpu_orange",
+      "body": "rear_right_rotor",
+      "material": "tpu_orange",
+      "faces": 184
+    }
+  ],
+  "materials": {
+    "carbon_matte": {
+      "rgba": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "specular": 0.35,
+      "shininess": 0.35,
+      "texture": "carbon_twill"
+    },
+    "copper_coil": {
+      "rgba": [
+        0.78,
+        0.42,
+        0.2,
+        1.0
+      ],
+      "specular": 0.82,
+      "shininess": 0.8
+    },
+    "gps_ceramic": {
+      "rgba": [
+        0.72,
+        0.61,
+        0.42,
+        1.0
+      ],
+      "specular": 0.3,
+      "shininess": 0.3
+    },
+    "gunmetal_cnc": {
+      "rgba": [
+        0.29,
+        0.33,
+        0.39,
+        1.0
+      ],
+      "specular": 0.8,
+      "shininess": 0.8
+    },
+    "lens_glass": {
+      "rgba": [
+        0.04,
+        0.07,
+        0.14,
+        1.0
+      ],
+      "specular": 1.0,
+      "shininess": 1.0
+    },
+    "lipo_wrap": {
+      "rgba": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "specular": 0.35,
+      "shininess": 0.4,
+      "texture": "lipo_wrap"
+    },
+    "pcb_dark": {
+      "rgba": [
+        0.09,
+        0.13,
+        0.15,
+        1.0
+      ],
+      "specular": 0.3,
+      "shininess": 0.35
+    },
+    "prop_smoke": {
+      "rgba": [
+        0.16,
+        0.18,
+        0.22,
+        0.88
+      ],
+      "specular": 0.65,
+      "shininess": 0.7
+    },
+    "prop_tip": {
+      "rgba": [
+        0.98,
+        0.36,
+        0.1,
+        0.96
+      ],
+      "specular": 0.6,
+      "shininess": 0.65
+    },
+    "rotor_disc": {
+      "rgba": [
+        0.93,
+        0.38,
+        0.14,
+        0.11
+      ],
+      "specular": 0.05,
+      "shininess": 0.05
+    },
+    "steel_hardware": {
+      "rgba": [
+        0.62,
+        0.65,
+        0.69,
+        1.0
+      ],
+      "specular": 0.85,
+      "shininess": 0.85
+    },
+    "strap_orange": {
+      "rgba": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ],
+      "specular": 0.15,
+      "shininess": 0.15,
+      "texture": "strap_weave"
+    },
+    "tpu_dark": {
+      "rgba": [
+        0.13,
+        0.14,
+        0.17,
+        1.0
+      ],
+      "specular": 0.2,
+      "shininess": 0.2
+    },
+    "tpu_orange": {
+      "rgba": [
+        0.93,
+        0.33,
+        0.09,
+        1.0
+      ],
+      "specular": 0.28,
+      "shininess": 0.25
+    },
+    "vtx_silver": {
+      "rgba": [
+        0.34,
+        0.37,
+        0.41,
+        1.0
+      ],
+      "specular": 0.72,
+      "shininess": 0.7
+    },
+    "xt60_yellow": {
+      "rgba": [
+        0.9,
+        0.7,
+        0.09,
+        1.0
+      ],
+      "specular": 0.35,
+      "shininess": 0.35
+    }
+  },
+  "textures": [
+    "carbon_twill",
+    "lipo_wrap",
+    "strap_weave"
+  ],
+  "obj_bundle": {
+    "obj": "dc5_flu.obj",
+    "mtl": "dc5_flu.mtl"
+  },
+  "license": "Simulation meshes, textures, and manifest approved for AerialKit integration under the user's AerialKit license. Raw CAD sources (.sc/.step/printable STLs) remain private in /media/data/CAD/SC_Projects/Multirotors/dc5/."
+}

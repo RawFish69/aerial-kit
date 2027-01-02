@@ -11,20 +11,20 @@ controller flies the simulated vehicle, and the camera and props follow its
 state. [How to render them](examples/showcase/).
 
 <p align="center">
-  <img src="docs/showcase/twin_turn_loop.webp" alt="Grey and orange twin-motor flying wing banked in a turn over fields and conifers, seen from behind" width="100%">
+  <img src="docs/showcase/twin_turn_loop.webp" alt="Grey and orange 240 mm twin-pusher flying wing carving an S-turn over a coastal ridge and turquoise bay" width="100%">
 </p>
 
-*Twin-pusher flying wing (240 mm) holding a 34 m radius turn with L1/TECS guidance.*
+*240 mm twin-pusher flying wing carving a closed-loop coastal ridge-to-cove slalom under L1/TECS guidance.*
 
 <p align="center">
-  <img src="docs/showcase/forest_flight_loop.webp" alt="5-inch quadrotor following a dashed blue planned path between conifers" width="100%">
+  <img src="docs/showcase/quad_racing_loop.webp" alt="5-inch deadcat FPV quadrotor banking through air-race gates and slalom pylons along a dashed blue minimum-snap line" width="100%">
 </p>
 
-*5" quadrotor flying a planned trajectory: A\* finds the route, a minimum-snap trajectory smooths it (dashed blue) and the geometric SE(3) controller flies it.*
+*5" deadcat FPV quadrotor running a 5-gate and slalom circuit: A\* clears the posts and pylons, minimum-snap smooths the racing line (dashed blue), and the geometric SE(3) controller flies the lap.*
 
-The flying wing is drawn from its CAD design. Its mass, inertia, aerodynamic
-and thrust values (and the quadrotor's airframe defaults) are estimates, not
-measurements, so these flights do not predict how the real aircraft will fly.
+Both aircraft are drawn from their CAD designs. Their mass, inertia,
+aerodynamic and thrust values are estimates rather than measurements, so these
+flights do not predict how the real aircraft will fly.
 
 ### AerialKit 2.4GHz LoRa Transceiver
 

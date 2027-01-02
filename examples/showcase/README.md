@@ -1,78 +1,101 @@
 # MuJoCo showcase
 
-The pictures and clips in the root README. Each script simulates a flight under
-a closed-loop controller and then draws it: the render model is posed from the
-simulated joint states, and nothing moves a vehicle along an animation path.
+The flight clips in the root README. Each script simulates a closed-loop flight
+on a 6-DOF MuJoCo backend and renders it off-screen: the render model is posed
+directly from simulated joint states, and nothing animates a vehicle along a
+scripted spline.
 
 ```bash
 pip install -r examples/showcase/requirements.txt
 ```
 
+Download and prepare the curated CC0 environment assets (Poly Haven HDRI
+skyboxes, PBR track/terrain textures, and photogrammetry props) into
+gitignored `.local/assets/showcase/`:
+
+```bash
+python examples/showcase/fetch_assets.py
+python examples/showcase/fetch_assets.py --verify
+```
+
+Render the two flagship looping showcase clips (`docs/showcase/`):
+
 ```bash
 python examples/showcase/twin_turn.py
+python examples/showcase/quad_racing.py
 ```
 
-```bash
-python examples/showcase/single_climb.py
-```
+Additional showcase scenes (`single_climb.py`, `forest_flight.py`) use the same
+rendering pipeline:
 
-```bash
-python examples/showcase/forest_flight.py
-```
-
-Output goes to `docs/showcase/` (`--out DIR` puts it somewhere else,
-`--stills-only` skips the clips). Stills are 1920x1080 WebP; clips are looping
-animated WebP, 960x540, kept under 5 MB.
-
-| Script | Vehicle and controller | Output |
+| Script | Vehicle and closed-loop stack | Output |
 | --- | --- | --- |
-| `twin_turn.py` | 240 mm twin-pusher wing, L1/TECS, 34 m radius turn, chase camera | `twin_turn.webp`, `twin_turn_loop.webp` |
-| `single_climb.py` | 434 mm single-pusher wing, L1/TECS, climbing turn | `single_climb.webp` |
-| `forest_flight.py` | 5" quad, A* route, minimum-snap trajectory, geometric SE(3) control | `forest_flight.webp`, `forest_flight_loop.webp` |
+| `twin_turn.py` | 240 mm twin-pusher CAD wing (`--wing single` for 434 mm single wing), L1/TECS coastal ridge-to-cove S-carve with roll reversals | `twin_turn_loop.webp` (`--still` adds `twin_turn.webp`) |
+| `quad_racing.py` | 5" deadcat FPV quad (`dc5` CAD visual mesh, `fpv_quad_5in` physics), A* gate/slalom route, 3-lap periodic minimum-snap trajectory, geometric SE(3) control | `quad_racing_loop.webp` (`--still` adds `quad_racing.webp`) |
+| `single_climb.py` | 434 mm single-pusher wing, L1/TECS, climbing helix | `single_climb.webp` |
+| `forest_flight.py` | 5" quad, A* conifer route, minimum-snap trajectory, geometric SE(3) control | `forest_flight.webp`, `forest_flight_loop.webp` |
+
+Output goes to `docs/showcase/` (`--out DIR` writes elsewhere). Looping clips
+are 960x540 animated WebP kept under 4.6 MB for fast GitHub README loading;
+stills are 1920x1080 WebP.
+
+## Offline fallback
+
+Every scene renders deterministically without network access or
+`.local/assets/showcase/` (or when `SHOWCASE_OFFLINE=1` is set), falling back to
+procedural skybox cubemaps, multi-scale terrain textures, and barrier/boulder
+geometry so automated tests and offline machines always work.
 
 ## Renderer
 
 Rendering uses MuJoCo 4.2's Filament renderer, which draws off-screen through
-Vulkan and needs no display. Without it, the OpenGL renderer draws the same
-scenes with plainer lighting:
+Vulkan with 8192-resolution shadows, skybox cubemaps, and multi-layer PBR
+materials (`rgb`, `normal`, `orm`) without needing an X11/Wayland display.
+Without Vulkan, the classic OpenGL renderer draws the same scenes:
 
 ```bash
-SHOWCASE_RENDERER=classic MUJOCO_GL=egl python examples/showcase/twin_turn.py
+SHOWCASE_RENDERER=classic MUJOCO_GL=egl python examples/showcase/quad_racing.py
 ```
 
-Rendered on an Intel integrated GPU, each still takes about a minute and a clip
-two to three minutes. Pixels can differ slightly between GPUs and drivers.
+## Vehicle visual meshes
+
+- **5" Deadcat FPV Quadrotor (`assets/meshes/dc5/` and `quad_visual.py`):**
+  Resolved in order from an explicit override / `$QUAD_MESH_BUNDLE`, the
+  canonical in-repo `.msh` + `.png` bundle at `assets/meshes/dc5/`, or
+  `/media/data/CAD/SC_Projects/Multirotors/dc5/sim_export/` when present on the
+  workstation, with an automatic sculpted procedural fallback if no bundle is
+  found.
+- **Flying Wings (`assets/meshes/twin_1104/` and `assets/meshes/single_2205/`):**
+  Display meshes built from the wing CAD assemblies by
+  `scripts/wing_visual_meshes.py`, with hinged elevons and spinning pusher
+  propellers driven from the simulated MuJoCo joint positions.
 
 ## What the flights do and do not show
 
-They show the repository's dynamics, controllers, allocation and planner flying
-a simulated vehicle of the right shape. They do **not** predict how a real
-aircraft will fly. Neither wing has flown.
+They show the repository's dynamics, controllers, control allocation, trajectory
+generation, and path planner flying simulated vehicles of the right geometry.
+Mass, inertia, aerodynamic coefficients, and propulsion constants in
+`twin_1104.yaml`, `single_2205.yaml`, and `fpv_quad_5in.yaml` are design
+estimates rather than wind-tunnel or flight-test measurements, so these renders
+do **not** predict how a real aircraft will fly. Gates, pylons, and trees are
+obstacles for the planner and visual landmarks; the scripts abort if a flown
+path ever breaches rotor or terrain clearance.
 
-| | Twin 1104 wing (`twin_1104.yaml`) | Single 2205 wing (`single_2205.yaml`) |
-| --- | --- | --- |
-| Outline, hinge lines, motor positions | from the CAD design | from the CAD design |
-| Mass | 0.174 kg, design estimate, not weighed | 0.60 kg, placeholder: the real mass is unknown |
-| Inertia | estimate | estimate |
-| Balance point | the design's intended CG | estimate |
-| Aerodynamic coefficients | estimates, not fitted | estimates, not fitted |
-| Thrust, motor lag | estimates | estimates |
-| Propeller size | design (2.5") | assumed 5" |
+## CC0 external asset attribution
 
-The quad is the repository's `fpv_quad_5in` research airframe, whose values are
-also defaults rather than measurements. In `forest_flight.py` the trees are
-obstacles for the planner and scenery for the picture, not physics geometry; the
-script stops with an error if the flown path comes within a propeller's reach of
-a crown.
+`examples/showcase/fetch_assets.py` downloads the following public-domain assets
+into gitignored `.local/assets/showcase/` (all dedicated under
+[**CC0 1.0 Universal**](https://polyhaven.com/license) via Poly Haven):
 
-## Wing meshes
-
-`assets/meshes/twin_1104/` and `assets/meshes/single_2205/` are display meshes:
-assembled, simplified, with hidden surfaces removed, one file per part, with the
-elevons separate so they move. They are not printable and carry no internal
-structure; the rib layout on the twin is a picture painted on its skins. Motors,
-propellers and the camera lens are drawn from simple shapes by `wings.py`.
-
-`scripts/wing_visual_meshes.py` rebuilds them from the CAD sources, which are
-not part of this repository (it also needs `solidcraft-cli` and
-`fast-simplification`).
+| Asset ID | Category | Author(s) | License | Source |
+| --- | --- | --- | --- | --- |
+| `kloofendal_48d_partly_cloudy_puresky` | HDRI skybox (2K `.hdr` -> cubemap) | Greg Zaal, Jarod Guest | CC0 1.0 | https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky |
+| `qwantani_afternoon_puresky` | HDRI skybox (2K `.hdr` -> cubemap) | Greg Zaal, Jarod Guest | CC0 1.0 | https://polyhaven.com/a/qwantani_afternoon_puresky |
+| `kloppenheim_06_puresky` | HDRI skybox (2K `.hdr` -> cubemap) | Greg Zaal, Jarod Guest | CC0 1.0 | https://polyhaven.com/a/kloppenheim_06_puresky |
+| `asphalt_track` | PBR texture (`diff`, `nor_gl`, `arm`) | Dimitrios Savva | CC0 1.0 | https://polyhaven.com/a/asphalt_track |
+| `concrete_floor_worn_001` | PBR texture (`diff`, `nor_gl`, `arm`) | Dimitrios Savva, Rico Cilliers | CC0 1.0 | https://polyhaven.com/a/concrete_floor_worn_001 |
+| `aerial_grass_rock` | PBR terrain texture (`diff`, `nor_gl`, `arm`) | Rob Tuytel | CC0 1.0 | https://polyhaven.com/a/aerial_grass_rock |
+| `aerial_rocks_02` | PBR terrain texture (`diff`, `nor_gl`, `arm`) | Rob Tuytel | CC0 1.0 | https://polyhaven.com/a/aerial_rocks_02 |
+| `coast_sand_rocks_02` | PBR terrain texture (`diff`, `nor_gl`, `arm`) | Rob Tuytel | CC0 1.0 | https://polyhaven.com/a/coast_sand_rocks_02 |
+| `concrete_road_barrier` | Photogrammetry 3D model (1K glTF -> `.msh`) | Amal Kumar | CC0 1.0 | https://polyhaven.com/a/concrete_road_barrier |
+| `boulder_01` | Photogrammetry 3D model (1K glTF -> `.msh`) | Rico Cilliers | CC0 1.0 | https://polyhaven.com/a/boulder_01 |

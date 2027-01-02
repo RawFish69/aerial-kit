@@ -71,22 +71,65 @@ def _astar_2d(
     def to_world(i: int, j: int) -> np.ndarray:
         return np.array([i * res, j * res], dtype=float)
 
+    cyl_xy_list, cyl_r2_list = [], []
+    box_xy_list, box_hs_list = [], []
+    other_obs = []
+    for obs in obstacles:
+        if isinstance(obs, HeightFieldTerrain):
+            continue
+        elif isinstance(obs, CylinderObstacle):
+            z_mid = obs.center[2] + obs.height / 2.0
+            if obs.center[2] <= z_mid <= obs.center[2] + obs.height + inflation and obs.radius + inflation >= 0.0:
+                cyl_xy_list.append(obs.center[:2])
+                cyl_r2_list.append((obs.radius + inflation) ** 2)
+        elif isinstance(obs, BoxObstacle):
+            if obs.half_size[2] + inflation >= 0.0 and np.all(obs.half_size[:2] + inflation >= 0.0):
+                box_xy_list.append(obs.center[:2])
+                box_hs_list.append(obs.half_size[:2] + inflation)
+        else:
+            other_obs.append(obs)
+
+    cyl_xy = np.asarray(cyl_xy_list, dtype=float).reshape(-1, 2)
+    cyl_r2 = np.asarray(cyl_r2_list, dtype=float)
+    box_xy = np.asarray(box_xy_list, dtype=float).reshape(-1, 2)
+    box_hs = np.asarray(box_hs_list, dtype=float).reshape(-1, 2)
+
+    def points_in_collision(pts: np.ndarray) -> np.ndarray:
+        pts2 = np.atleast_2d(np.asarray(pts, dtype=float))[:, :2]
+        hit = np.zeros(len(pts2), dtype=bool)
+        if len(cyl_r2):
+            dx = pts2[:, 0:1] - cyl_xy[None, :, 0]
+            dy = pts2[:, 1:2] - cyl_xy[None, :, 1]
+            hit |= np.any(dx * dx + dy * dy <= cyl_r2[None, :], axis=1)
+        if len(box_xy):
+            rem = ~hit
+            if np.any(rem):
+                dxy = np.abs(pts2[rem, None, :] - box_xy[None, :, :])
+                hit[rem] = np.any(np.all(dxy <= box_hs[None, :, :], axis=2), axis=1)
+        if other_obs:
+            for idx in np.flatnonzero(~hit):
+                if is_point_in_collision(pts2[idx], other_obs, inflation=inflation):
+                    hit[idx] = True
+        return hit
+
+    def point_collides(p: np.ndarray) -> bool:
+        return bool(points_in_collision(np.asarray(p, dtype=float)[None, :2])[0])
+
     # Ensure start/goal are collision-free (adjust slightly if needed)
-    if is_point_in_collision(start_xy, obstacles, inflation=inflation):
+    if point_collides(start_xy):
         logger.warning(f"  Start position in collision, adjusting...")
-        # Try nearby positions
         for offset in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 1.0)]:
             test_pos = start_xy + np.array(offset, dtype=float)
-            if not is_point_in_collision(test_pos, obstacles, inflation=inflation):
+            if not point_collides(test_pos):
                 start_xy = test_pos
                 logger.info(f"  Adjusted start to: [{start_xy[0]:.2f}, {start_xy[1]:.2f}]")
                 break
 
-    if is_point_in_collision(goal_xy, obstacles, inflation=inflation):
+    if point_collides(goal_xy):
         logger.warning(f"  Goal position in collision, adjusting...")
         for offset in [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0), (1.0, 1.0)]:
             test_pos = goal_xy + np.array(offset, dtype=float)
-            if not is_point_in_collision(test_pos, obstacles, inflation=inflation):
+            if not point_collides(test_pos):
                 goal_xy = test_pos
                 logger.info(f"  Adjusted goal to: [{goal_xy[0]:.2f}, {goal_xy[1]:.2f}]")
                 break
@@ -94,22 +137,32 @@ def _astar_2d(
     start_node = to_grid(start_xy)
     goal_node = to_grid(goal_xy)
 
+    gx, gy = np.meshgrid(np.arange(nx, dtype=float) * res, np.arange(ny, dtype=float) * res, indexing="ij")
+    free_grid = ~points_in_collision(np.column_stack([gx.ravel(), gy.ravel()])).reshape(nx, ny)
+
+    check_res = min(0.3, float(res))
+
     def in_bounds(i: int, j: int) -> bool:
         return 0 <= i < nx and 0 <= j < ny
 
     def is_free(i: int, j: int) -> bool:
-        p = to_world(i, j)
-        return not is_point_in_collision(p, obstacles, inflation=inflation)
+        return bool(free_grid[i, j])
 
     def edge_free(p1: np.ndarray, p2: np.ndarray) -> bool:
         """Check if edge between two points is collision-free."""
-        check_res = min(0.3, float(res))
-        steps = max(2, int(np.ceil(np.linalg.norm(p2 - p1) / check_res)))
-        for s in np.linspace(0.0, 1.0, steps):
-            p = (1.0 - s) * p1 + s * p2
-            if is_point_in_collision(p, obstacles, inflation=inflation):
-                return False
-        return True
+        dist = math.hypot(float(p2[0] - p1[0]), float(p2[1] - p1[1]))
+        steps = max(2, int(math.ceil(dist / check_res)))
+        s = np.linspace(0.0, 1.0, steps)[:, None]
+        pts = (1.0 - s) * p1[None, :2] + s * p2[None, :2]
+        return not bool(np.any(points_in_collision(pts)))
+
+    diag_steps = max(2, int(math.ceil((math.sqrt(2.0) * res) / check_res)))
+    card_steps = max(2, int(math.ceil(res / check_res)))
+    free_diag_mid = None
+    if diag_steps == 3 and nx > 1 and ny > 1:
+        mx, my = np.meshgrid((np.arange(nx - 1, dtype=float) + 0.5) * res,
+                             (np.arange(ny - 1, dtype=float) + 0.5) * res, indexing="ij")
+        free_diag_mid = ~points_in_collision(np.column_stack([mx.ravel(), my.ravel()])).reshape(nx - 1, ny - 1)
 
     open_set: List[Tuple[float, Tuple[int, int]]] = []
     heapq.heappush(open_set, (0.0, start_node))
@@ -117,8 +170,7 @@ def _astar_2d(
     g_score: Dict[Tuple[int, int], float] = {start_node: 0.0}
 
     def heuristic(a: Tuple[int, int], b: Tuple[int, int]) -> float:
-        pa, pb = to_world(*a), to_world(*b)
-        return float(np.linalg.norm(pa - pb))
+        return math.hypot((a[0] - b[0]) * res, (a[1] - b[1]) * res)
 
     neighbors = [
         (1, 0),
@@ -157,7 +209,7 @@ def _astar_2d(
                     # Edge has collision, try intermediate point
                     edges_removed += 1
                     mid = (verified_path[-1] + world_path[i]) / 2.0
-                    if not is_point_in_collision(mid, obstacles, inflation=inflation):
+                    if not point_collides(mid):
                         verified_path.append(mid)
             if edges_removed > 0:
                 logger.warning(f"  Removed {edges_removed} edges with collisions, final path: {len(verified_path)} points")
@@ -172,22 +224,28 @@ def _astar_2d(
                 f"  A* progress: it={iterations}, open={len(open_set)}, closed={len(closed)}"
             )
 
+        ci, cj = current
+        g_cur = g_score[current]
         for di, dj in neighbors:
-            ni, nj = current[0] + di, current[1] + dj
-            if not in_bounds(ni, nj):
+            ni, nj = ci + di, cj + dj
+            if not (0 <= ni < nx and 0 <= nj < ny) or not free_grid[ni, nj]:
                 continue
-            if not is_free(ni, nj):
-                continue
-            # Check edge collision
-            p_current = to_world(*current)
-            p_neighbor = to_world(ni, nj)
-            if not edge_free(p_current, p_neighbor):
-                continue
-            tentative_g = g_score[current] + heuristic(current, (ni, nj))
+            # Check edge collision (endpoints are already verified free via free_grid)
+            if di == 0 or dj == 0:
+                if card_steps > 2 and not edge_free(to_world(ci, cj), to_world(ni, nj)):
+                    continue
+            else:
+                if free_diag_mid is not None:
+                    if not free_diag_mid[min(ci, ni), min(cj, nj)]:
+                        continue
+                elif diag_steps > 2 and not edge_free(to_world(ci, cj), to_world(ni, nj)):
+                    continue
+            step_cost = res if (di == 0 or dj == 0) else 1.4142135623730951 * res
+            tentative_g = g_cur + step_cost
             if tentative_g < g_score.get((ni, nj), float("inf")):
                 came_from[(ni, nj)] = current
                 g_score[(ni, nj)] = tentative_g
-                f = tentative_g + heuristic((ni, nj), goal_node)
+                f = tentative_g + math.hypot((ni - goal_node[0]) * res, (nj - goal_node[1]) * res)
                 heapq.heappush(open_set, (f, (ni, nj)))
 
     # Fallback: no path found
