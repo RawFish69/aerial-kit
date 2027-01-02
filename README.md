@@ -4,36 +4,7 @@
 
 ## Demo
 
-### Custom 2.4 GHz LoRa / ELRS radio hardware
-
-The Aerial Kit 2.4 GHz USB transceiver is a fabricated
-**ESP32-S3-MINI-1U + SX1280 + RFX2401C** four-layer board. Its paired firmware
-includes an RF-off hardware diagnostic and a dual-role ExpressLRS image: one
-file holds TX and RX, and a switch picks the role at reset. It is built from a
-pinned upstream revision.
-
-<p align="center">
-  <img src="hardware/overlays/elrs-usb-tx/rev-a3/previews/ak-tx-1200.png" alt="Fabricated Aerial Kit ELRS USB TX Rev A3 boards" width="82%">
-</p>
-
-Fabricated Rev A3 boards: ESP32-S3 module and USB-C side, alongside the
-SX1280/RFX2401C RF and control side.
-
-<table>
-  <tr>
-    <td width="50%" align="center"><img src="hardware/overlays/elrs-usb-tx/rev-a3/previews/ak-pcb-front-720.png" alt="Aerial Kit ELRS USB TX Rev A3 PCB front"></td>
-    <td width="50%" align="center"><img src="hardware/overlays/elrs-usb-tx/rev-a3/previews/ak-pcb-back-720.png" alt="Aerial Kit ELRS USB TX Rev A3 PCB back"></td>
-  </tr>
-  <tr>
-    <td valign="top"><em>Rev A3 front: USB-C, ESP32-S3 module, role select, boot control and breakout pads.</em></td>
-    <td valign="top"><em>Rev A3 back: SX1280 transceiver, RFX2401C front end, RF matching network and U.FL output.</em></td>
-  </tr>
-</table>
-
-[Hardware sources and pinout](hardware/overlays/elrs-usb-tx/rev-a3/) ·
-[Diagnostic and dual-role ExpressLRS firmware](firmware/elrs-usb-tx-rev-a3/)
-
-### MuJoCo simulation
+### MuJoCo flight simulation
 
 Each of these is a closed-loop flight in MuJoCo, drawn off-screen: the
 controller flies the simulated vehicle, and the camera and props follow its
@@ -46,32 +17,44 @@ state. [How to render them](examples/showcase/).
 *Twin-pusher flying wing (240 mm) holding a 34 m radius turn with L1/TECS guidance.*
 
 <p align="center">
-  <img src="docs/showcase/single_climb.webp" alt="Single-motor flying wing banked in a climbing turn, a dashed orange line marking the path it has flown" width="100%">
-</p>
-
-*Single-motor wing (434 mm) in a climbing turn; the dashed line is the path it has flown.*
-
-<p align="center">
   <img src="docs/showcase/forest_flight_loop.webp" alt="5-inch quadrotor following a dashed blue planned path between conifers" width="100%">
 </p>
 
-*5" quad through a forest: A\* finds the route, a minimum-snap trajectory smooths
-it (dashed blue) and the geometric SE(3) controller flies it.*
+*5" quadrotor flying a planned trajectory: A\* finds the route, a minimum-snap trajectory smooths it (dashed blue) and the geometric SE(3) controller flies it.*
+
+The flying wing is drawn from its CAD design. Its mass, inertia, aerodynamic
+and thrust values (and the quadrotor's airframe defaults) are estimates, not
+measurements, so these flights do not predict how the real aircraft will fly.
+
+### AerialKit 2.4GHz LoRa Transceiver
+
+The AerialKit 2.4GHz LoRa Transceiver is a fabricated
+**ESP32-S3-MINI-1U + SX1280 + RFX2401C** four-layer USB board. It runs
+**ExpressLRS** today — with an RF-off hardware diagnostic and a dual-role image
+where one file holds both TX and RX and a switch picks the role at reset — and
+is built to support **AerialKit protocols** as well.
+
+<p align="center">
+  <img src="hardware/overlays/elrs-usb-tx/rev-a3/previews/ak-tx-1200.png" alt="Fabricated AerialKit 2.4GHz LoRa Transceiver boards" width="82%">
+</p>
+
+Fabricated transceiver boards: ESP32-S3 module and USB-C side, alongside the
+SX1280/RFX2401C RF and control side.
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/showcase/forest_flight.webp" alt="Still of the quadrotor in the forest: flown path in orange behind it, planned path in blue ahead" width="100%"></td>
-    <td width="50%"><img src="docs/showcase/twin_turn.webp" alt="Still of the twin-motor wing in its turn" width="100%"></td>
+    <td width="50%" align="center"><img src="hardware/overlays/elrs-usb-tx/rev-a3/previews/ak-pcb-front-720.png" alt="AerialKit 2.4GHz LoRa Transceiver PCB front"></td>
+    <td width="50%" align="center"><img src="hardware/overlays/elrs-usb-tx/rev-a3/previews/ak-pcb-back-720.png" alt="AerialKit 2.4GHz LoRa Transceiver PCB back"></td>
   </tr>
   <tr>
-    <td valign="top"><em>Flown path in orange, the plan ahead in blue.</em></td>
-    <td valign="top"><em>The twin wing's ribs, elevons and pusher props.</em></td>
+    <td valign="top"><em>Front: USB-C, ESP32-S3 module, role select, boot control and breakout pads.</em></td>
+    <td valign="top"><em>Back: SX1280 transceiver, RFX2401C front end, RF matching network and U.FL output.</em></td>
   </tr>
 </table>
 
-The two wings are drawn from their CAD designs. Their mass, inertia,
-aerodynamic and thrust values are estimates, not measurements, so these flights
-do not predict how the real aircraft will fly.
+[Hardware sources and pinout](hardware/overlays/elrs-usb-tx/rev-a3/) ·
+[Dual-role ExpressLRS and diagnostic firmware](firmware/elrs-usb-tx-rev-a3/) ·
+[Native-USB bench guide](docs/RADIO-BENCH.md)
 
 ### Web configurator
 
@@ -109,9 +92,8 @@ attitude, barometric altitude, and GPS position.*
 - **Controller** - standalone Python and ROS 2 control: PID, LQR, MPC, constrained MPC and MPPI, plus L1/TECS for fixed wing. The [`uav_control`](ros2_ws/src/uav_control/README.md) ROS 2 package flies missions with the constrained MPC or MPPI.
 - **Planner** - straight, A*, RRT, RRT* and Dubins paths with shared terrain models.
 - **Simulator** - Python simulation without ROS, plus ROS 2 fast, Gazebo and MuJoCo backends: FPV, micro long-range, research hex/octo multirotors and twin/single-motor flying wings, flyable autonomously or by keyboard.
-- **AK Firmware** - our custom C flight controller, for the Feather F405 and ESP32 boards, with a portable control core and image checks.
-- **ELRS USB TX Rev A3** - custom ESP32-S3 + SX1280 + RFX2401C transceiver
-  hardware and pinned ExpressLRS firmware target.
+- **AK Firmware** - custom C flight controller with a portable control core, host SIL suite and image checks for STM32F405 (`FEATHER_F405`, `AERIALKIT_F405`), AT32F435 (`AERIALKIT_GHF435`) and ESP32 (`ESP32DEV`, `ESP32C3DEV`, `ESP32S3DEV`) targets; build- and check-verified with partial bench checks (`AERIALKIT_F405` clock/USB, `AERIALKIT_GHF435` receiver/GPS pins), not yet flown.
+- **AerialKit 2.4GHz LoRa Transceiver** - custom ESP32-S3 + SX1280 + RFX2401C USB transceiver running ExpressLRS today and built to support AerialKit protocols.
 - **Web configurator** - live attitude, diagnostics and parameter editing over USB or a local bridge; includes a demo board.
 
 The ROS-free control package is also on [PyPI](https://pypi.org/project/aerial-kit/): `pip install aerial-kit` or `pip install "aerial-kit[sim]"`.
@@ -120,12 +102,12 @@ The ROS-free control package is also on [PyPI](https://pypi.org/project/aerial-k
 
 | Platform | Integration | Guide |
 | --- | --- | --- |
-| **AK Firmware** | Custom flight-controller firmware + web configurator | [Guide](docs/flight-controller-firmware.md) |
+| **AK Firmware** | Custom C flight controller (`FEATHER_F405`, `AERIALKIT_F405`, `AERIALKIT_GHF435`, `ESP32*`) + web configurator | [Guide](docs/flight-controller-firmware.md) |
 | Betaflight | CRSF over ESP-NOW / UDP relay | [Guide](docs/HARDWARE.md) |
 | PX4 | MAVLink over USB / UART / telemetry radio | [Guide](ros2_ws/src/mavlink_bridge/README.md) |
 | ArduPilot | MAVLink through the same backend | [Guide](ros2_ws/src/mavlink_bridge/README.md) |
 | ESP32 radio links | ESP-NOW, ELRS, LoRa and GPS | [Guide](firmware/legacy/README.md) |
-| **Aerial Kit ELRS USB TX Rev A3** | Custom hardware, RF-off diagnostic, dual-role ELRS image and native-USB bench tools | [Firmware](firmware/elrs-usb-tx-rev-a3/README.md) · [Bench](docs/RADIO-BENCH.md) |
+| **AerialKit 2.4GHz LoRa Transceiver** | Custom hardware running dual-role ExpressLRS today (built for AerialKit protocols too), RF-off diagnostic and native-USB bench tools | [Hardware](hardware/overlays/elrs-usb-tx/rev-a3/) · [Firmware](firmware/elrs-usb-tx-rev-a3/README.md) · [Bench](docs/RADIO-BENCH.md) |
 | **Python protocol clients** | CRSF, Aerial Kit, MAVLink and gated-write MSP | [Protocol guide](docs/PROTOCOLS.md) |
 
 ## Start here

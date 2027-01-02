@@ -47,11 +47,18 @@ establish flight readiness or range.
 
 ## 1. Confirm the role switch by continuity
 
-1. Power the board down and disconnect USB and the host adapter.
-2. Check continuity from GPIO4 to ground and to 3.3 V in both switch positions.
-   Record which position is electrically low and high.
-3. Match the printed **TX** position to GPIO4 high and the printed **RX**
-   position to GPIO4 low. The printed labels are authoritative for this board.
+1. Power the board down and disconnect USB and the host adapter. Note that the
+   board silkscreen only prints `TX/RX` beside SW2 (no per-position `TX` or
+   `RX` mark); the separate `TX`/`RX` labels right of the module belong to
+   test pads `TP5` and `TP6`.
+2. Check continuity from GPIO4 (or R26 / SW2 middle terminal) to ground (`J5.2`)
+   in both switch positions. Record which position is open/high (through R26)
+   and which is shorted to ground (low).
+3. With the top side facing up and USB-C at the bottom, match the left position
+   (toward `TX/RX`) to GPIO4 high (**TX**) and the right position (toward
+   **BOOT**) to GPIO4 low (**RX**). Confirm by continuity and the boot LED
+   (TX: one blue pulse; RX: two green pulses) rather than relying on switch
+   markings.
 4. Label the verified positions before applying power.
 
 Expected result: exactly one application role agrees in each switch position.
@@ -290,8 +297,10 @@ roles; a J3 adapter is optional:
 
 Power off before changing SW2. GPIO4 is sampled at reset: high boots TX and low
 boots RX. The combined image does not need to be reflashed to change roles.
-The printed `TX`/`RX` labels are authoritative; verify the electrical position
-by continuity as a wiring check. CDC ignores the selected baud. The role shown after connection
+Because the silkscreen at SW2 only prints `TX/RX` (the separate `TX` and `RX`
+labels right of the module mark `TP5`/`TP6`), verify the switch position by
+continuity (left toward `TX/RX` = open/high = TX; right toward `BOOT` = GND = RX)
+and confirm with the boot LED. CDC ignores the selected baud. The role shown after connection
 comes from the module's CRSF device information and should agree with GPIO4.
 
 After **Connect radio** and **Allow changes**, open **Binding and Wi-Fi**. These

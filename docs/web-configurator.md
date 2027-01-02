@@ -12,7 +12,7 @@ No installation is needed for the hosted app. Choose **Demo board**, then **Expl
 
 For a physical board:
 
-1. Build and flash the correct [firmware profile](flight-controller-firmware.md). The public profiles are the Feather F405 and the ESP32 devkits; a profile does not establish that external sensors or wiring work.
+1. Build and flash the correct [firmware profile](flight-controller-firmware.md). The public profiles are Feather F405, `AERIALKIT_F405`, `AERIALKIT_GHF435` and the ESP32 devkits; a profile does not establish that external sensors or wiring work.
 2. Open the app in a desktop browser that supports Web Serial, such as Chrome or Edge, and plug in a USB data cable.
 3. Close other applications using the serial port. Select **USB serial**, click **Connect via USB**, and choose the board in the browser's permission dialog.
 4. Confirm the board identity. Inspect attitude and sensor readings before editing parameters.
