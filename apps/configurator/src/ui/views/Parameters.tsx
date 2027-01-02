@@ -95,7 +95,7 @@ export function ParametersView({
       </div>
 
       <div className="params-summary">
-        <span className="small muted">Showing {visible.length} of {rows.length} parameters</span>
+        <span className="small muted" role="status">Showing {visible.length} of {rows.length} parameters</span>
         {counts.staged > 0 && (
           <Button minimal small icon="undo" disabled={busy} onClick={() => {
             for (const row of rows) if (row.edited !== null) actions.revert(row.index);

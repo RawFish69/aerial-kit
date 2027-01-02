@@ -125,7 +125,7 @@ export function ArmedBanner({ live, permission }: { live: LiveView; permission: 
   // The reason is on hover only; the word and the colour are what a person at
   // the bench reads, and a refused write says why where it is refused.
   return (
-    <div className={`armed ${cls}`} title={permission.reason}>
+    <div className={`armed ${cls}`} role="status" aria-label={`${word}. ${permission.reason}`} title={permission.reason}>
       <Tag intent={intent} icon={live.armed === 'disarmed' ? 'tick-circle' : 'warning-sign'}>
         {word}
       </Tag>
@@ -1307,6 +1307,11 @@ export function ParametersPanel({
         </>
       }
     >
+      {!permission.allowed && (
+        <Notice intent="warning" role="status" className="write-lock-notice">
+          Writes are locked: {permission.reason}
+        </Notice>
+      )}
       <HTMLTable compact striped className="params">
         <colgroup>
           <col style={{ width: 192 }} />
@@ -1516,11 +1521,13 @@ function ParameterLine({
       ? `${fmt(low, meta.decimals)} … ${fmt(high, meta.decimals)}`
       : null;
 
+  const nameId = `param-name-${row.index}`;
+
   return (
     <Fragment>
       <tr className={staged ? 'edited' : undefined}>
         <td className="name">
-          <div className="name" title={row.name}>{row.name}</div>
+          <div id={nameId} className="name" title={row.name}>{row.name}</div>
         </td>
         <td className="notes">
           {note !== null && <div className="rownote">{note}</div>}
@@ -1558,8 +1565,12 @@ function ParameterLine({
               disabled={busy}
               onChange={(event) => actions.edit(row.index, event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter') actions.write(row.index);
-                if (event.key === 'Escape') actions.revert(row.index);
+                if (event.key === 'Enter' && staged && permission.allowed && !busy) {
+                  actions.write(row.index);
+                }
+                if (event.key === 'Escape' && staged && !busy) {
+                  actions.revert(row.index);
+                }
               }}
             />
           </div>
@@ -1575,6 +1586,7 @@ function ParameterLine({
             <>
               <Button
                 minimal small
+                aria-describedby={nameId}
                 onClick={() => actions.reread(row.index)}
                 disabled={busy}
                 title="Read it back from the board"
@@ -1589,6 +1601,7 @@ function ParameterLine({
                   which is what the column can afford. */}
               <Button
                 minimal small
+                aria-describedby={nameId}
                 onClick={() => actions.reset(row.index)}
                 disabled={busy || !permission.allowed || resetReason !== null}
                 title={
@@ -1605,6 +1618,7 @@ function ParameterLine({
           {staged && (
             <Button
               minimal small
+              aria-describedby={nameId}
               onClick={() => actions.revert(row.index)}
               disabled={busy}
               title="Discard what you typed"
@@ -1615,6 +1629,7 @@ function ParameterLine({
           {staged && (
             <Button
               small
+              aria-describedby={nameId}
               onClick={() => actions.write(row.index)}
               disabled={busy || !permission.allowed}
               title={permission.allowed ? undefined : permission.reason}

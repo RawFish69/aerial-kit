@@ -123,7 +123,15 @@ function DualRoleFlash(props: StepProps) {
 
   const pickImage = async (list: FileList | null) => {
     const f = list?.[0];
-    if (f !== undefined) setFile({ name: f.name, bytes: await readBytes(f) });
+    if (f === undefined) return;
+    setCheckError(null);
+    setPlan(null);
+    try {
+      setFile({ name: f.name, bytes: await readBytes(f) });
+    } catch (e) {
+      setFile(null);
+      setCheckError(`Could not read ${f.name}: ${errorText(e)}`);
+    }
   };
   const pickManifest = async (list: FileList | null) => {
     const f = list?.[0];
@@ -162,14 +170,16 @@ function DualRoleFlash(props: StepProps) {
         </dl>
         <details>
           <summary>Offsets and part hashes</summary>
-          <HTMLTable compact striped aria-label="Image layout" className="flash-layout">
-            <thead><tr><th scope="col">part</th><th scope="col">offset</th><th scope="col">size</th></tr></thead>
-            <tbody>
-              {manifest.partitions.map((p) => (
-                <tr key={p.name}><th scope="row">{p.name}</th><td><code>{hexOffset(p.offset)}</code></td><td>{bytesText(p.size)}</td></tr>
-              ))}
-            </tbody>
-          </HTMLTable>
+          <div className="flash-scroll" tabIndex={0} role="region" aria-label="Image layout">
+            <HTMLTable compact striped aria-label="Image layout" className="flash-layout">
+              <thead><tr><th scope="col">part</th><th scope="col">offset</th><th scope="col">size</th></tr></thead>
+              <tbody>
+                {manifest.partitions.map((p) => (
+                  <tr key={p.name}><th scope="row">{p.name}</th><td><code>{hexOffset(p.offset)}</code></td><td>{bytesText(p.size)}</td></tr>
+                ))}
+              </tbody>
+            </HTMLTable>
+          </div>
           <dl className="flash-facts">
             <dt>Bootloader</dt><dd><code>{manifest.bootloader.sha256}</code></dd>
             <dt>TX application</dt><dd><code>{manifest.applications.tx.sha256}</code></dd>
@@ -235,13 +245,20 @@ function DualRoleFlash(props: StepProps) {
 function BuildFilesFlash({ target, ...props }: StepProps & { target: FlashTarget }) {
   const { busy } = props;
   const [files, setFiles] = useState<ImageFile[]>([]);
+  const [readError, setReadError] = useState<string | null>(null);
   const plan = useMemo(() => (files.length > 0 ? planFlash(files) : null), [files]);
   const picks = useRef(0);
 
   const pick = async (list: FileList | null) => {
-    if (list === null) return;
+    if (list === null || list.length === 0) return;
     picks.current++;
-    setFiles(await Promise.all([...list].map(async (f) => ({ name: f.name, bytes: await readBytes(f) }))));
+    setReadError(null);
+    try {
+      setFiles(await Promise.all([...list].map(async (f) => ({ name: f.name, bytes: await readBytes(f) }))));
+    } catch (e) {
+      setFiles([]);
+      setReadError(`Could not read the selected image files: ${errorText(e)}`);
+    }
   };
 
   return (
@@ -261,6 +278,7 @@ function BuildFilesFlash({ target, ...props }: StepProps & { target: FlashTarget
         <FileInput fill disabled={busy} inputProps={{ multiple: true, accept: '.bin', 'aria-label': 'Image files' }}
           text={files.length > 0 ? files.map((f) => f.name).join(', ') : 'Choose the image files…'}
           onInputChange={(e) => void pick((e.target as HTMLInputElement).files)} />
+        {readError !== null && <Callout intent="danger" role="alert">{readError}</Callout>}
       </Panel>
       {plan !== null && (
         <WritePanel {...props} target={target} plan={plan} key={picks.current}
@@ -343,7 +361,7 @@ StepProps & {
       {children}
       {!refused && (
         <>
-          <div className="flash-scroll">
+          <div className="flash-scroll" tabIndex={0} role="region" aria-label="Flash plan">
             <HTMLTable compact striped aria-label="Flash plan">
               <thead><tr><th scope="col">file</th><th scope="col">offset</th><th scope="col">size</th></tr></thead>
               <tbody>
@@ -357,11 +375,21 @@ StepProps & {
         </>
       )}
       <Checkbox checked={acknowledged} disabled={busy || refused} label={acknowledge}
+        title={refused ? 'Resolve the file check errors above before acknowledging' : undefined}
         onChange={(e) => setAcknowledged(e.currentTarget.checked)} />
       {noSerial && (
-        <Callout intent="danger">This browser has no Web Serial. Chrome, Edge and Opera on a desktop have it.</Callout>
+        <Callout intent="danger" role="status">This browser has no Web Serial. Chrome, Edge and Opera on a desktop have it.</Callout>
       )}
       <Button intent="primary" icon="flash" disabled={refused || !acknowledged || busy || noSerial}
+        title={
+          refused
+            ? 'File check failed — fix the errors listed above before flashing'
+            : noSerial
+              ? 'Web Serial is not available in this browser'
+              : !acknowledged
+                ? 'Tick the acknowledgement box above before flashing'
+                : undefined
+        }
         loading={busy} onClick={() => void run()}>
         Flash {target.label}
       </Button>

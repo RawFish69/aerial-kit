@@ -163,6 +163,7 @@ describe('the armed banner', () => {
   it('gives the reason a write was allowed, not only the reason it was not', () => {
     const { container } = render(<ArmedBanner live={live()} permission={ALLOWED} />);
     expect(container.querySelector('.armed')?.getAttribute('title')).toMatch(/read 40 ms ago/);
+    expect(screen.getByRole('status')).toHaveAttribute('aria-label', `Disarmed. ${ALLOWED.reason}`);
   });
 });
 
@@ -179,15 +180,56 @@ describe('the parameter table', () => {
         actions={acts}
       />,
     );
+    // Visible lockout banner for touch/keyboard/bench operators, not hover-only.
+    expect(screen.getByRole('status')).toHaveTextContent(`Writes are locked: ${ARMED.reason}`);
     // Send is refused for a staged row while armed, and the refusal is on the
     // button itself so it is found by hovering as well as by reading around.
-    expect(screen.getByRole('button', { name: 'Send' })).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Send' })).toHaveAttribute('title', ARMED.reason);
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send).toBeDisabled();
+    expect(send).toHaveAttribute('title', ARMED.reason);
+    expect(send).toHaveAccessibleDescription('roll_kp');
     expect(screen.getByRole('button', { name: /Send all staged/ })).toBeDisabled();
 
-    // Clicking it anyway must not reach the session.
-    await userEvent.click(screen.getByRole('button', { name: 'Send' }));
+    // Clicking it or pressing Enter in the field must not reach the session.
+    await userEvent.click(send);
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'roll_kp, new value' }), { key: 'Enter' });
     expect(acts.write).not.toHaveBeenCalled();
+
+    // Escape still discards the staged edit even while locked.
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'roll_kp, new value' }), { key: 'Escape' });
+    expect(acts.revert).toHaveBeenCalledWith(0);
+  });
+
+  it('ignores Enter and Escape on a clean row, and sends on Enter when staged and allowed', () => {
+    const acts = actions();
+    const { rerender } = render(
+      <ParametersPanel
+        rows={[row({ edited: null })]}
+        permission={ALLOWED}
+        unsaved={0}
+        busy={false}
+        resetReason={null}
+        actions={acts}
+      />,
+    );
+    const input = screen.getByRole('textbox', { name: 'roll_kp, new value' });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(acts.write).not.toHaveBeenCalled();
+    expect(acts.revert).not.toHaveBeenCalled();
+
+    rerender(
+      <ParametersPanel
+        rows={[row({ edited: '0.500' })]}
+        permission={ALLOWED}
+        unsaved={0}
+        busy={false}
+        resetReason={null}
+        actions={acts}
+      />,
+    );
+    fireEvent.keyDown(screen.getByRole('textbox', { name: 'roll_kp, new value' }), { key: 'Enter' });
+    expect(acts.write).toHaveBeenCalledWith(0);
   });
 
   it('allows a write when the gate is open', async () => {

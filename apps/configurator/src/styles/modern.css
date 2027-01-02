@@ -455,11 +455,14 @@
 [data-theme~='modern'] .bp5-html-table.params tr.edited td,
 [data-theme~='modern'] .bp5-html-table.params tr.detail td { background: var(--accent-soft); color: var(--on-accent-soft); }
 [data-theme~='modern'] .bp5-html-table.params :is(tr.edited, tr.detail) :is(.range, .range .why, .help, .rownote) { color: var(--on-accent-soft); }
-[data-theme~='modern'] .bp5-html-table.params tr.edited td.name { box-shadow: inset 3px 0 var(--accent); }
+[data-theme~='modern'] .bp5-html-table.params tr.edited td.name,
+[data-theme~='modern'] .bp5-html-table.params tr.detail td:first-child { box-shadow: inset 3px 0 var(--accent); }
 /* The row's verbs must fit their column. */
 [data-theme~='modern'] .params td.actions { padding-inline: 4px; }
 [data-theme~='modern'] .params td.actions .bp5-button { padding-inline: 8px; }
-[data-theme~='modern'] .params .changed { color: var(--warn-ink); }
+[data-theme~='modern'] .bp5-html-table.params tr.edited td.actions .bp5-button.bp5-minimal:not(:disabled) { color: var(--on-accent-soft); }
+[data-theme~='modern'] .params .changed { color: var(--warn-ink); background: var(--warn-bg); border-radius: 4px; padding: 1px 5px; }
+[data-theme~='modern'] .flash-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius); }
 [data-theme~='modern'] .trace .fact .label,
 [data-theme~='modern'] .trace .why { color: inherit; }
 

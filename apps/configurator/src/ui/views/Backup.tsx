@@ -254,6 +254,32 @@ export function fileNameFor(snapshot: SessionSnapshot, nowIso: string): string {
   return `${product}-parameters-${nowIso.slice(0, 19).replace(/[:T]/g, '-')}.txt`;
 }
 
+/** Read a chosen file's text (FileReader where `Blob.text` is missing). */
+function readFileText(file: File): Promise<string> {
+  if (typeof file.text === 'function') return file.text();
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(reader.error ?? new Error(`could not read ${file.name}`));
+    reader.readAsText(file);
+  });
+}
+
+function looksLikeJson(fileName: string, text: string): boolean {
+  const trimmed = text.trimStart();
+  if (trimmed === '') return false;
+  if (fileName.toLowerCase().endsWith('.json') && (trimmed.startsWith('{') || trimmed.startsWith('['))) {
+    return true;
+  }
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return false;
+  try {
+    const value = JSON.parse(trimmed);
+    return value !== null && typeof value === 'object';
+  } catch {
+    return /^[[{]\s*(?:"|\]|\})/.test(trimmed);
+  }
+}
+
 export function BackupView({
   snapshot,
   actions,
@@ -287,15 +313,42 @@ export function BackupView({
     setReport(null);
     setPicked(chosen.name);
     try {
-      setReport(stageRestore(snapshot, parseText(await chosen.text()), actions));
+      const text = await readFileText(chosen);
+      if (looksLikeJson(chosen.name, text)) {
+        setError(
+          `${chosen.name} looks like JSON. Backup uses the firmware's plain name=value text format instead of JSON. Nothing was staged.`,
+        );
+        return;
+      }
+      const parsed = parseText(text);
+      if (parsed.entries.length === 0 && parsed.malformed > 0) {
+        setError(
+          `${chosen.name} contains no valid name=value parameter lines (${parsed.malformed} malformed line${parsed.malformed === 1 ? '' : 's'} skipped). Nothing was staged.`,
+        );
+        return;
+      }
+      setReport(stageRestore(snapshot, parsed, actions));
     } catch (problem) {
       setError(`That file could not be read (${String(problem)}). Nothing was staged.`);
     }
   };
 
-  const omissions =
-    rows.filter((row) => row.boardValue === null).length +
-    rows.filter((row) => row.boardValue === MASK).length;
+  const maskedCount = rows.filter((row) => row.boardValue === MASK).length;
+  const unreadCount = rows.filter((row) => row.boardValue === null).length;
+  const omissions = maskedCount + unreadCount;
+  const hashMismatch =
+    report !== null &&
+    report.fileHash !== null &&
+    report.boardHash !== null &&
+    report.fileHash !== report.boardHash;
+  const reportNeedsWarning =
+    report !== null &&
+    (hashMismatch ||
+      report.unknown.length > 0 ||
+      report.masked.length > 0 ||
+      report.unread.length > 0 ||
+      report.malformed > 0 ||
+      (report.staged === 0 && report.same === 0));
 
   return (
     <div className="stack" style={{ marginTop: 0 }}>
@@ -318,18 +371,17 @@ export function BackupView({
         </div>
         {omissions > 0 && rows.length > 0 && (
           <p className="small muted" style={{ marginBottom: 0 }}>
-            {rows.filter((row) => row.boardValue === MASK).length > 0 && (
+            {maskedCount > 0 && (
               <>
-                {rows.filter((row) => row.boardValue === MASK).length} secret row
-                {rows.filter((row) => row.boardValue === MASK).length === 1 ? '' : 's'} will be left
+                {maskedCount} secret row{maskedCount === 1 ? '' : 's'} will be left
                 out, not written as the mask: the board sends <code>***</code> in place of a secret,
                 and a line saying <code>{'wifi_password=***'}</code> would set the password to three
                 asterisks if it were replayed. The console&rsquo;s saved record does carry the real
                 value; this file cannot, because the wire never carries it.{' '}
               </>
             )}
-            {rows.filter((row) => row.boardValue === null).length > 0 &&
-              `${rows.filter((row) => row.boardValue === null).length} row(s) the board has not sent a value for will also be left out.`}
+            {unreadCount > 0 &&
+              `${unreadCount} row(s) the board has not sent a value for will also be left out.`}
           </p>
         )}
       </Panel>
@@ -350,6 +402,7 @@ export function BackupView({
         <input
           ref={file}
           type="file"
+          aria-label="Backup parameter file"
           accept="text/plain,.txt,.cfg,.conf"
           hidden
           onChange={(event) => {
@@ -366,13 +419,19 @@ export function BackupView({
         )}
 
         {report !== null && (
-          <Notice intent="none" role="status">
+          <Notice intent={reportNeedsWarning ? 'warning' : 'none'} role="status">
             <p style={{ margin: 0 }}>
-              {report.staged} value{report.staged === 1 ? '' : 's'} staged from {picked}
-              {report.same > 0 && `, ${report.same} already matched the board`}. Nothing has been
-              sent.
+              {report.staged === 0 && report.same === 0 && report.unknown.length === 0 && report.masked.length === 0 && report.unread.length === 0 && report.malformed === 0
+                ? `${picked} contained no name=value parameter lines. Nothing was staged.`
+                : (
+                  <>
+                    {report.staged} value{report.staged === 1 ? '' : 's'} staged from {picked}
+                    {report.same > 0 && `, ${report.same} already matched the board`}. Nothing has been
+                    sent.
+                  </>
+                )}
             </p>
-            {report.fileHash !== null && report.boardHash !== null && report.fileHash !== report.boardHash && (
+            {hashMismatch && (
               <p style={{ margin: '6px 0 0' }}>
                 The file was written by a board whose configuration hash was{' '}
                 <code>{report.fileHash}</code>; this board&rsquo;s is <code>{report.boardHash}</code>.

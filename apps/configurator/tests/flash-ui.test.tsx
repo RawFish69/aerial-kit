@@ -132,4 +132,35 @@ describe('the dual-role image', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('GPIO4 high for TX');
     expect(screen.queryByRole('button', { name: /Flash the TX and RX image/ })).not.toBeInTheDocument();
   });
+
+  it('explains disabled controls, keeps tables keyboard-scrollable, and handles unreadable image files', async () => {
+    const user = userEvent.setup();
+    render(<FlashApp serialAvailable={false} />);
+    expect(screen.getByRole('region', { name: 'Image layout' })).toHaveAttribute('tabindex', '0');
+
+    const badRead = file('broken.bin', fixture().bytes);
+    Object.defineProperty(badRead, 'arrayBuffer', {
+      value: () => Promise.reject(new Error('disk removed')),
+    });
+    await user.upload(screen.getByLabelText('Dual-role image file'), badRead);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not read broken\.bin.*disk removed/i);
+
+    const f = fixture();
+    await user.upload(screen.getByLabelText('Manifest file'), manifestFile(f.manifest));
+    await user.upload(screen.getByLabelText('Dual-role image file'), file('x.bin', f.bytes));
+    await screen.findByText(/File verified/);
+    expect(screen.getByRole('region', { name: 'Flash plan' })).toHaveAttribute('tabindex', '0');
+    expect(screen.getAllByRole('status').some((el) => /no Web Serial/i.test(el.textContent ?? ''))).toBe(true);
+    expect(go()).toBeDisabled();
+    expect(go()).toHaveAttribute('title', expect.stringMatching(/Web Serial is not available/i));
+
+    // Also confirm unreadable files in the build-files mode show an alert.
+    await user.selectOptions(screen.getByLabelText('Firmware'), 'radio-tx');
+    const badBuildFile = file('firmware.bin', image(1000));
+    Object.defineProperty(badBuildFile, 'arrayBuffer', {
+      value: () => Promise.reject(new Error('read aborted')),
+    });
+    await user.upload(screen.getByLabelText('Image files'), [badBuildFile]);
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not read the selected image files.*read aborted/i);
+  });
 });

@@ -168,6 +168,8 @@ describe('configurator theme defaults', () => {
     expect(classicCss).toContain('.viewport .bp5-tag.bp5-intent-warning');
     expect(modernCss).toContain('table.grid tr.output-held td');
     expect(modernCss).toContain(':is(.preflight-lines, .preflight-count) code');
+    expect(modernCss).toContain('.bp5-html-table.params tr.edited td.actions .bp5-button.bp5-minimal:not(:disabled)');
+    expect(modernCss).toContain('.flash-scroll:focus-visible');
 
     // Wave 3 polish invariants: active/outlined buttons, disabled viewport buttons,
     // bordered Blackbox tables, callout links, bare inputs, .bad, and preflight FAIL line.
