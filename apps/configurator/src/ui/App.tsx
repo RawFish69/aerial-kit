@@ -21,7 +21,7 @@ import { MavWorkspace } from './mavlink';
 import { TabRail } from './TabRail';
 import { useAging, useMavAging, useSession } from './useSession';
 import { useMediaQuery } from './useMediaQuery';
-import { applyTheme, loadTheme, THEMES, type Theme } from './theme';
+import { applyTheme, isModernTheme, loadTheme, THEMES, type Theme } from './theme';
 import { Desktop, Notepad, Taskbar, TitleBar, useWindowDrag, type WindowState } from './xp';
 
 /**
@@ -93,8 +93,9 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
   const [aboutOpen, setAboutOpen] = useState(false);
   const compactBar = useMediaQuery('(max-width: 1279.98px)');
   const narrow = useMediaQuery('(max-width: 599.98px)');
-  /** Modern on a phone: the less used controls fold into one menu. */
-  const phone = narrow && theme === 'modern';
+  /** Modern (dark or light) on a phone: the less used controls fold into one menu. */
+  const modern = isModernTheme(theme);
+  const phone = narrow && modern;
   // A restored window can be moved by its title bar; maximised, it cannot.
   const move = useWindowDrag(win === 'restored');
   const openAbout = useCallback(() => setAboutOpen(true), []);
@@ -328,12 +329,12 @@ export function App({ simulation }: { readonly simulation?: Simulation } = {}) {
   };
   const windowTitle = `Aerial Kit Configurator${product !== null ? ` - ${product}` : ''}`;
   // Classic and OG share the window, the menus and the taskbar.
-  const classic = theme !== 'modern';
+  const classic = !modern;
   const links = LINKS;
 
   // Theme and links. Placed by width in the document, not with CSS order, so
   // the keyboard meets them where the eye does.
-  const utilities = theme === 'modern' && !phone && (
+  const utilities = modern && !phone && (
     <div className="top-utilities">
       <HTMLSelect
         className="theme-picker"

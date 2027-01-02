@@ -73,7 +73,7 @@ nothing from another server.
 | Layout | Compact (under 600 px): one column, tabs as a four-column grid. Medium (600–839 px): icon-and-label rail. Expanded (840 px and up): sidebar. Forms are one centred column. |
 | Navigation | Flight controller, Radio module and Flash firmware are a segmented switcher in the top bar. It locks during a write and while a radio is connected. On a phone the top row holds the board and its armed state, then Save to flash, Disconnect and a More menu (re-read, theme, links). |
 | Type | System font. 24 px page title, 17 px group title, 15 px body, 13 px secondary; nothing essential smaller. |
-| Colour | Named roles (surface, ink, accent, danger, warning, success), each fill with its own content colour. Light and dark follow the system. |
+| Colour | Named roles (surface, ink, accent, danger, warning, success), each fill with its own content colour. Dark Modern is the default, with Light, Classic and OG options. |
 | Spacing | 4 px grid; 8 px radius on controls, 12 px on groups; 44 px targets on touch screens. |
 | Buttons | Filled for the one main action, tonal for the rest, text for quiet ones; red and amber fills keep their meaning. |
 | Forms | Visible labels; parameters and settings are grouped rows with separators. |
