@@ -445,6 +445,44 @@ def test_min_snap_respects_the_waypoint_speed_and_holds():
     assert np.linalg.norm(log["v"][first_leg], axis=1).max() < 1.0 * 1.15
 
 
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"max_xy_speed_mps": float("nan")},
+        {"max_z_speed_mps": float("inf")},
+        {"cruise_speed_mps": float("nan")},
+        {"plan_dt": 0.0},
+        {"plan_dt": float("nan")},
+        {"max_accel_xy_mps2": 0.0},
+        {"max_accel_z_mps2": float("inf")},
+        {"approach_decel_mps2": 0.0},
+        {"settle_speed_mps": -0.1},
+        {"velocity_loop_tau_s": float("nan")},
+        {"min_snap_accel_mps2": float("inf")},
+        {"min_snap_jerk_mps3": float("nan")},
+        {"min_snap_slow_error_m": float("nan")},
+        {"q_pos": -1.0},
+        {"q_vel": float("nan")},
+        {"r_acc": 0.0},
+        {"r_delta": -0.5},
+        {"mppi_samples": 0},
+        {"mppi_samples": True},
+        {"mppi_temperature": 0.0},
+        {"mppi_noise_std": -0.1},
+        {"obstacle_margin_m": -0.1},
+        {"blocked_lookahead_m": float("inf")},
+        {"blocked_clearance_m": float("nan")},
+        {"stall_time_s": 0.0},
+        {"stall_progress_m": -0.2},
+        {"min_altitude_m": float("nan")},
+        {"min_altitude_m": True},
+    ],
+)
+def test_non_finite_or_out_of_range_config_is_rejected(kwargs):
+    with pytest.raises(ValueError):
+        TrackerConfig(**kwargs)
+
+
 def test_bad_min_snap_config_is_rejected():
     with pytest.raises(ValueError, match="reference"):
         TrackerConfig(reference="spline")

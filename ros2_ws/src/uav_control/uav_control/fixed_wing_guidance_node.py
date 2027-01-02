@@ -73,10 +73,13 @@ class FixedWingGuidanceNode(Node):
         self.sequence_id = 0
         self.waypoint_index = 0
         self.complete = False
+        self.default_cruise_airspeed_mps = float(
+            self.get_parameter('cruise_airspeed_mps').value
+        )
         self.cfg = {
             'controller': {
                 'l1_tecs': {
-                    'cruise_airspeed_mps': float(self.get_parameter('cruise_airspeed_mps').value),
+                    'cruise_airspeed_mps': self.default_cruise_airspeed_mps,
                     'l1_distance_m': float(self.get_parameter('l1_distance_m').value),
                     'max_bank_rad': float(self.get_parameter('max_bank_rad').value),
                     'trim_throttle_n': float(self.get_parameter('trim_throttle_n').value),
@@ -175,8 +178,11 @@ class FixedWingGuidanceNode(Node):
 
         wp = Waypoint(position=target)
         desired_speed = float(waypoint.desired_speed_mps)
-        if desired_speed > 0.0:
-            self.cfg['controller']['l1_tecs']['cruise_airspeed_mps'] = desired_speed
+        self.cfg['controller']['l1_tecs']['cruise_airspeed_mps'] = (
+            desired_speed
+            if math.isfinite(desired_speed) and desired_speed > 0.0
+            else self.default_cruise_airspeed_mps
+        )
         target_out = self.controller.compute(self.telemetry, wp, self.cfg)
         wrench = target_out.wrench
         if wrench is None:

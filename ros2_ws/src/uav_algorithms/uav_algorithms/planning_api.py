@@ -84,11 +84,19 @@ def validate_trajectory_segments(
     step_m: float = 0.5,
 ) -> tuple[bool, str]:
     """Validate every segment by dense point sampling against the obstacle list."""
+    ensure_repo_root_on_path()
     from sim_py.terrain_wrapper import is_point_in_collision  # type: ignore
 
     points = [np.asarray(p, dtype=float).reshape(3) for p in points_xyz]
     if not points:
         return False, 'empty path'
+    for i, p in enumerate(points):
+        if not np.all(np.isfinite(p)):
+            return False, f'waypoint {i} is non-finite'
+    if not (np.isfinite(inflation_m) and float(inflation_m) >= 0.0):
+        return False, 'inflation_m must be finite and non-negative'
+    if not (np.isfinite(step_m) and float(step_m) > 0.0):
+        return False, 'step_m must be finite and positive'
     if len(points) == 1:
         if is_point_in_collision(points[0], obstacles, inflation=float(inflation_m)):
             return False, 'single waypoint is in collision'

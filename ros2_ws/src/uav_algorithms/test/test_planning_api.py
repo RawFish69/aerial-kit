@@ -62,3 +62,40 @@ def test_everything_the_planner_server_imports_is_exported():
     for name in ("plan_trajectory_points_with_obstacles", "terrain_obstacles_from_markers",
                  "validate_trajectory_segments"):
         assert hasattr(uav_algorithms, name)
+
+
+def test_validate_trajectory_segments_rejects_non_finite_and_invalid_inputs(monkeypatch):
+    import uav_algorithms.planning_api as api
+
+    called = False
+
+    def spy_ensure_repo_root():
+        nonlocal called
+        called = True
+        return Path(__file__).resolve().parents[4]
+
+    monkeypatch.setattr(api, "ensure_repo_root_on_path", spy_ensure_repo_root)
+    ok, reason = api.validate_trajectory_segments([], [])
+    assert called
+    assert not ok and "empty" in reason
+
+    ok, reason = api.validate_trajectory_segments([[0.0, 0.0, 1.0], [float("nan"), 0.0, 1.0]], [])
+    assert not ok and "non-finite" in reason
+
+    ok, reason = api.validate_trajectory_segments([[0.0, 0.0, 1.0], [1.0, 0.0, 1.0]], [], inflation_m=-0.1)
+    assert not ok and "inflation_m" in reason
+
+    ok, reason = api.validate_trajectory_segments([[0.0, 0.0, 1.0], [1.0, 0.0, 1.0]], [], step_m=float("inf"))
+    assert not ok and "step_m" in reason
+
+
+def test_markers_handle_sphere_and_trailing_deleteall():
+    ball, = terrain_obstacles_from_markers([
+        marker(2, (1.0, 2.0, 3.0), (2.0, 4.0, 2.0)),
+    ])
+    np.testing.assert_allclose(ball.center, [1.0, 2.0, 3.0])
+    np.testing.assert_allclose(ball.size, [4.0, 4.0, 4.0])
+    assert terrain_obstacles_from_markers([
+        marker(2, (1.0, 2.0, 3.0), (2.0, 2.0, 2.0)),
+        marker(0, (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), action=3),
+    ]) == []

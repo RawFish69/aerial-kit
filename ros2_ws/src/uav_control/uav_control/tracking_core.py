@@ -128,23 +128,70 @@ class TrackerConfig:
     min_altitude_m: Optional[float] = None
 
     def __post_init__(self) -> None:
+        def _require_positive(name: str, value: float) -> None:
+            if isinstance(value, bool) or not (math.isfinite(value) and value > 0.0):
+                raise ValueError(f"{name} must be positive and finite, got {value!r}")
+
+        def _require_non_negative(name: str, value: float) -> None:
+            if isinstance(value, bool) or not (math.isfinite(value) and value >= 0.0):
+                raise ValueError(f"{name} must be non-negative and finite, got {value!r}")
+
         self.controller = str(self.controller).strip().lower()
         if self.controller not in CONTROLLERS:
             raise ValueError(f"controller must be one of {CONTROLLERS}, got {self.controller!r}")
-        if self.max_xy_speed_mps <= 0.0 or self.max_z_speed_mps <= 0.0:
+        _require_positive("plan_dt", self.plan_dt)
+        if self.max_xy_speed_mps <= 0.0 or self.max_z_speed_mps <= 0.0 or not (
+            math.isfinite(self.max_xy_speed_mps) and math.isfinite(self.max_z_speed_mps)
+        ):
             raise ValueError("speed limits must be positive")
-        if self.cruise_speed_mps <= 0.0:
+        if not (math.isfinite(self.cruise_speed_mps) and self.cruise_speed_mps > 0.0):
             raise ValueError("cruise speed must be positive")
         self.horizon = max(int(self.horizon), 2)
         self.reference = str(self.reference).strip().lower()
         if self.reference not in REFERENCES:
             raise ValueError(f"reference must be one of {REFERENCES}, got {self.reference!r}")
-        if self.min_snap_accel_mps2 <= 0.0 or self.min_snap_jerk_mps3 <= 0.0:
+        if not (
+            math.isfinite(self.min_snap_accel_mps2)
+            and math.isfinite(self.min_snap_jerk_mps3)
+            and self.min_snap_accel_mps2 > 0.0
+            and self.min_snap_jerk_mps3 > 0.0
+        ):
             raise ValueError("min_snap_accel_mps2 and min_snap_jerk_mps3 must be positive")
-        if not 0.0 < self.min_snap_slow_error_m < self.min_snap_stop_error_m:
+        if not (
+            math.isfinite(self.min_snap_slow_error_m)
+            and math.isfinite(self.min_snap_stop_error_m)
+            and 0.0 < self.min_snap_slow_error_m < self.min_snap_stop_error_m
+        ):
             raise ValueError("need 0 < min_snap_slow_error_m < min_snap_stop_error_m")
-        if self.velocity_loop_tau_s <= 0.0:
+        if not (math.isfinite(self.velocity_loop_tau_s) and self.velocity_loop_tau_s > 0.0):
             raise ValueError("velocity_loop_tau_s must be positive")
+        for name in (
+            "max_accel_xy_mps2",
+            "max_accel_z_mps2",
+            "approach_decel_mps2",
+            "r_acc",
+            "mppi_temperature",
+            "stall_time_s",
+        ):
+            _require_positive(name, getattr(self, name))
+        for name in (
+            "settle_speed_mps",
+            "q_pos",
+            "q_vel",
+            "r_delta",
+            "mppi_noise_std",
+            "obstacle_margin_m",
+            "blocked_lookahead_m",
+            "blocked_clearance_m",
+            "stall_progress_m",
+        ):
+            _require_non_negative(name, getattr(self, name))
+        if isinstance(self.mppi_samples, bool) or int(self.mppi_samples) < 1:
+            raise ValueError("mppi_samples must be >= 1")
+        if self.min_altitude_m is not None and (
+            isinstance(self.min_altitude_m, bool) or not math.isfinite(self.min_altitude_m)
+        ):
+            raise ValueError("min_altitude_m must be finite or None")
 
 
 @dataclass
