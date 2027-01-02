@@ -38,12 +38,12 @@ AK_LORA_CONST_NETS = {
 
 
 class AkLoraHostTests(unittest.TestCase):
-    def test_ak_lora_link_host_program(self) -> None:
+    def _run_native_test(self, source_name: str, binary_name: str) -> None:
         compiler = shutil.which("g++") or shutil.which("c++")
         if compiler is None:
             self.skipTest("no host C++ compiler")
         with tempfile.TemporaryDirectory() as temporary:
-            binary = Path(temporary) / "test_ak_lora_link"
+            binary = Path(temporary) / binary_name
             subprocess.run(
                 [
                     compiler,
@@ -53,7 +53,7 @@ class AkLoraHostTests(unittest.TestCase):
                     "-Werror",
                     "-I",
                     str(FW_ROOT / "ak-lora" / "include"),
-                    str(FW_ROOT / "tests" / "native_ak_lora" / "test_ak_lora_link.cpp"),
+                    str(FW_ROOT / "tests" / "native_ak_lora" / source_name),
                     "-o",
                     str(binary),
                 ],
@@ -62,6 +62,12 @@ class AkLoraHostTests(unittest.TestCase):
             result = subprocess.run([str(binary)], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("OK", result.stdout)
+
+    def test_ak_lora_link_host_program(self) -> None:
+        self._run_native_test("test_ak_lora_link.cpp", "test_ak_lora_link")
+
+    def test_ak_sx1280_drv_host_program(self) -> None:
+        self._run_native_test("test_ak_sx1280_drv.cpp", "test_ak_sx1280_drv")
 
     def test_ak_lora_rev_a3_pins_match_hardware_pin_map(self) -> None:
         net_pins: dict[str, int] = {}
