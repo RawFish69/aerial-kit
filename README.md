@@ -1,4 +1,9 @@
-# <img src="apps/configurator/public/brand/aerialkit-rotor-a.svg" alt="" width="44"> Aerial Kit
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="apps/configurator/public/brand/aerial-kit-logo-dark.svg">
+    <img src="apps/configurator/public/brand/aerial-kit-logo.svg" alt="Aerial Kit" width="560">
+  </picture>
+</h1>
 
 **UAS Controller, Planner, Simulator, Firmware & Configurator** - an open-source stack for aerial robots, from planning a path in simulation to configuring the flight controller.
 

@@ -19,10 +19,12 @@ export interface Links {
   readonly contact: string;
 }
 
-const LOGO = `${import.meta.env.BASE_URL}brand/aerialkit-rotor-a.svg`;
+const LOGO = `${import.meta.env.BASE_URL}brand/aerial-kit-icon.svg`;
+/** Heavier drawing with solid rotors, for sizes where the rings would blur. */
+const LOGO_SMALL = `${import.meta.env.BASE_URL}brand/aerial-kit-icon-small.svg`;
 
 function Logo({ size }: { size: number }) {
-  return <img className="xp-logo" src={LOGO} width={size} height={size} alt="" aria-hidden="true" />;
+  return <img className="xp-logo" src={size <= 20 ? LOGO_SMALL : LOGO} width={size} height={size} alt="" aria-hidden="true" />;
 }
 
 /**

@@ -1,5 +1,5 @@
 # Aerial Kit logo
 
-The selected original 01 Rotor A symbol is [aerialkit-rotor-a.svg](aerialkit-rotor-a.svg). This is the canonical asset used by the configurator header, favicon and repository README.
+The symbol is a rocket-style drone with wings and four rotors. `aerial-kit-icon.svg` is the app icon used in the configurator header, `aerial-kit-icon-small.svg` is the version for 20 px and below and the favicon, and `aerial-kit-logo.svg` is the symbol with the name, used in the repository README. Files ending in `-dark` are for dark backgrounds.
 
 The name is **Aerial Kit**, with a space. See the [brand guide](../../../../docs/branding.md).
