@@ -58,6 +58,17 @@ struct LinkStatsPayload
 
 constexpr size_t kLinkStatsPayloadBytes = 5u;
 
+constexpr size_t kBindPayloadBytes = 6u;
+constexpr uint8_t kBindFlagRequest = 0u;
+constexpr uint8_t kBindFlagAck = 1u;
+
+struct BindPayload
+{
+    uint32_t link_id;
+    uint8_t is_ack;
+    uint8_t hop_channels;
+};
+
 enum class LinkState : uint8_t
 {
     Searching = 0,
@@ -252,6 +263,44 @@ inline bool decode_link_stats(const uint8_t *in, size_t len,
     return true;
 }
 
+inline bool encode_bind_payload(const BindPayload &bind,
+                                uint8_t out[kBindPayloadBytes])
+{
+    if (out == nullptr || bind.link_id == 0u || bind.is_ack > 1u ||
+        bind.hop_channels == 0u)
+    {
+        return false;
+    }
+    out[0] = static_cast<uint8_t>(bind.link_id & 0xFFu);
+    out[1] = static_cast<uint8_t>((bind.link_id >> 8) & 0xFFu);
+    out[2] = static_cast<uint8_t>((bind.link_id >> 16) & 0xFFu);
+    out[3] = static_cast<uint8_t>((bind.link_id >> 24) & 0xFFu);
+    out[4] = bind.is_ack;
+    out[5] = bind.hop_channels;
+    return true;
+}
+
+inline bool decode_bind_payload(const uint8_t *in, size_t len,
+                                BindPayload &bind)
+{
+    if (in == nullptr || len != kBindPayloadBytes)
+    {
+        return false;
+    }
+    const uint32_t id = static_cast<uint32_t>(in[0]) |
+                        (static_cast<uint32_t>(in[1]) << 8) |
+                        (static_cast<uint32_t>(in[2]) << 16) |
+                        (static_cast<uint32_t>(in[3]) << 24);
+    if (id == 0u || in[4] > 1u || in[5] == 0u)
+    {
+        return false;
+    }
+    bind.link_id = id;
+    bind.is_ack = in[4];
+    bind.hop_channels = in[5];
+    return true;
+}
+
 // Reassembles segmented AKP frames (starting with AA 55) from AkpTunnel packets.
 class AkpTunnelReassembler
 {
@@ -342,6 +391,25 @@ public:
         {
             state_ = LinkState::RoleFault;
         }
+    }
+
+    uint32_t bound_link_id() const { return bound_link_id_; }
+
+    bool bind(uint32_t link_id)
+    {
+        if (state_ == LinkState::RoleFault || link_id == 0u)
+        {
+            return false;
+        }
+        bound_link_id_ = link_id;
+        state_ = LinkState::Searching;
+        ever_connected_ = false;
+        have_seq_ = false;
+        last_seq_ = 0u;
+        last_rx_ms_ = 0u;
+        window_mask_ = 0u;
+        window_count_ = 0u;
+        return true;
     }
 
     bool can_transmit() const
