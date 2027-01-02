@@ -464,7 +464,7 @@ export function ReceiverPanel({
       }
     >
       {rc.error !== null && (
-        <Notice intent="danger" style={{ marginBottom: 12 }}>
+        <Notice intent="danger" role="alert" style={{ marginBottom: 12 }}>
           {rc.error}
           {rc.failed > 1 && ` — ${rc.failed} readings in a row have failed.`}
         </Notice>
@@ -536,6 +536,7 @@ function RcReport({ state, age }: { state: RcState; age: number | null }) {
           <>
             <dt>failsafe</dt>
             <dd>
+              <Tag minimal intent="danger">Failsafe</Tag>{' '}
               <strong>the receiver says it has lost its transmitter</strong>
             </dd>
           </>
@@ -568,7 +569,7 @@ function RcReport({ state, age }: { state: RcState; age: number | null }) {
               <span>channel {index + 1}</span>
               <span className="n">{count}</span>
             </span>
-            <span className="rc-track">
+            <span className="rc-track" aria-hidden="true">
               <span
                 className="fill"
                 style={{ left: 0, width: `${Math.max(0, Math.min(100, (count / 2047) * 100))}%` }}
@@ -593,7 +594,7 @@ function RcReport({ state, age }: { state: RcState; age: number | null }) {
                     <span>{name}</span>
                     <span className="n">{(perMille / 1000).toFixed(3)}</span>
                   </span>
-                  <span className="rc-track">
+                  <span className="rc-track" aria-hidden="true">
                     <span className="centre" style={{ left: '50%' }} />
                     <span
                       className="fill"
@@ -624,6 +625,7 @@ function RcReport({ state, age }: { state: RcState; age: number | null }) {
       </dl>
 
       <h3 className="sub-head">Counters, since the board powered up</h3>
+      <div className="table-scroll" tabIndex={0} role="region" aria-label="Receiver counters">
       <HTMLTable compact striped className="data-table">
         <tbody>
           <tr>
@@ -669,6 +671,7 @@ function RcReport({ state, age }: { state: RcState; age: number | null }) {
           </tr>
         </tbody>
       </HTMLTable>
+      </div>
       <p className="small muted" style={{ marginTop: 10 }}>Stick centring: run <span className="mono">calibrate rc</span> on the board console.</p>
     </>
   );

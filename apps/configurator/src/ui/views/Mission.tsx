@@ -125,7 +125,7 @@ export function MissionView({
       ) : (
         <>
           {mission.error !== null && (
-            <Notice intent="danger" style={{ marginBottom: 12 }}>
+            <Notice intent="danger" role="alert" style={{ marginBottom: 12 }}>
               {mission.error}
             </Notice>
           )}
@@ -361,7 +361,7 @@ function WaypointPlot({
           return (
             <g key={slot.index} transform={`translate(${x(lon)} ${y(lat)})`}>
               <circle r={flying ? 8 : 5} className={flying ? 'wp flying' : 'wp'} />
-              <text className="wp-label" y={-10} textAnchor="middle">
+              <text className={flying ? 'wp-label flying' : 'wp-label'} y={-11} textAnchor="middle">
                 {slot.index + 1}
               </text>
             </g>

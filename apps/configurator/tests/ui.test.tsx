@@ -1813,7 +1813,7 @@ describe('the mission panel', () => {
 
   it('keeps a failed exchange from erasing what was last read', () => {
     const { container } = draw(reading(reply({ requested: true }), { error: 'the cable was pulled' }));
-    expect(screen.getByText('the cable was pulled')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('the cable was pulled');
     // The reading is still there. A mission requested before the cable was
     // pulled is still requested, and this app has no way to learn otherwise.
     expect(container.querySelectorAll('.mission-fact')).toHaveLength(2);

@@ -136,6 +136,16 @@ export function RadioApp({ serialAvailable, onConnectedChange }: {
     (p) => p.kind === 'command' && names.includes(p.name),
   );
 
+  const uidValidationError = (() => {
+    if (uidInput.trim() === '') return null;
+    try {
+      parseUid(uidInput);
+      return null;
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  })();
+
   const confirmed = async () => {
     if (session === null || confirmAction === null) return;
     const action = confirmAction;
@@ -370,10 +380,17 @@ export function RadioApp({ serialAvailable, onConnectedChange }: {
           <label htmlFor="binding-uid">Direct UID</label>
           <InputGroup id="binding-uid" value={uidInput} disabled={!allow || busy}
             onChange={(e) => setUidInput(e.currentTarget.value)}
+            aria-invalid={uidValidationError !== null}
+            aria-describedby={uidValidationError !== null ? 'binding-uid-error' : undefined}
             placeholder="AA:BB:CC:DD:EE:FF" fill />
         </div>
+        {uidValidationError !== null && (
+          <p id="binding-uid-error" className="small caution-text" role="alert" style={{ display: 'inline-block', marginBottom: 8 }}>
+            {uidValidationError}
+          </p>
+        )}
         <div className="radio-row binding-row">
-          <Button small disabled={!allow || busy || uidInput === ''} onClick={() => setConfirmAction('uid')}>
+          <Button small disabled={!allow || busy || uidInput.trim() === '' || uidValidationError !== null} onClick={() => setConfirmAction('uid')}>
             Set UID
           </Button>
           <span className="bp5-text-muted">Six hexadecimal bytes. There is no phrase stored to recover later.</span>
@@ -392,7 +409,7 @@ export function RadioApp({ serialAvailable, onConnectedChange }: {
           </span>
         </div>
         {confirmAction !== null && (
-          <Callout intent="danger" title={
+          <Callout intent="danger" role="alert" title={
             confirmAction === 'bind'
               ? 'Confirm bind request'
               : confirmAction === 'wifi' || confirmAction === 'rx-wifi'
@@ -445,7 +462,11 @@ export function RadioApp({ serialAvailable, onConnectedChange }: {
           </div>
         )}
         {!allow && <p className="bp5-text-muted">Read-only. Turn on “Allow changes” to set values or run Bind.</p>}
-        <div className="radio-menu">{top.map(row)}</div>
+        {!s?.loading && top.length === 0 ? (
+          <p className="muted">No settings reported by this module yet.</p>
+        ) : (
+          <div className="radio-menu">{top.map(row)}</div>
+        )}
       </Panel>
       <Panel title="Bench" note="bounded native-USB CRSF drive, capture and evidence">
         <Callout intent="primary">
@@ -457,12 +478,18 @@ export function RadioApp({ serialAvailable, onConnectedChange }: {
             <label>
               Stream rate
               <InputGroup type="number" value={String(benchHz)} min={1} max={500}
-                onChange={(e) => setBenchHz(Math.max(1, Math.min(500, Number(e.currentTarget.value))))} />
+                onChange={(e) => {
+                  const next = Number(e.currentTarget.value);
+                  if (Number.isFinite(next)) setBenchHz(Math.max(1, Math.min(500, next)));
+                }} />
             </label>
             <label>
               Duration seconds
               <InputGroup type="number" value={String(benchDriveSec)} min={1} max={300}
-                onChange={(e) => setBenchDriveSec(Math.max(1, Math.min(300, Number(e.currentTarget.value))))} />
+                onChange={(e) => {
+                  const next = Number(e.currentTarget.value);
+                  if (Number.isFinite(next)) setBenchDriveSec(Math.max(1, Math.min(300, next)));
+                }} />
             </label>
             <label>
               Pattern
@@ -504,7 +531,10 @@ export function RadioApp({ serialAvailable, onConnectedChange }: {
             <label>
               Capture seconds
               <InputGroup type="number" value={String(benchCaptureSec)} min={1} max={300}
-                onChange={(e) => setBenchCaptureSec(Math.max(1, Math.min(300, Number(e.currentTarget.value))))} />
+                onChange={(e) => {
+                  const next = Number(e.currentTarget.value);
+                  if (Number.isFinite(next)) setBenchCaptureSec(Math.max(1, Math.min(300, next)));
+                }} />
             </label>
             <Switch checked={benchInject} label="Inject representative attitude, battery, GPS and barometer telemetry"
               onChange={(e) => setBenchInject(e.currentTarget.checked)} />

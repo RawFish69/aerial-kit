@@ -279,7 +279,7 @@ export function BlackboxView({
           </Button>
         }
       >
-        <div className="row" style={{ gap: 8, marginBottom: 12 }}>
+        <div className="row" role="group" aria-label="Log source" style={{ gap: 8, marginBottom: 12 }}>
           {([LogSource.FAST, LogSource.LONG, LogSource.FLASH] as const).map((source) => (
             <Button
               key={source}
@@ -288,6 +288,7 @@ export function BlackboxView({
               // that lit the requested button would show a log that is not
               // selected — the one thing this panel exists to get right.
               active={log.source === source}
+              aria-pressed={log.source === source}
               outlined={log.wanted === source && log.source !== source}
               onClick={() => onSelect(source)}
               disabled={busy}
@@ -302,7 +303,7 @@ export function BlackboxView({
         </p>
 
         {log.error !== null && (
-          <Notice intent="danger" style={{ marginBottom: 12 }}>
+          <Notice intent="danger" role="alert" style={{ marginBottom: 12 }}>
             {log.error}
           </Notice>
         )}
@@ -348,6 +349,8 @@ export function BlackboxView({
             style={{ width: 110 }}
             placeholder={log.count === null ? 'the whole log' : String(log.count)}
             value={howMany}
+            aria-invalid={!askable}
+            aria-describedby={!askable ? 'log-how-many-hint' : undefined}
             onChange={(event) => setHowMany(event.target.value)}
             disabled={log.reading}
           />
@@ -375,6 +378,12 @@ export function BlackboxView({
           )}
         </div>
 
+        {!askable && (
+          <p id="log-how-many-hint" className="small caution-text" role="alert" style={{ display: 'inline-block', marginBottom: 8 }}>
+            Enter a positive record count (or leave blank to read the whole log).
+          </p>
+        )}
+
         <p className="muted small">
               {streamReason === null ? (
                 <>
@@ -389,7 +398,14 @@ export function BlackboxView({
 
         {log.reading && log.total !== null && (
           <>
-            <div className="meter" role="progressbar" aria-valuenow={log.done} aria-valuemin={0} aria-valuemax={log.total}>
+            <div
+              className="meter"
+              role="progressbar"
+              aria-label="Log read progress"
+              aria-valuenow={log.done}
+              aria-valuemin={0}
+              aria-valuemax={log.total}
+            >
               <div className="meter-fill" style={{ width: `${(log.done / Math.max(1, log.total)) * 100}%` }} />
             </div>
             <p className="small muted">
@@ -400,7 +416,7 @@ export function BlackboxView({
         )}
 
         {!log.reading && log.total !== null && (
-          <p className="small muted">
+          <p className="small muted" role="status">
             Last {streamed ? 'stream' : 'read'}: {log.done} of {log.total}{' '}
             {streamed ? 'pushed by the board' : 'asked for'}
             {log.holes.length > 0
@@ -414,7 +430,7 @@ export function BlackboxView({
         )}
 
         {log.holes.length > 0 && (
-          <Notice intent="warning">
+          <Notice intent="warning" role="status">
             {streamed ? (
               <>
                 The board reported {log.holes.length} hole
@@ -442,12 +458,13 @@ export function BlackboxView({
         title={series.label}
         note={`${series.axes.length} trace${series.axes.length === 1 ? '' : 's'}, ${series.unit}`}
       >
-        <div className="row" style={{ gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
+        <div className="row" role="group" aria-label="Trace series" style={{ gap: 6, marginBottom: 12, flexWrap: 'wrap' }}>
           {SERIES.map((entry) => (
             <Button
               key={entry.id}
               small
               active={entry.id === series.id}
+              aria-pressed={entry.id === series.id}
               onClick={() => setWanted(entry.id)}
             >
               {entry.label}
@@ -458,7 +475,15 @@ export function BlackboxView({
         <p className="muted small" style={{ marginBottom: 12 }}>{series.note}</p>
 
         {log.records.length === 0 ? (
-          <p className="muted">Nothing has been read yet, so there is nothing to draw.</p>
+          <p className="muted">
+            {log.source === null
+              ? 'Nothing has been read yet — pick a log above to plot traces.'
+              : log.count === 0
+                ? 'The selected log is empty (0 records), so there is nothing to draw.'
+                : streamReason === null
+                  ? 'Nothing has been read yet — click Read or Stream above to plot traces.'
+                  : 'Nothing has been read yet — click Read above to plot traces.'}
+          </p>
         ) : (
           <Chart records={log.records} holes={log.holes} series={series} />
         )}
@@ -471,7 +496,7 @@ export function BlackboxView({
           <p className="muted">Nothing has been read yet.</p>
         ) : (
           <>
-            <div className="table-scroll">
+            <div className="table-scroll" tabIndex={0} role="region" aria-label="Blackbox records">
               <table className="bp5-html-table bp5-html-table-bordered bp5-compact" style={{ width: '100%' }}>
                 <thead>
                   <tr>
@@ -610,8 +635,11 @@ function Chart({
   series: Series;
 }) {
   const width = 720;
-  const height = 200;
-  const pad = 22;
+  const height = 216;
+  const padLeft = 56;
+  const padRight = 18;
+  const padTop = 18;
+  const padBottom = 26;
 
   const first = records[0]!.index;
   const last = records[records.length - 1]!.index;
@@ -628,14 +656,16 @@ function Chart({
   // a field this board's records do not carry, and there is nothing honest to
   // draw. Reported before the frame is drawn rather than after.
   if (values.length === 0) {
+    const older =
+      records.every((record) => record.gyroFiltered === null) ||
+      records.every((record) => record.timeUs === null) ||
+      records.every((record) => record.pidP === null) ||
+      records.every((record) => record.shadowTorque === null) ||
+      records.every((record) => record.supervisorState === null);
     return (
       <p className="muted">
         None of this series’ fields are in the records that were read, so there is nothing to draw.
-        {records.every((record) => record.gyroFiltered === null)
-          ? ' This board’s firmware is older than these fields.'
-          : records.every((record) => record.timeUs === null)
-            ? ' This board’s firmware is older than these fields.'
-            : ''}
+        {older ? ' This board’s firmware is older than these fields.' : ''}
       </p>
     );
   }
@@ -644,29 +674,78 @@ function Chart({
   // A flat trace has a range of zero, and dividing by it would put every point
   // at NaN — which renders as an empty chart that looks like a broken read.
   const range = max - min || 1;
+  const showZero = min < 0 && max > 0;
+  const fmtTick = (value: number) => (Number.isInteger(value) ? String(value) : value.toFixed(1));
 
-  const x = (index: number) => pad + ((index - first) / span) * (width - pad * 2);
-  const y = (value: number) => height - pad - ((value - min) / range) * (height - pad * 2);
+  const x = (index: number) => padLeft + ((index - first) / span) * (width - padLeft - padRight);
+  const y = (value: number) => height - padBottom - ((value - min) / range) * (height - padTop - padBottom);
 
   return (
     <>
-      <svg viewBox={`0 0 ${width} ${height}`} width="100%" role="img" aria-label={`${series.label} over the records read`}>
+      <svg
+        className="bb-chart-svg"
+        viewBox={`0 0 ${width} ${height}`}
+        width="100%"
+        role="img"
+        aria-label={`${series.label} over records #${first} to #${last}, range ${fmtTick(min)} to ${fmtTick(max)} ${series.unit}`}
+      >
         <rect x="0" y="0" width={width} height={height} fill="var(--sunken)" stroke="var(--rule-strong)" />
-        <line x1={pad} x2={width - pad} y1={y(min)} y2={y(min)} stroke="var(--rule)" />
-        <line x1={pad} x2={width - pad} y1={y(max)} y2={y(max)} stroke="var(--rule)" />
+        <line x1={padLeft} x2={width - padRight} y1={y(min)} y2={y(min)} stroke="var(--rule)" />
+        <line x1={padLeft} x2={width - padRight} y1={y(max)} y2={y(max)} stroke="var(--rule)" />
+        {showZero && (
+          <>
+            <line
+              x1={padLeft}
+              x2={width - padRight}
+              y1={y(0)}
+              y2={y(0)}
+              stroke="var(--rule-strong)"
+              strokeDasharray="2 4"
+            />
+            <text x={padLeft - 6} y={y(0) + 4} textAnchor="end" className="bb-chart-axis-text">
+              0
+            </text>
+          </>
+        )}
+        <text x={padLeft - 6} y={y(max) + 4} textAnchor="end" className="bb-chart-axis-text">
+          {fmtTick(max)}
+        </text>
+        <text x={padLeft - 6} y={y(min) + 4} textAnchor="end" className="bb-chart-axis-text">
+          {fmtTick(min)}
+        </text>
+        <text x={padLeft} y={height - 8} textAnchor="start" className="bb-chart-axis-text">
+          #{first}
+        </text>
+        {last !== first && (
+          <text x={width - padRight} y={height - 8} textAnchor="end" className="bb-chart-axis-text">
+            #{last}
+          </text>
+        )}
         {series.axes.map((axis) => (
           <g key={axis.label}>
-            {runs(records, axis).map((run, i) => (
-              <polyline
-                key={i}
-                fill="none"
-                stroke={axis.color}
-                strokeWidth="1.5"
-                points={run
-                  .map((record) => `${x(record.index)},${y(axis.of(record)!)}`)
-                  .join(' ')}
-              />
-            ))}
+            {runs(records, axis).map((run, i) =>
+              run.length === 1 ? (
+                <circle
+                  key={i}
+                  cx={x(run[0]!.index)}
+                  cy={y(axis.of(run[0]!)!)}
+                  r="3"
+                  fill={axis.color}
+                />
+              ) : (
+                <polyline
+                  key={i}
+                  fill="none"
+                  stroke={axis.color}
+                  strokeWidth="1.75"
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  points={run
+                    .map((record) => `${x(record.index)},${y(axis.of(record)!)}`)
+                    .join(' ')}
+                />
+              ),
+            )}
           </g>
         ))}
         {[...isHole].map((index) => (
@@ -674,11 +753,14 @@ function Chart({
             key={index}
             x1={x(index)}
             x2={x(index)}
-            y1={pad}
-            y2={height - pad}
+            y1={padTop}
+            y2={height - padBottom}
             stroke="var(--warning)"
+            strokeWidth="1.25"
             strokeDasharray="3 3"
-          />
+          >
+            <title>Gap at record #{index}</title>
+          </line>
         ))}
       </svg>
 
@@ -689,8 +771,9 @@ function Chart({
             .filter((value): value is number => value !== null);
           return (
             <span key={axis.label} className="small">
-              <span style={{ color: axis.color }}>■</span> {axis.label}{' '}
-              <span className="muted">
+              <span className="chart-swatch" style={{ background: axis.color }} aria-hidden="true" />
+              {axis.label}{' '}
+              <span className="muted mono">
                 {own.length === 0
                   ? 'not in these records'
                   : `${Math.min(...own)} … ${Math.max(...own)}`}

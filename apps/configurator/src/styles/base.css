@@ -1184,6 +1184,11 @@ hr.rule {
   padding: 14px 16px;
 }
 
+.sticks-note {
+  flex-basis: 100%;
+  margin: 0;
+}
+
 .gimbal {
   margin: 0;
   display: flex;
@@ -1192,6 +1197,10 @@ hr.rule {
   gap: 6px;
   font-size: 13px;
   color: var(--ink-soft);
+}
+
+.gimbal-readout {
+  font-variant-numeric: tabular-nums;
 }
 
 .outputs {
@@ -1579,6 +1588,28 @@ hr.rule {
   transition: width 80ms linear;
 }
 
+.bb-chart-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius);
+}
+
+.bb-chart-axis-text {
+  font-family: var(--mono);
+  font-size: 11px;
+  fill: var(--ink-faint);
+}
+
+.chart-swatch {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  vertical-align: -1px;
+  margin-right: 5px;
+}
+
 
 /* The preflight checklist.
    Monospace and a fixed marker column, because these are the board's console
@@ -1668,6 +1699,8 @@ hr.rule {
   max-width: 420px;
   height: auto;
   background: var(--sunken);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius);
 }
 .mission-plot .plot-frame {
   fill: none;
@@ -1675,17 +1708,25 @@ hr.rule {
   stroke-width: 1;
 }
 .mission-plot .wp { fill: var(--ink-soft); stroke: none; }
-.mission-plot .wp.flying { fill: var(--warn-ink, var(--danger-ink)); }
+.mission-plot .wp.flying { fill: var(--warn-ink, var(--danger-ink)); stroke: var(--sunken); stroke-width: 1.5; }
 .mission-plot .own circle { fill: var(--ok-ink); stroke: none; }
 .mission-plot .wp-label {
-  font-size: 10px;
+  font-size: 11px;
+  font-weight: 600;
   fill: var(--ink-soft);
 }
+.mission-plot .wp-label.flying { fill: var(--warn-ink, var(--danger-ink)); }
+.mission-plot .own .wp-label { fill: var(--ok-ink); }
 
 /* A wide table scrolls inside its panel on a phone instead of widening the page. */
 .table-scroll {
   max-width: 100%;
   overflow-x: auto;
+}
+.table-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius);
 }
 
 .modes .mode-row {

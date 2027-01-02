@@ -107,4 +107,50 @@ describe('the radio module page', () => {
     await user.click(screen.getByRole('button', { name: 'Stop capture' }));
     await screen.findByText(/rf_link:/, {}, { timeout: 3000 });
   });
+
+  it('validates direct UID locally before prompting and reports mismatched TX/RX phrases honestly', async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole('button', { name: 'Radio module' }));
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Radio connection' }), 'demo');
+    await user.click(screen.getByRole('button', { name: /Connect radio/ }));
+    await screen.findByText(DEMO_RADIO_NAME, {}, { timeout: 4000 });
+    await user.click(screen.getByRole('checkbox', { name: 'Allow changes' }));
+
+    const uidField = screen.getByLabelText('Direct UID');
+    const setUid = screen.getByRole('button', { name: 'Set UID' });
+    await user.type(uidField, 'not-a-uid');
+    expect(uidField).toHaveAttribute('aria-invalid', 'true');
+    expect(screen.getByRole('alert')).toHaveTextContent(/six hexadecimal bytes/i);
+    expect(setUid).toBeDisabled();
+    expect(screen.queryByText(/Request may have reached the module/i)).toBeNull();
+
+    await user.clear(uidField);
+    await user.type(uidField, 'AA:BB:CC:DD:EE:FF');
+    expect(uidField).toHaveAttribute('aria-invalid', 'false');
+    expect(setUid).toBeEnabled();
+    await user.click(setUid);
+    expect(screen.getByRole('alert')).toHaveTextContent(/Confirm radio identity change/i);
+    await user.click(screen.getByRole('button', { name: 'Confirm' }));
+    await screen.findByText(/Verified direct UID readback: aa:bb:cc:dd:ee:ff/i);
+
+    // Mismatched phrases between TX and RX must never claim a match.
+    await user.type(screen.getByLabelText('Binding phrase'), 'alpha');
+    await user.click(screen.getByRole('button', { name: 'Set phrase' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm' }));
+    await screen.findByText(/Verified TX phrase readback/);
+    await user.click(screen.getByRole('button', { name: 'Disconnect' }));
+
+    await user.selectOptions(screen.getByRole('combobox', { name: 'Radio connection' }), 'demo-rx');
+    await user.click(screen.getByRole('button', { name: /Connect radio/ }));
+    await screen.findByText(DEMO_RADIO_RX_NAME, {}, { timeout: 4000 });
+    await user.click(screen.getByRole('checkbox', { name: 'Allow changes' }));
+    await user.type(screen.getByLabelText('Binding phrase'), 'beta');
+    await user.click(screen.getByRole('button', { name: 'Set phrase' }));
+    await user.click(screen.getByRole('button', { name: 'Confirm' }));
+    await screen.findByText(/Verified RX phrase readback/);
+    // A new phrase clears the previous endpoint's evidence so stale TX data is never paired.
+    expect(screen.queryByText(/UIDs match/)).toBeNull();
+    expect(screen.getByText(/Not verified yet: set the phrase on both TX and RX/i)).toBeInTheDocument();
+  }, 15_000);
 });

@@ -63,9 +63,15 @@ function Gimbal({ label, x, y, live }: { label: string; x: number; y: number; li
   const c = size / 2;
   const px = c + Math.max(-1, Math.min(1, x)) * (c - 12);
   const py = c - Math.max(-1, Math.min(1, y)) * (c - 12);
+  const pctX = (x * 100).toFixed(0);
+  const pctY = (y * 100).toFixed(0);
   return (
-    <figure className="gimbal" aria-label={`${label}: ${live ? `x ${(x * 100).toFixed(0)}%, y ${(y * 100).toFixed(0)}%` : 'no input'}`}>
-      <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size}>
+    <figure
+      className="gimbal"
+      role="img"
+      aria-label={`${label}: ${live ? `x ${pctX}%, y ${pctY}%` : 'no input'}`}
+    >
+      <svg viewBox={`0 0 ${size} ${size}`} width={size} height={size} aria-hidden="true">
         <rect x="1" y="1" width={size - 2} height={size - 2} rx="10" fill="var(--sunken)" stroke="var(--rule)" />
         <line x1={c} x2={c} y1="10" y2={size - 10} stroke="var(--rule)" />
         <line y1={c} y2={c} x1="10" x2={size - 10} stroke="var(--rule)" />
@@ -77,6 +83,9 @@ function Gimbal({ label, x, y, live }: { label: string; x: number; y: number; li
         )}
       </svg>
       <figcaption>{label}</figcaption>
+      <span className="small mono muted gimbal-readout">
+        {live ? `x ${pctX}% · y ${pctY}%` : 'no decoded input'}
+      </span>
     </figure>
   );
 }
@@ -111,26 +120,31 @@ export function OutputsView({
   return (
     <div className="outputs">
       <section className="outputs-map" aria-label="Motor outputs on the airframe, seen from above">
-        <svg viewBox="-130 -130 260 260" width="100%">
+        <svg viewBox="-130 -130 260 260" width="100%" aria-hidden="true">
           <path d="M 0 -118 l -9 16 h 18 z" fill="var(--caution)" />
           <text x="0" y="-92" textAnchor="middle" className="map-label">front</text>
           {layout.map(({ x, y }, i) => {
-            const level = motorLevel(motors[i] ?? 0);
+            const hasReading = i < motors.length;
+            const level = hasReading ? motorLevel(motors[i] ?? 0) : 0;
             const r = 30;
             const circumference = 2 * Math.PI * r;
             return (
               <g key={i} transform={`translate(${x} ${y})`}>
                 <line x1={-x} y1={-y} x2="0" y2="0" stroke="var(--rule-strong)" strokeWidth="6" />
                 <circle r={r} fill="var(--surface)" stroke="var(--rule)" strokeWidth="6" />
-                <circle
-                  r={r}
-                  fill="none"
-                  stroke={armed ? 'var(--warning)' : 'var(--select)'}
-                  strokeWidth="6"
-                  strokeDasharray={`${level * circumference} ${circumference}`}
-                  transform="rotate(-90)"
-                />
-                <text y="-2" textAnchor="middle" className="map-num">{Math.round(level * 100)}%</text>
+                {hasReading && (
+                  <circle
+                    r={r}
+                    fill="none"
+                    stroke={armed ? 'var(--warning)' : 'var(--select)'}
+                    strokeWidth="6"
+                    strokeDasharray={`${level * circumference} ${circumference}`}
+                    transform="rotate(-90)"
+                  />
+                )}
+                <text y="-2" textAnchor="middle" className="map-num">
+                  {hasReading ? `${Math.round(level * 100)}%` : '—'}
+                </text>
                 <text y="14" textAnchor="middle" className="map-label">M{i + 1}</text>
               </g>
             );
@@ -141,17 +155,27 @@ export function OutputsView({
 
       <section className="outputs-bars" aria-label="Motor outputs as bars">
         {motors.length === 0 ? (
-          <p className="muted">The board has not reported its outputs yet.</p>
+          <p className="muted">The board has not reported its outputs yet — waiting for a status frame.</p>
         ) : (
-          motors.map((value, i) => (
-            <div className="vbar" key={i}>
-              <div className="vbar-track">
-                <div className={`vbar-fill ${armed ? 'armed' : ''}`} style={{ height: `${motorLevel(value) * 100}%` }} />
+          motors.map((value, i) => {
+            const pct = Math.round(motorLevel(value) * 100);
+            return (
+              <div className="vbar" key={i}>
+                <div
+                  className="vbar-track"
+                  role="meter"
+                  aria-label={`Motor ${i + 1} output`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={pct}
+                >
+                  <div className={`vbar-fill ${armed ? 'armed' : ''}`} style={{ height: `${motorLevel(value) * 100}%` }} />
+                </div>
+                <span className="vbar-value">{pct}%</span>
+                <span className="vbar-label">Motor {i + 1}</span>
               </div>
-              <span className="vbar-value">{Math.round(motorLevel(value) * 100)}%</span>
-              <span className="vbar-label">Motor {i + 1}</span>
-            </div>
-          ))
+            );
+          })
         )}
         <div className="outputs-note">
           <p>
@@ -241,7 +265,7 @@ export function MotorSpeedPanel({
       }
     >
       {motors.error !== null && (
-        <Notice intent="danger" style={{ marginBottom: 12 }}>
+        <Notice intent="danger" role="alert" style={{ marginBottom: 12 }}>
           {motors.error}
           {motors.failed > 1 && ` — ${motors.failed} reads in a row have failed.`}
         </Notice>
@@ -262,9 +286,11 @@ export function MotorSpeedPanel({
           The board answered <code>NONE</code>: it cannot read its ESCs. This does not mean the motors
           are stopped.
         </p>
+      ) : measured.length === 0 ? (
+        <p className="muted">The board reported OK with 0 ESC telemetry channels.</p>
       ) : (
         <>
-          <div className="table-scroll">
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Measured motor speed">
             <HTMLTable compact striped className="w-full">
               <thead>
                 <tr>
@@ -503,14 +529,20 @@ export function OutputTestPanel({
         </Notice>
       )}
 
+      {reason === null && !disarmed && (
+        <Notice intent="warning" style={{ marginBottom: 12 }}>
+          Outputs are locked until the board reports disarmed (the aircraft is armed or its state is unknown).
+        </Notice>
+      )}
+
       {outputs.error !== null && (
-        <Notice intent="danger" style={{ marginBottom: 12 }}>
+        <Notice intent="danger" role="alert" style={{ marginBottom: 12 }}>
           {outputs.error}
         </Notice>
       )}
 
       {outputs.testError !== null && (
-        <Notice intent="danger" style={{ marginBottom: 12 }}>
+        <Notice intent="danger" role="alert" style={{ marginBottom: 12 }}>
           {outputs.testError}
         </Notice>
       )}
@@ -527,8 +559,15 @@ export function OutputTestPanel({
         </Notice>
       )}
 
+      {list !== null && list.status === 0 && list.outputs.length === 0 && (
+        <p className="muted" style={{ marginBottom: 12 }}>
+          The board reported an empty output list (0 outputs).
+        </p>
+      )}
+
       {list !== null && list.outputs.length > 0 && (
-        <table className="grid" style={{ marginBottom: 14 }}>
+        <div className="table-scroll" tabIndex={0} role="region" aria-label="Outputs" style={{ marginBottom: 14 }}>
+        <table className="grid">
           <thead>
             <tr>
               <th>Output</th>
@@ -541,10 +580,11 @@ export function OutputTestPanel({
           <tbody>
             {list.outputs.map((output) => {
               const key = `${output.kind}:${output.index}`;
+              const labelId = `output-label-${output.kind}-${output.index}`;
               const isHeld = held !== null && held.kind === output.kind && held.index === output.index;
               return (
                 <tr key={key} className={isHeld ? 'output-held' : undefined}>
-                  <td>
+                  <td id={labelId}>
                     {output.kindName ?? `kind ${output.kind}`} {output.index + 1}
                   </td>
                   <td>
@@ -560,6 +600,14 @@ export function OutputTestPanel({
                     <Button
                       small
                       intent={isHeld ? 'warning' : 'none'}
+                      aria-describedby={labelId}
+                      title={
+                        reason !== null
+                          ? reason
+                          : !disarmed
+                            ? 'Disabled until the board reports disarmed'
+                            : undefined
+                      }
                       // Hold to run: down sends the hold, up sends the stop.
                       // The button never becomes a toggle, because a toggle can
                       // be left on.
@@ -594,6 +642,7 @@ export function OutputTestPanel({
             })}
           </tbody>
         </table>
+        </div>
       )}
 
       {list !== null && list.outputs.length > 0 && (
@@ -605,13 +654,14 @@ export function OutputTestPanel({
             min={0}
             max={OUTPUT_TEST_MAX_PCT}
             value={levelPct}
+            aria-describedby="level-hint"
             style={{ width: 80 }}
             onChange={(event) => {
               const wanted = Number(event.target.value);
               setLevelPct(Number.isFinite(wanted) ? Math.max(0, Math.min(OUTPUT_TEST_MAX_PCT, wanted)) : 0);
             }}
           />
-          <span className="muted small">
+          <span id="level-hint" className="muted small">
             percent of full range — the board caps this at {OUTPUT_TEST_MAX_PCT}% and runs a hold for at
             most {OUTPUT_TEST_MAX_MS} ms, both of which are its constants and not this page's
           </span>
@@ -621,7 +671,7 @@ export function OutputTestPanel({
       <Checkbox checked disabled label="props off before you press anything" />
 
       {outputs.test !== null && (
-        <p className="small" style={{ marginTop: 8 }}>
+        <p className="small" role="status" style={{ marginTop: 8 }}>
           <strong>{OUTPUT_TEST_STATUS_TEXT[outputs.test.status as OutputTestStatus] ?? 'unknown answer'}</strong>
           {outputs.test.status === OutputTestStatus.OK && (
             <>
