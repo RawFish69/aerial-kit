@@ -4778,6 +4778,8 @@ static void group_dshot(void)
     test_dshot_edt();
     printf("\nmotor health\n");
     test_motor_health();
+    printf("\nbidirectional dshot chain\n");
+    test_dshot_chain();
 }
 
 static void group_system(void)

@@ -1,5 +1,6 @@
 #include "ak_motor_health.h"
 
+#include <float.h>
 #include <string.h>
 
 /*
@@ -202,10 +203,11 @@ ak_motor_health_flag_t ak_motor_health_update(ak_motor_health_t *health,
 
     m = &health->motor[motor];
 
-    /* `command >= FLOOR` is written this way round on purpose: a NaN command
-     * compares false and lands on IDLE, which is the safe reading of a number
-     * that is not a number. */
-    in_band = command >= AK_MOTOR_HEALTH_COMMAND_FLOOR ? 1 : 0;
+    /* Written so both NaN and +Inf compare false and land on IDLE, keeping a
+     * non-finite command from poisoning the learned gain with zero. */
+    in_band = (command >= AK_MOTOR_HEALTH_COMMAND_FLOOR && command <= FLT_MAX)
+                  ? 1
+                  : 0;
 
     /* Decision 7: being asked after being idle clears the window, so the motor
      * is not judged on the idleness that preceded the command. */
@@ -236,6 +238,12 @@ ak_motor_health_flag_t ak_motor_health_update(ak_motor_health_t *health,
      * filter that does not filter, so the first call establishes the clock and
      * advances nothing. */
     dt_ms = m->started ? now_ms - m->last_ms : 0u;
+    /* A backwards clock wrap or a stall longer than the whole health window
+     * is not a sample interval: re-anchor the clock rather than letting one
+     * jump mature `gain_valid` or feed a huge dt to the filter. */
+    if (dt_ms > AK_MOTOR_HEALTH_BUCKET_MS * AK_MOTOR_HEALTH_BUCKETS) {
+        dt_ms = 0u;
+    }
     m->started = 1u;
     m->last_ms = now_ms;
 

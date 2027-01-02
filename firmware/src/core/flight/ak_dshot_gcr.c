@@ -183,6 +183,12 @@ uint32_t ak_dshot_rpm(uint32_t erpm, unsigned poles)
     }
     /* poles / 2 electrical revolutions per turn, so twice the eRPM over the
      * poles - exactly, which is why this is not written as eRPM / (poles / 2)
-     * and does not need an odd count refused on arithmetic grounds. */
+     * and does not need an odd count refused on arithmetic grounds. Handle the
+     * top half of uint32_t without overflowing `erpm * 2u` or linking a 64-bit
+     * divide on target. */
+    if (erpm > UINT32_MAX / 2u) {
+        return (erpm / poles) * 2u +
+               (erpm % poles >= poles / 2u + (poles & 1u) ? 1u : 0u);
+    }
     return (erpm * 2u) / poles;
 }

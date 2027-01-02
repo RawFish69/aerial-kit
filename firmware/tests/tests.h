@@ -132,6 +132,9 @@ void test_dshot_edt(void);
  * read as a verdict on a launch. Same boundary as the two files above: no ESC
  * on the bench, nothing in it came off a wire. See tests/test_motor_health.c. */
 void test_motor_health(void);
+/* End-to-end integration of bidir DShot edge decoding, EDT, RPM filter, and
+ * motor health, plus edge-case hardening checks. */
+void test_dshot_chain(void);
 
 /* The loop profiler. It drives the counter through the modelled seam
  * (tests/host_cycles_model.h) and it is the only test in the tree that calls

@@ -1,5 +1,7 @@
 #include "filter/ak_rpm_filter.h"
 
+#include <float.h>
+
 #include "flight/ak_math.h"
 
 /*
@@ -185,20 +187,24 @@ void ak_rpm_filter_init(ak_rpm_filter_t *r, float loop_hz, uint8_t motors,
         return;
     }
 
-    r->dt = loop_hz > 0.0f ? (1.0f / loop_hz) : 0.0f;
+    r->dt = (loop_hz > 0.0f && loop_hz <= FLT_MAX) ? (1.0f / loop_hz) : 0.0f;
     r->max_hz = AK_RPM_FILTER_MAX_RATIO * loop_hz;
     r->erpm_to_hz = erpm_to_hz_for(poles);
 
     /* `!(min_hz < max_hz)` rather than `min_hz >= max_hz`, so a NaN floor is
-     * refused as well - and the `dt > 0` test is what keeps `max_hz` a number,
-     * since both it and `dt` are zero when the rate is. A band with no width is
-     * not a band, and the reason it is refused rather than squeezed is in
-     * `notch_build`: a floor above the ceiling is a notch built from a negative
-     * cosine, which is not a filter at all. `fade_hz` may be zero - that is a
-     * step - but it may not be negative, and the `!(fade >= 0)` form refuses a
-     * NaN fade the same way. */
-    if (!(r->dt > 0.0f) || !(min_hz > 0.0f) || !(min_hz < r->max_hz) ||
-        !(fade_hz >= 0.0f) || r->erpm_to_hz == 0.0f) {
+     * refused as well - and the `dt > 0` / finiteness tests keep `max_hz`,
+     * `fade_hz`, and `q` finite numbers. A band with no width is not a band,
+     * and the reason it is refused rather than squeezed is in `notch_build`: a
+     * floor above the ceiling is a notch built from a negative cosine, which is
+     * not a filter at all. A non-positive or non-finite Q would divide by zero,
+     * inject NaN, or place poles outside the unit circle. `fade_hz` may be zero
+     * - that is a step - but it may not be negative or non-finite. */
+    if (!(r->dt > 0.0f && r->dt <= FLT_MAX) ||
+        !(r->max_hz > 0.0f && r->max_hz <= FLT_MAX) ||
+        !(min_hz > 0.0f) || !(min_hz < r->max_hz) ||
+        !(fade_hz >= 0.0f && fade_hz <= FLT_MAX) ||
+        !(q > 0.0f && q <= FLT_MAX) ||
+        r->erpm_to_hz == 0.0f) {
         r->dt = 0.0f;
         r->max_hz = 0.0f;
         r->motors = motors;
@@ -212,9 +218,12 @@ void ak_rpm_filter_init(ak_rpm_filter_t *r, float loop_hz, uint8_t motors,
     r->fade_hz = fade_hz;
     r->q = q;
 
-    /* An `lpf_hz` at or below zero is the library's OFF, which is a
-     * pass-through, so a person who does not want the frequency smoothed gets
-     * the reading unfiltered rather than a filter at some arbitrary cutoff. */
+    /* An `lpf_hz` at or below zero - or non-finite - is treated as OFF, which
+     * is a pass-through, so a caller gets the reading unfiltered rather than
+     * clamping +Inf to an arbitrary quarter-rate cutoff. */
+    if (!(lpf_hz <= FLT_MAX)) {
+        lpf_hz = 0.0f;
+    }
     for (int m = 0; m < motors; m++) {
         ak_filter_pt1_init(&r->freq_lpf[m], lpf_hz, r->dt);
     }
@@ -228,12 +237,17 @@ void ak_rpm_filter_init(ak_rpm_filter_t *r, float loop_hz, uint8_t motors,
      * "none, ever" - which is why the floor of one below is not a formality. */
     const unsigned notches = (unsigned)motors * (unsigned)harmonics;
     const float period_us = r->dt * 1000000.0f;
-    const float per_deadline = period_us > 0.0f
+    const float per_deadline = (period_us > 0.0f && period_us <= FLT_MAX)
         ? ((float)AK_RPM_FILTER_UPDATE_US / period_us)
-        : (float)notches;
-    unsigned per_call = (unsigned)((float)notches / per_deadline);
-    if ((float)per_call * per_deadline < (float)notches) {
-        per_call++;
+        : 0.0f;
+    unsigned per_call;
+    if (per_deadline <= 1.0f) {
+        per_call = notches;
+    } else {
+        per_call = (unsigned)((float)notches / per_deadline);
+        if ((float)per_call * per_deadline < (float)notches) {
+            per_call++;
+        }
     }
     if (per_call == 0u) {
         per_call = 1u;

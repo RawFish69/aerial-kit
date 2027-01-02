@@ -82,12 +82,23 @@ const char *ak_dshot_edt_type_name(ak_dshot_edt_type_t type)
 ak_dshot_edt_status_t ak_dshot_edt_decode(uint16_t value, int edt_enabled,
                                           ak_dshot_edt_value_t *out)
 {
-    out->payload = (uint8_t)(value & AK_DSHOT_EDT_PAYLOAD_MASK);
-    out->marker = (value & AK_DSHOT_EDT_MARKER) != 0u ? 1u : 0u;
+    out->payload = 0u;
+    out->marker = 0u;
     out->erpm = 0u;
     out->celsius = 0u;
     out->millivolts = 0u;
     out->milliamps = 0u;
+
+    /* Reject values wider than a 12-bit reply in both modes so a caller that
+     * hands in a full 16-bit word cannot be decoded as an extended frame. */
+    if (value > AK_DSHOT_VALUE_MASK) {
+        out->type = AK_DSHOT_EDT_ERPM;
+        out->units = AK_DSHOT_EDT_KNOWN_UNIT;
+        return AK_DSHOT_EDT_BAD_ERPM;
+    }
+
+    out->payload = (uint8_t)(value & AK_DSHOT_EDT_PAYLOAD_MASK);
+    out->marker = (value & AK_DSHOT_EDT_MARKER) != 0u ? 1u : 0u;
 
     if (ak_dshot_edt_is_erpm(value, edt_enabled)) {
         uint32_t erpm = 0u;
@@ -238,10 +249,21 @@ int32_t ak_dshot_edt_quality_per_10k(const ak_dshot_edt_quality_t *quality)
     }
 
     /* Thirty-two-bit arithmetic on purpose. The target has no 64-bit divide and
-     * would link one in for this; the product stays inside 32 bits because the
-     * denominator is one second of replies at this firmware's own maximum rate
-     * (8 kHz on four motors is 32 000, so the product is about 3.2e8). */
-    return (int32_t)(quality->invalid_sum * 10000u / quality->packet_sum);
+     * would link one in for this; the product stays inside 32 bits at normal
+     * rates (8 kHz on four motors is 32 000, so the product is about 3.2e8).
+     * Shift both terms together if a caller ever exceeds UINT32_MAX / 10000
+     * instead of wrapping silently. */
+    uint32_t num = quality->invalid_sum;
+    uint32_t den = quality->packet_sum;
+
+    if (num >= den) {
+        return 10000;
+    }
+    while (num > UINT32_MAX / 10000u) {
+        num >>= 1;
+        den >>= 1;
+    }
+    return den == 0u ? -1 : (int32_t)(num * 10000u / den);
 }
 
 void ak_dshot_edt_init(ak_dshot_edt_t *edt, unsigned motors, int edt_always)
