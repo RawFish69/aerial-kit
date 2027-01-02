@@ -32,6 +32,8 @@ export interface GateSpec {
   id: string;
   center: Vec3; // ENU center of opening
   yawRad: number; // Direction of travel through gate (ENU, CCW from +X East)
+  pitchRad?: number; // Gate tilt (+ = climbing gate, - = plunging dive gate)
+  rollRad?: number; // Gate bank angle around travel axis (+ = left bank, - = right bank)
   widthM: number;
   heightM: number;
 }

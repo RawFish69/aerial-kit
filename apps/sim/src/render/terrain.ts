@@ -744,7 +744,10 @@ export function buildSceneEnvironment(
     if (g.widthM <= 6.5) {
       const gateGroup = new THREE.Group();
       gateGroup.position.set(gx, gy, gz);
+      gateGroup.rotation.order = 'YXZ';
       gateGroup.rotation.y = g.yawRad - Math.PI / 2;
+      gateGroup.rotation.x = g.pitchRad ?? 0;
+      gateGroup.rotation.z = g.rollRad ?? 0;
 
       const w = g.widthM;
       const h = g.heightM;
@@ -793,16 +796,17 @@ export function buildSceneEnvironment(
         gateGroup.add(banner);
       }
 
-      const groundY = terrainHeightAt('open_world', g.center[0], g.center[1]);
-      const legHeight = Math.max(0.1, gy - h / 2 - outerThick - groundY);
-      const legMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65 });
-      const legL = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, legHeight, 10), legMat);
-      legL.position.set(-w / 2 - outerThick * 0.5, -h / 2 - outerThick - legHeight / 2, 0);
-      const legR = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, legHeight, 10), legMat);
-      legR.position.set(w / 2 + outerThick * 0.5, -h / 2 - outerThick - legHeight / 2, 0);
-      gateGroup.add(legL, legR);
-
       root.add(gateGroup);
+      gateGroup.updateMatrixWorld(true);
+      const legMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.65 });
+      for (const xLocal of [-w / 2 - outerThick * 0.5, w / 2 + outerThick * 0.5]) {
+        const corner = new THREE.Vector3(xLocal, -h / 2 - outerThick, 0).applyMatrix4(gateGroup.matrixWorld);
+        const groundY = terrainHeightAt('open_world', corner.x, -corner.z);
+        const legHeight = Math.max(0.1, corner.y - groundY);
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.12, legHeight, 10), legMat);
+        leg.position.set(corner.x, groundY + legHeight / 2, corner.z);
+        root.add(leg);
+      }
       gateMeshes.set(g.id, topLed);
     } else {
       const ringMat = new THREE.MeshStandardMaterial({
@@ -813,7 +817,10 @@ export function buildSceneEnvironment(
       });
       const ring = new THREE.Mesh(new THREE.TorusGeometry(g.widthM * 0.5, 0.34, 12, 40), ringMat);
       ring.position.set(gx, gy, gz);
+      ring.rotation.order = 'YXZ';
       ring.rotation.y = g.yawRad - Math.PI / 2;
+      ring.rotation.x = g.pitchRad ?? 0;
+      ring.rotation.z = g.rollRad ?? 0;
       root.add(ring);
       gateMeshes.set(g.id, ring);
     }

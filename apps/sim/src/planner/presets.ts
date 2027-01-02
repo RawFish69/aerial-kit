@@ -1,38 +1,72 @@
 import type { VehicleId } from '../airframes/specs';
+import { clamp } from '../math/vec3';
+import { MinSnapTrajectory } from './minSnap';
 import type { GateSpec, MissionPlan, Obstacle, Waypoint } from './types';
 
-function makeGatesFromLoop(waypoints: readonly Waypoint[], widthM = 4.6, heightM = 3.6): GateSpec[] {
-  const gates: GateSpec[] = [];
-  for (let i = 0; i < waypoints.length; i++) {
-    const prev = waypoints[(i - 1 + waypoints.length) % waypoints.length]!.position;
-    const cur = waypoints[i]!.position;
-    const next = waypoints[(i + 1) % waypoints.length]!.position;
-    const dx = next[0] - prev[0];
-    const dy = next[1] - prev[1];
-    gates.push({
+function makeOrientedGatesFromLoop(
+  waypoints: readonly Waypoint[],
+  limits: { vMax: number; aMax: number },
+  widthM = 4.6,
+  heightM = 3.6,
+): GateSpec[] {
+  const traj = MinSnapTrajectory.build(
+    waypoints.map((w) => w.position),
+    limits,
+    true,
+  );
+  return waypoints.map((wp, i) => {
+    const ref = traj.flatReference(traj.cumTimes[i]!, true);
+    const v = ref.velocity;
+    const a = ref.acceleration;
+    const yawRad = Math.atan2(v[1], v[0]);
+    const horiz = Math.hypot(v[0], v[1]);
+    const pitchRad = clamp(Math.atan2(v[2], horiz), -0.42, 0.38);
+    // Horizontal right vector for heading yawRad (ENU)
+    const rx = Math.sin(yawRad);
+    const ry = -Math.cos(yawRad);
+    const aLat = a[0] * rx + a[1] * ry;
+    // Right turn (aLat > 0) dips right edge down -> negative rollRad in Three.js YXZ order
+    const rollRad = clamp(-Math.atan2(aLat, 9.81 + a[2]), -0.46, 0.46);
+    return {
       id: `gate-${i + 1}`,
-      center: [cur[0], cur[1], cur[2]],
-      yawRad: Math.atan2(dy, dx),
+      center: [wp.position[0], wp.position[1], wp.position[2]],
+      yawRad,
+      pitchRad,
+      rollRad,
       widthM,
       heightM,
-    });
-  }
-  return gates;
+    };
+  });
 }
 
-// 1. Airfield FPV Race Loop (sits cleanly on the flat airfield east of the runway, z ~ 5.5-7 m)
+// 1. Airfield & Canyon 12-Gate 3D Figure-8 Circuit:
+//    Runway skim (2.9 m AGL) -> ATC Tower climb -> High Ridge Crest (15.8 m AGL) ->
+//    3D Figure-8 overpass (11.1 m above lower deck) -> plunging glacial lake dive (-17°) ->
+//    banked lake skim hairpin (4.1 m over water) -> 6-pylon technical S-bend slalom chicane.
+const AIRFIELD_RACE_LIMITS = { vMax: 14.0, aMax: 13.5 };
+
 const AIRFIELD_RACE_WPS: Waypoint[] = [
-  { id: 'wp-1', position: [6, -24, 5.4] },
-  { id: 'wp-2', position: [28, -14, 6.2] },
-  { id: 'wp-3', position: [34, 10, 7.0] },
-  { id: 'wp-4', position: [14, 24, 5.8] },
-  { id: 'wp-5', position: [-4, 12, 6.4] },
-  { id: 'wp-6', position: [-2, -12, 5.4] },
+  { id: 'wp-1', position: [-13, -22, 5.5] },  // Runway Start/Finish Skim (2.9 m AGL)
+  { id: 'wp-2', position: [-13, 6, 5.6] },    // Hangar Straightaway Dash (3.0 m AGL)
+  { id: 'wp-3', position: [-2, 26, 12.2] },   // ATC Tower Pitch-Up Climb (9.6 m AGL)
+  { id: 'wp-4', position: [16, 28, 18.4] },   // High Ridge Crest Overlook (15.8 m AGL)
+  { id: 'wp-5', position: [26, 10, 17.2] },   // Figure-8 High Overpass (14.6 m AGL)
+  { id: 'wp-6', position: [54, -12, 16.4] },  // Canyon Dive Entry (13.6 m AGL, clears East Mast)
+  { id: 'wp-7', position: [76, -1, 8.8] },    // Plunging Lake Dive Gate (7.7 m over water)
+  { id: 'wp-8', position: [78, 22, 5.2] },    // Glacial Lake Skim Hairpin (4.1 m over water)
+  { id: 'wp-9', position: [48, 14, 5.7] },    // Canyon Exit Bank (3.0 m AGL)
+  { id: 'wp-10', position: [32, -10, 5.6] },  // 3D Underpass & S-Bend Apex (3.0 m AGL)
+  { id: 'wp-11', position: [14, 0, 5.6] },    // Technical Chicane Whip (3.0 m AGL)
+  { id: 'wp-12', position: [0, -32, 5.8] },   // Final Hairpin Dogleg -> Runway (3.2 m AGL)
 ];
 
 const AIRFIELD_RACE_PYLONS: Obstacle[] = [
-  { id: 'pylon-1', kind: 'cylinder', centerXy: [20, 14], radius: 0.75, zMin: 2.6, zMax: 11, label: 'Slalom Pylon A' },
-  { id: 'pylon-2', kind: 'cylinder', centerXy: [18, -18], radius: 0.75, zMin: 2.6, zMax: 11, label: 'Apex Pylon' },
+  { id: 'pylon-1', kind: 'cylinder', centerXy: [47.6, 6.2], radius: 0.7, zMin: 2.6, zMax: 10.2, label: 'Chicane Pylon 1' },
+  { id: 'pylon-2', kind: 'cylinder', centerXy: [43.4, -5.2], radius: 0.7, zMin: 2.6, zMax: 10.2, label: 'Chicane Pylon 2' },
+  { id: 'pylon-3', kind: 'cylinder', centerXy: [24.0, -9.2], radius: 0.7, zMin: 2.6, zMax: 10.2, label: 'Underpass Apex' },
+  { id: 'pylon-4', kind: 'cylinder', centerXy: [17.5, 2.3], radius: 0.7, zMin: 2.6, zMax: 10.2, label: 'Slalom Apex 4' },
+  { id: 'pylon-5', kind: 'cylinder', centerXy: [10.6, -15.6], radius: 0.7, zMin: 2.6, zMax: 10.2, label: 'Slalom Gate Pylon' },
+  { id: 'pylon-6', kind: 'cylinder', centerXy: [-8.6, -31.8], radius: 0.7, zMin: 2.6, zMax: 10.2, label: 'Runway Hairpin Pylon' },
 ];
 
 // 2. Northwest Obstacle Yard Gauntlet (weaves right between concrete blocks & silos!)
@@ -48,7 +82,7 @@ const YARD_GAUNTLET_WPS: Waypoint[] = [
 const LAKE_FIG8_WPS: Waypoint[] = [
   { id: 'lf-1', position: [74, 18, 17] },
   { id: 'lf-2', position: [108, 58, 22] },
-  { id: 'lf-3', position: [158, 26, 20] },
+  { id: 'lf-3', position: [158, 26, 31] },
   { id: 'lf-4', position: [132, -26, 16] },
   { id: 'lf-5', position: [86, 10, 18] },
   { id: 'lf-6', position: [42, 46, 24] },
@@ -78,15 +112,15 @@ const STEP_LAB_WPS: Waypoint[] = [
 export const PRESET_MISSIONS: readonly MissionPlan[] = [
   {
     id: 'airfield_race',
-    name: 'Airfield 6-Gate Race',
+    name: 'Airfield & Canyon 12-Gate Circuit',
     scene: 'open_world',
     closedLoop: true,
     useAStar: true,
-    vMax: 11.5,
-    aMax: 11.5,
+    vMax: AIRFIELD_RACE_LIMITS.vMax,
+    aMax: AIRFIELD_RACE_LIMITS.aMax,
     waypoints: AIRFIELD_RACE_WPS,
     obstacles: AIRFIELD_RACE_PYLONS,
-    gates: makeGatesFromLoop(AIRFIELD_RACE_WPS),
+    gates: makeOrientedGatesFromLoop(AIRFIELD_RACE_WPS, AIRFIELD_RACE_LIMITS),
   },
   {
     id: 'yard_gauntlet',
