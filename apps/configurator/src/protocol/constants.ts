@@ -677,17 +677,19 @@ export const LOG_SOURCE_DESCRIPTIONS: Record<LogSource, string> = {
   // it. `log info` answers with how many records the ring is *holding*, never
   // with how many it can hold — the capacity is a property of the part's
   // sectors, and the only place it exists is the board file. The figure is
-  // four 128 KB sectors (`src/boards/FEATHER_F405/board.c`) at 1260 slots each
-  // after the header (`src/core/ak_flashlog.h`, asserted at
-  // `tests/test_arch.c`), and 5 040 records at 5 Hz is 17 minutes. It said
-  // "about an hour" until 2026-10-01, which was the geometry two record
-  // growths ago, 10 920 until 2026-10-03, when the image took a sector, and
-  // 8 736 until 2026-10-04, when the record grew to 80 bytes to carry the
-  // filtering fields (roadmap 2.4), and 6552 until 2026-10-05, when it grew to
-  // 96 to carry the controller's (roadmap 4.1), and 5 460 until 2026-10-24,
-  // when it grew to 104 to carry the supervisor and the shadow (roadmap 6.3).
+  // four 128 KB sectors (`src/boards/FEATHER_F405/board.c` and
+  // `src/boards/AERIALKIT_F405/board.c`, five on `AERIALKIT_GHF435`) at 1260
+  // slots each after the header (`src/core/ak_flashlog.h`, asserted at
+  // `tests/test_arch.c`), and 5 040 records at 5 Hz is 17 minutes (6 300 or
+  // 21 minutes on the GHF435). It said "about an hour" until 2026-10-01, which
+  // was the geometry two record growths ago, 10 920 until 2026-10-03, when the
+  // image took a sector, and 8 736 until 2026-10-04, when the record grew to
+  // 80 bytes to carry the filtering fields (roadmap 2.4), and 6552 until
+  // 2026-10-05, when it grew to 96 to carry the controller's (roadmap 4.1),
+  // and 5 460 until 2026-10-24, when it grew to 104 to carry the supervisor
+  // and the shadow (roadmap 6.3).
   [LogSource.FLASH]:
-    'the log in flash, 5 Hz, survives the battery — the F405’s four 128 KB sectors hold 5 460 records (about 18 minutes) in log version 4, or 5 040 (about 17) in version 5; that is the board file’s arithmetic, not something the board reports',
+    'the log in flash, 5 Hz, survives the battery — the F405 boards’ four 128 KB sectors hold 5 460 records (about 18 minutes) in log version 4, or 5 040 (about 17) in version 5 (five 128 KB regions, 6 300 records on AERIALKIT_GHF435); that is the board file’s arithmetic, not something the board reports',
 };
 
 /**

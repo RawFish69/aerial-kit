@@ -385,7 +385,7 @@ Nothing is written to the board until you send it, nothing is kept
 after power-off until you save to flash, and writes are refused while
 the board reports armed. Props off on the bench.
 
-Boards: the STM32 and ESP32 families, with more coming soon.
+Boards: the STM32, AT32 and ESP32 families, with more coming soon.
 No board? File > Open demo board.
 
 Source, firmware and docs:

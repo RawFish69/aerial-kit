@@ -367,7 +367,7 @@ partition table (`src/firmware/flash.ts`).
 
 Every write is read back as an MD5 by `esptool-js`. Tested with a simulated device and a mocked
 `esptool-js`; *not yet run against a board from this page*.
-STM32 flight controllers (DFU) are not here yet.
+STM32 and AT32 flight controllers (DFU) and ESP32 flight-controller targets are not flashed from this page.
 
 ## Transports
 

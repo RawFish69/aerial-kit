@@ -91,9 +91,10 @@ export function FirmwareView({
 
       <Panel title="Flashing">
         <Notice intent="warning">
-          This tab does not flash the flight controller. Use <code>dfu</code> on the console, then{' '}
-          <code>dfu-util</code>; the link drops while it runs. The radio module page flashes Rev A3
-          radios only.
+          This tab does not flash the flight controller. On STM32 and AT32 boards, use{' '}
+          <code>dfu</code> on the console, then <code>dfu-util</code> (on ESP32 devkits, flash with{' '}
+          <code>idf.py</code>); the link drops while it runs. Flash firmware in the top bar flashes
+          Rev A3 radios only.
         </Notice>
       </Panel>
 

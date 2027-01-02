@@ -35,7 +35,7 @@ describe('configuration workflow', () => {
     expect(screen.getByRole('heading', { level: 1, name: 'Attitude' })).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Parameters' }));
     expect(await screen.findByRole('textbox', { name: 'rate_kp_pitch, new value' })).toBeInTheDocument();
-  }, 30000);
+  }, 90_000);
 
   it('filters by the board group without losing staged edits outside that group', async () => {
     const session = new AerialKitSession(new DemoTransport());

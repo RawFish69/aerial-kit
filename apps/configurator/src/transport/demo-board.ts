@@ -1,4 +1,5 @@
 import {
+  BATTERY_STATES,
   CALIBRATE_ALL_FACES,
   CALIBRATE_NO_SESSION,
   CALIBRATE_NO_STEP,
@@ -383,14 +384,19 @@ const DEMO_IMU_HZ = 1000;
  *  it powered up standing on a bench. */
 const DEMO_BARO_SEA_PA = 101325;
 
-/** A 4S pack's thresholds, from `ak_flight.c`'s defaults. */
+/** A 4S bench pack and its thresholds, from `ak_flight.c`'s defaults. Kept in
+ *  one place so `sensor info`, `preflight`, `motor telemetry`, `log get` and
+ *  `calibrate vbat` all report the same 4S 16.40 V (4.10 V/cell) pack. */
+const DEMO_BATTERY_CELLS = 4;
+const DEMO_BATTERY_CELL_MV = 4100;
 const DEMO_BATTERY_WARN_MV = 3500;
 const DEMO_BATTERY_CRITICAL_MV = 3300;
-/** The divider's ratio and what the pin behind it reads, which is what the
- *  console's `battery` command prints as "1.090 V at the pin behind a 11:1
- *  divider". */
+/** The divider's ratio and what the pin behind it reads at rest (`1.491 V`
+ *  behind an `11:1` divider for a `16.40 V` 4S pack). */
 const DEMO_BATTERY_RATIO = 11;
-const DEMO_BATTERY_PIN_MV = 1090;
+const DEMO_BATTERY_PIN_MV = Math.round(
+  (DEMO_BATTERY_CELLS * DEMO_BATTERY_CELL_MV) / DEMO_BATTERY_RATIO,
+);
 
 /**
  * The calibration this board's sessions are shaped like, from `main.c`.
@@ -1271,7 +1277,7 @@ export class DemoBoard {
       const erpm = reading.erpm ?? Math.max(0, Math.round(DEMO_MOTOR_ERPM * (0.35 + 0.3 * swing)));
       const temperature = reading.temperature ?? 31 + index * 3;
       const maxTemperature = reading.maxTemperature ?? temperature + 4;
-      const millivolts = reading.millivolts ?? 16_400;
+      const millivolts = reading.millivolts ?? DEMO_BATTERY_CELLS * DEMO_BATTERY_CELL_MV;
       const milliamps = reading.milliamps ?? Math.round(4_200 + 3_600 * swing);
       const packets = reading.packets ?? 250 + index;
       const invalid = reading.invalid ?? (index === 2 ? 3 : 0);
@@ -1580,17 +1586,19 @@ export class DemoBoard {
         body.u16(2);
         break;
       case Sensor.BATTERY:
-        // A 4S pack, sagging very slowly. Cell volts are what decides anything,
-        // and they are written in millivolts like the firmware's.
+        // The board's 4S pack, sagging very slowly. `volts_cv` and
+        // `per_cell_cv` cross the wire in centivolts (`ak_proto.c`,
+        // `AK_PROTO_SENSOR_BATTERY`), while thresholds and the ADC pin are in
+        // millivolts.
         {
-          const cellMv = Math.round(3820 - Math.sin(seconds / 60) * 40);
+          const pack = this.packReading(seconds);
           body.u8(1); // ready
           body.u8(1); // a reading came back
-          body.u8(cellMv > DEMO_BATTERY_WARN_MV ? 1 : 2);
-          body.u8(4); // cells
-          body.u16(cellMv * 4);
-          body.u16(cellMv);
-          body.i16(DEMO_BATTERY_PIN_MV);
+          body.u8(pack.state);
+          body.u8(pack.cells);
+          body.u16(pack.voltsCv);
+          body.u16(pack.perCellCv);
+          body.i16(pack.pinMv);
           body.u16(Math.round(DEMO_BATTERY_RATIO * 1000));
           body.u8(0); // not returning
           body.u16(DEMO_BATTERY_WARN_MV);
@@ -1775,6 +1783,7 @@ export class DemoBoard {
     const airframe = this.airframeIndex();
     const mix = DEMO_AIRFRAME_MIXES[airframe]!;
     const mixFits = mix.motors <= DEMO_OUTPUT_MOTORS && mix.servos <= DEMO_OUTPUT_SERVOS;
+    const pack = this.packReading(since);
 
     // The names, in the firmware's order, with the sentences this board's state
     // gives them. Written as one literal so the order is visible rather than
@@ -1811,7 +1820,9 @@ export class DemoBoard {
       { name: 'altitude', verdict: PreflightVerdict.FACT,
         detail: fitted(Sensor.BARO) ? 'altitude: barometer, no gps anchor yet' : 'altitude: none - nothing measures it' },
       { name: 'battery', verdict: PreflightVerdict.FACT,
-        detail: fitted(Sensor.BATTERY) ? 'battery: 3S, 12.0 V, 4.0 V a cell - ok' : 'battery: no reading yet' },
+        detail: fitted(Sensor.BATTERY)
+          ? `battery: ${pack.cells}S, ${(pack.voltsCv / 100).toFixed(2)} V, ${(pack.perCellCv / 100).toFixed(2)} V a cell - ${BATTERY_STATES[pack.state] ?? 'ok'}`
+          : 'battery: none fitted on this board' },
       { name: 'receiver', verdict: PreflightVerdict.FACT,
         detail: this.receiver === null
           ? 'receiver: this board has no receiver port'
@@ -2325,6 +2336,32 @@ export class DemoBoard {
     return this.numberParam('mission_channel');
   }
 
+  /** The demo board's 4S bench pack at `seconds` since power-up, shared across
+   *  `sensor info` and `preflight` so every tab reports the same pack. */
+  private packReading(seconds: number): {
+    readonly cells: number;
+    readonly cellMv: number;
+    readonly packMv: number;
+    readonly voltsCv: number;
+    readonly perCellCv: number;
+    readonly pinMv: number;
+    readonly state: number;
+  } {
+    const cellMv = Math.round(DEMO_BATTERY_CELL_MV - Math.sin(seconds / 60) * 20);
+    const packMv = cellMv * DEMO_BATTERY_CELLS;
+    const state =
+      cellMv > DEMO_BATTERY_WARN_MV ? 1 : cellMv > DEMO_BATTERY_CRITICAL_MV ? 2 : 3;
+    return {
+      cells: DEMO_BATTERY_CELLS,
+      cellMv,
+      packMv,
+      voltsCv: Math.round(packMv / 10),
+      perCellCv: Math.round(cellMv / 10),
+      pinMv: Math.round(packMv / DEMO_BATTERY_RATIO),
+      state,
+    };
+  }
+
   private airframeIndex(): number {
     const raw = this.numberParam('airframe');
     return raw in DEMO_AIRFRAME_MIXES ? raw : 0;
@@ -2540,9 +2577,14 @@ export class DemoBoard {
         body[79 + axis] = turning ? clamp(Math.floor((index - 40) / 16) - axis) & 0xff : 0;
         body[82 + axis] = clamp(ripple / 4) & 0xff;
       }
-      // A 4S pack sagging under the motors once they turn, with the flag
-      // that says the number is a reading.
-      view.setUint16(85, turning ? 16200 - Math.floor((index - 40) / 4) : 16700, true);
+      // The same 4S 16.4 V pack at rest, sagging under the motors once they
+      // turn, with the flag that says the number is a reading.
+      const idlePackMv = DEMO_BATTERY_CELLS * DEMO_BATTERY_CELL_MV;
+      view.setUint16(
+        85,
+        turning ? idlePackMv - 200 - Math.floor((index - 40) / 4) : idlePackMv,
+        true,
+      );
       body[42] = body[42]! | 0x10;
     }
     if (this.logRecordBytes > LOG_RECORD_V4_BYTES) {

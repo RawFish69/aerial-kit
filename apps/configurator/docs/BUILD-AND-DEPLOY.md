@@ -1,4 +1,4 @@
-> **Current source scope:** runtime code is in `firmware/`, with Feather F405 and ESP32DEV profiles. The public tree excludes the C host simulator; simulator-based bridge/SITL examples require an external build. See the [current guide](../../../docs/web-configurator.md).
+> **Current source scope:** runtime code is in `firmware/`, with `FEATHER_F405`, `AERIALKIT_F405`, `AERIALKIT_GHF435`, `ESP32DEV`, `ESP32C3DEV` and `ESP32S3DEV` profiles. The public tree excludes the C host simulator; simulator-based bridge/SITL examples require an external build. See the [current guide](../../../docs/web-configurator.md).
 
 > **Public export verification, 2026-10-01:** the current source passed 285 configurator tests (10 live SITL cases skipped), production/subpath builds, all source/table/dialect drift checks, and HTTPS subpath asset checks. The dated observations below are retained as historical records. See [publication results](../../../docs/PUBLICATION.md).
 

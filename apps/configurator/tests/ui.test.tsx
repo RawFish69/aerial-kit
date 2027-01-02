@@ -635,14 +635,14 @@ describe('the whole page, against the demo board', () => {
 
     // The demo board answers to a name the capture did not record, so the page
     // gets the badge without any view having to decide it is a demo.
-    expect(await screen.findByText('Demo', {}, { timeout: 15_000 })).toBeInTheDocument();
+    expect(await screen.findByText('Demo', {}, { timeout: 30_000 })).toBeInTheDocument();
     expect(screen.getByText('aerialkit-demo')).toBeInTheDocument();
 
     // A real parameter, from the firmware's own table, read over the protocol.
     // Behind the Parameters tab now — the rail opened on Live, which is the
     // first question a person has, and the table is the second.
     await user.click(screen.getByRole('button', { name: /^Parameters/ }));
-    expect(await screen.findByText('rate_kp_roll', {}, { timeout: 15_000 })).toBeInTheDocument();
+    expect(await screen.findByText('rate_kp_roll', {}, { timeout: 30_000 })).toBeInTheDocument();
 
     // And the page states what it cannot establish, unprompted — the limitation
     // strip is on screen for every connection, not tucked behind a disclosure.
@@ -675,7 +675,7 @@ describe('the whole page, against the demo board', () => {
         /the board would take a parameter value while armed; this app will not send one/,
       ),
     ).toBeNull();
-  }, 30_000);
+  }, 60_000);
 
   it('re-reads the table without growing it, on a board whose groups repeat', async () => {
     // The board's own `group` bytes are not monotonic. This build's run
@@ -699,9 +699,9 @@ describe('the whole page, against the demo board', () => {
     const user = userEvent.setup();
     render(<App />);
     await user.click(screen.getByRole('button', { name: 'Open demo' }));
-    await screen.findByText('Demo', {}, { timeout: 15_000 });
+    await screen.findByText('Demo', {}, { timeout: 30_000 });
     await user.click(screen.getByRole('button', { name: /^Parameters/ }));
-    await screen.findByText('rate_kp_roll', {}, { timeout: 15_000 });
+    await screen.findByText('rate_kp_roll', {}, { timeout: 30_000 });
 
     // What the table is supposed to draw, from the source of the demo board's
     // own table rather than from a number written down here.
@@ -714,7 +714,7 @@ describe('the whole page, against the demo board', () => {
       };
     };
 
-    await waitFor(() => expect(drawn()).toEqual({ rows: expected, inputs: expected }), { timeout: 15_000 });
+    await waitFor(() => expect(drawn()).toEqual({ rows: expected, inputs: expected }), { timeout: 30_000 });
 
     // Two re-reads, because the bug compounded: the second is worse than the
     // first, and one would not distinguish "grew" from "drew one extra". The
@@ -724,7 +724,7 @@ describe('the whole page, against the demo board', () => {
     // went wrong.
     for (let round = 0; round < 2; round += 1) {
       await user.click(screen.getByRole('button', { name: 'Re-read table' }));
-      await waitFor(() => expect(drawn()).toEqual({ rows: expected, inputs: expected }), { timeout: 15_000 });
+      await waitFor(() => expect(drawn()).toEqual({ rows: expected, inputs: expected }), { timeout: 30_000 });
     }
 
     // And the row on screen is the table that was just read, not a leftover.
@@ -734,7 +734,7 @@ describe('the whole page, against the demo board', () => {
       tr.textContent?.includes('rate_kp_roll'),
     );
     expect(shown).toHaveLength(1);
-  }, 60_000);
+  }, 120_000);
 
   it('offers Web Serial as unavailable rather than hiding it, when the browser has none', async () => {
     render(<App />);

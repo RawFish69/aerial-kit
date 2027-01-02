@@ -738,7 +738,7 @@ function StartPage({
         <section>
           <h2>Connect a flight controller</h2>
           <ol className="start-steps">
-            <li>Flash the Aerial Kit firmware to your board. STM32 and ESP32 boards are supported, with more coming soon.</li>
+            <li>Flash the Aerial Kit firmware to your board. STM32, AT32 and ESP32 boards are supported, with more coming soon.</li>
             <li>Plug the board in over USB. <strong className="caution-text">Props off.</strong></li>
             <li>Pick <strong>USB serial</strong> above and press <strong>Connect</strong>, then choose the board's port.</li>
           </ol>

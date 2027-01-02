@@ -79,6 +79,11 @@ export function FlashApp({ serialAvailable, makeLoader, onBusyChange }: FlashApp
             </optgroup>
           </HTMLSelect>
         </div>
+        <p className="bp5-text-muted small" style={{ margin: '8px 0 0' }}>
+          This page flashes the ELRS USB TX Rev A3 radio module (ESP32-S3) only. Flight controllers
+          (<code>FEATHER_F405</code>, <code>AERIALKIT_F405</code>, <code>AERIALKIT_GHF435</code> and{' '}
+          <code>ESP32*</code>) are flashed with <code>dfu-util</code> or <code>idf.py</code>.
+        </p>
       </Panel>
       {target === undefined
         ? <DualRoleFlash {...common} />

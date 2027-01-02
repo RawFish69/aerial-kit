@@ -505,6 +505,34 @@ describe('the session polls them, and only while someone is looking', () => {
     expect(imu.body.accel[2]).toBe(1000);
   });
 
+  it('serves a coherent 4S 16.4 V battery reading in centivolts across sensors, preflight, motors and blackbox', async () => {
+    const { session } = await connect();
+    session.watchSensors(true);
+    await settle(40);
+    const battery = session.snapshot.sensors.answers[Sensor.BATTERY];
+    expect(battery?.present).toBe(true);
+    if (battery?.body === null || battery?.body.topic !== Sensor.BATTERY) {
+      throw new Error('not a battery body');
+    }
+    expect(battery.body.cells).toBe(4);
+    expect(battery.body.volts).toBeCloseTo(16.4, 2);
+    expect(battery.body.voltsPerCell).toBeCloseTo(4.1, 2);
+    expect(battery.body.pinMv).toBe(1491);
+    expect(battery.body.ratio).toBeCloseTo(11, 2);
+
+    await session.readPreflight();
+    const preflightBattery = session.snapshot.preflight.lines?.find((l) => l.name === 'battery');
+    expect(preflightBattery?.detail).toBe('battery: 4S, 16.40 V, 4.10 V a cell - ok');
+
+    await session.refreshMotors();
+    const motor0 = session.snapshot.motors.state?.motors[0];
+    expect(motor0?.millivolts).toBe(16_400);
+
+    await session.selectLog(0);
+    await session.readLog(1);
+    expect(session.snapshot.log.records[0]?.vbatMv).toBe(16_400);
+  });
+
   it('clears the readings when the link closes, because a voltage is read as now', async () => {
     const { session, link } = await connect();
     session.watchSensors(true);
