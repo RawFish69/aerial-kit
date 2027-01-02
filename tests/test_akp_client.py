@@ -356,3 +356,63 @@ def test_configurator_pull_log_handles_absent_columns_from_v4_records() -> None:
     assert len(rows) == 1
     assert len(rows[0]) == len(codec.LOG_FIELDS)
     assert rows[0][-5:] == [None, None, None, None, None]
+
+
+def test_configurator_connect_delegates_to_parse_hello() -> None:
+    from aerial_kit.comms.akp.config_cli import Configurator
+
+    modern_hello = (
+        bytes((1,))
+        + b"aerialkit-f405\0"
+        + (84).to_bytes(2, "little")
+        + b"3\0"
+        + (0x41C1).to_bytes(4, "little")
+        + (0xAABBCCDD).to_bytes(4, "little")
+    )
+    modern = Configurator(AkClient(RoutingTransport({codec.HELLO: modern_hello}))._client).connect()
+    assert modern.protocol == 1
+    assert modern.product == "aerialkit-f405"
+    assert modern.count == 84
+    assert modern.changed == 3
+    assert modern.features == 0x41C1
+    assert modern.config_hash == 0xAABBCCDD
+
+    legacy_hello = bytes((1,)) + b"aerialkit-f405\0" + (46).to_bytes(2, "little") + b"0\0"
+    legacy = Configurator(AkClient(RoutingTransport({codec.HELLO: legacy_hello}))._client).connect()
+    assert legacy.count == 46
+    assert legacy.changed == 0
+    assert legacy.features is None
+    assert legacy.config_hash is None
+
+
+def test_window_fill_status_surfaces_arm_reasons() -> None:
+    from types import SimpleNamespace
+    from aerial_kit.comms.akp.config_cli import Window
+
+    class FakeLabel:
+        def __init__(self) -> None:
+            self.text = ""
+
+        def configure(self, *, text: str) -> None:
+            self.text = text
+
+    label = FakeLabel()
+    fake_window = SimpleNamespace(status=label)
+
+    blocked = codec.parse_status(
+        status_payload() + struct.pack("<IBBh", (1 << 5) | (1 << 7), 1, 42, 31)
+    )
+    Window.fill_status(fake_window, blocked)
+    assert "arming     throttle, not level" in label.text
+
+    ready = codec.parse_status(status_payload() + struct.pack("<IBBh", 0, 1, 0, 0))
+    Window.fill_status(fake_window, ready)
+    assert "arming     ready" in label.text
+
+    switch_off = codec.parse_status(status_payload() + struct.pack("<IBBh", 0, 0, 0, 0))
+    Window.fill_status(fake_window, switch_off)
+    assert "arming     clear (switch off)" in label.text
+
+    legacy = codec.parse_status(status_payload())
+    Window.fill_status(fake_window, legacy)
+    assert "arming     ?" in label.text

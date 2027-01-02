@@ -33,15 +33,15 @@ is driven headless by `tools/akconfig_check.py`; the window is a view of that.
 import argparse
 import os
 import queue
-import struct
 import sys
 import threading
 import time
 
 from .codec import (Client, HELLO, LOG_FIELDS, LOG_INFO, LOG_SOURCES,
                     PARAM_GET, PARAM_SAVE, PARAM_SET, STATUS, TELEMETRY_MAX_HZ,
-                    c_string, fetch_log, parse_status, parse_telemetry,
-                    next_telemetry, select_log, set_reply, subscribe)
+                    arm_reasons, c_string, fetch_log, parse_hello,
+                    parse_status, parse_telemetry, next_telemetry, select_log,
+                    set_reply, subscribe)
 
 
 # --- the transport ---------------------------------------------------------
@@ -145,18 +145,21 @@ class Configurator:
         self.protocol = 0
         self.count = 0
         self.changed = 0
+        self.features = None
+        self.config_hash = None
         self.items = []          # [(index, name, value-as-text)]
         self.originals = {}      # index -> the text as it was when last read
         self.stream_hz = 0
 
     def connect(self):
         """Hello, and remember what the aircraft says it is."""
-        reply = self.client.request(HELLO)
-        self.protocol = reply[0]
-        self.product = c_string(reply, 1)
-        at = 2 + len(self.product)
-        self.count = struct.unpack_from("<H", reply, at)[0]
-        self.changed = int(c_string(reply, at + 2))
+        hello = parse_hello(self.client.request(HELLO))
+        self.protocol = hello["version"]
+        self.product = hello["product"]
+        self.count = hello["count"]
+        self.changed = int(hello["changed"])
+        self.features = hello["features"]
+        self.config_hash = hello["config_hash"]
         return self
 
     def parameters(self):
@@ -950,7 +953,8 @@ class Window:
             "attitude   roll %s  pitch %s  yaw %s\n"
             "position   %s, %s\n"
             "power      %s V, %s mAh\n"
-            "motors     %s"
+            "motors     %s\n"
+            "arming     %s"
             % (_field(status, "flight_state", "%u"),
                _field(status, "link_live", "%u"),
                _field(status, "gps_fix_type", "%u"),
@@ -962,7 +966,8 @@ class Window:
                _field(status, "lon", "%.7f"),
                _field(status, "vbat_v", "%.1f"),
                _field(status, "mah", "%u"),
-               ",".join(str(m) for m in status.get("motors") or []) or "?")))
+               ",".join(str(m) for m in status.get("motors") or []) or "?",
+               _format_arming(status))))
 
     def fill_logs(self, logs):
         def show(name):
@@ -1149,6 +1154,17 @@ def _field(status, key, spec):
     """
     value = status.get(key)
     return "?" if value is None else (spec % value)
+
+
+def _format_arming(status):
+    """Arming gate summary for `Window.fill_status`, or `?` when absent."""
+    flags = status.get("arm_flags")
+    if flags is None:
+        return "?"
+    reasons = arm_reasons(flags)
+    if reasons:
+        return ", ".join(reasons)
+    return "ready" if status.get("arm_requested") else "clear (switch off)"
 
 
 def main():
