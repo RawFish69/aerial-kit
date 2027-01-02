@@ -525,6 +525,82 @@ static void bidir_transitions_with_motor(void)
           "hw fault request ignored");
 }
 
+/* Regression: pre-fault zero-throttle frames already buffered in cmd_ring must
+ * be discarded when ak_esc_mailbox_request_hw_fault() fires, so polling cannot
+ * replay them and clear AK_ESC_FAULT_HARDWARE back to AK_ESC_IDLE. A fresh
+ * post-fault zero-throttle sequence over arm_ms must still re-arm normally. */
+static void hw_fault_flushes_prefault_zero_frames(void)
+{
+    ak_esc_t esc;
+    ak_esc_config_t cfg;
+    ak_esc_mailbox_t mbox;
+    const ak_esc_hal_t hal = {NULL, noop_bridge, noop_bemf, noop_timer, NULL};
+    const ak_esc_sense_t calm = {16000u, 500, 30};
+    uint32_t edges[AK_ESC_DSHOT_EDGES];
+    uint32_t t = 100000u;
+
+    ak_esc_default_config(&cfg);
+    CHECK(ak_esc_init(&esc, &cfg, &hal) == 0, "esc init");
+    ak_esc_mailbox_init(&mbox, &esc);
+
+    /* Arm, then enter AK_ESC_ALIGN via a valid throttle frame. */
+    for (unsigned i = 0u; i < 12u; i++) {
+        t += 35000u;
+        ak_esc_on_sense(&esc, t, &calm);
+        make_edges(0u, 0, 0, 1, 600u, t * 40u, edges);
+        ak_esc_dshot_on_edges(&mbox, t, edges, RIG_CAPTURE_HZ, NULL, NULL);
+        ak_esc_poll_mailbox(&esc, &mbox, t);
+    }
+    CHECK(esc.state == AK_ESC_IDLE, "expected IDLE after arming, got %d",
+          esc.state);
+
+    t += 1000u;
+    ak_esc_on_sense(&esc, t, &calm);
+    make_edges(600u, 0, 0, 1, 600u, t * 40u, edges);
+    ak_esc_dshot_on_edges(&mbox, t, edges, RIG_CAPTURE_HZ, NULL, NULL);
+    ak_esc_poll_mailbox(&esc, &mbox, t);
+    CHECK(esc.state == AK_ESC_ALIGN, "expected ALIGN, got %d", esc.state);
+
+    /* Buffer 12 pre-fault zero-throttle frames spanning > arm_ms in cmd_ring,
+     * then raise hardware fault before Fast domain polls. */
+    for (unsigned i = 0u; i < 12u; i++) {
+        t += 35000u;
+        make_edges(0u, 0, 0, 1, 600u, t * 40u, edges);
+        ak_esc_dshot_on_edges(&mbox, t, edges, RIG_CAPTURE_HZ, NULL, NULL);
+    }
+    ak_esc_mailbox_request_hw_fault(&mbox);
+    CHECK(ak_esc_poll_mailbox(&esc, &mbox, t) == 0u,
+          "expected 0 processed commands on fault flush");
+    CHECK(esc.state == AK_ESC_FAULT && esc.fault == AK_ESC_FAULT_HARDWARE &&
+              mbox.cmd_head == mbox.cmd_tail && esc.bridge.duty == 0u &&
+              esc.bridge.leg[0] == AK_ESC_LEG_FLOAT &&
+              esc.bridge.leg[1] == AK_ESC_LEG_FLOAT &&
+              esc.bridge.leg[2] == AK_ESC_LEG_FLOAT,
+          "pre-fault zero frames cleared hw fault: state=%d fault=%d",
+          esc.state, esc.fault);
+
+    /* Post-fault non-zero throttle must NOT clear the latched fault. */
+    t += 1000u;
+    ak_esc_on_sense(&esc, t, &calm);
+    make_edges(600u, 0, 0, 1, 600u, t * 40u, edges);
+    ak_esc_dshot_on_edges(&mbox, t, edges, RIG_CAPTURE_HZ, NULL, NULL);
+    ak_esc_poll_mailbox(&esc, &mbox, t);
+    CHECK(esc.state == AK_ESC_FAULT && esc.fault == AK_ESC_FAULT_HARDWARE,
+          "throttle cleared hw fault");
+
+    /* Fresh post-fault zero-throttle frames over arm_ms still re-arm cleanly. */
+    for (unsigned i = 0u; i < 12u; i++) {
+        t += 35000u;
+        ak_esc_on_sense(&esc, t, &calm);
+        make_edges(0u, 0, 0, 1, 600u, t * 40u, edges);
+        ak_esc_dshot_on_edges(&mbox, t, edges, RIG_CAPTURE_HZ, NULL, NULL);
+        ak_esc_poll_mailbox(&esc, &mbox, t);
+    }
+    CHECK(esc.state == AK_ESC_IDLE && esc.fault == AK_ESC_FAULT_NONE,
+          "post-fault zero sequence failed to re-arm: state=%d fault=%d",
+          esc.state, esc.fault);
+}
+
 /* --- STM32G431 and STM32G071 port contract verification ------------------ */
 
 static void port_profiles(void)
@@ -575,6 +651,7 @@ int main(void)
     preemption_and_torn_reads();
     link_and_timeout_parity();
     bidir_transitions_with_motor();
+    hw_fault_flushes_prefault_zero_frames();
     port_profiles();
     return check_result("test_mailbox");
 }

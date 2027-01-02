@@ -31,12 +31,12 @@ Cortex-M0 model, which has the same instruction set.
 | `ak_esc_on_sense`, cutting current | Fast | 75 | 54 |
 | `ak_esc_tick`, running | Fast | 258 | 164 |
 | `ak_esc_tick`, braking relief | Fast | 338 | 149 |
-| `ak_esc_dshot_on_edges`, throttle frame (push cmd) | DShot | 485 | 399 |
-| `ak_esc_dshot_on_edges`, rejected frame (push reject) | DShot | 471 | 398 |
-| `ak_esc_dshot_on_edges`, bidirectional eRPM reply | DShot | 598 | 483 |
-| `ak_esc_dshot_on_edges`, bidirectional EDT reply | DShot | 607 | 491 |
-| `ak_esc_poll_mailbox`, empty ring | Fast | 151 | 103 |
-| `ak_esc_poll_mailbox`, 1 throttle frame + telem publish | Fast | 271 | 190 |
+| `ak_esc_dshot_on_edges`, throttle frame (push cmd) | DShot | 493 | 403 |
+| `ak_esc_dshot_on_edges`, rejected frame (push reject) | DShot | 479 | 402 |
+| `ak_esc_dshot_on_edges`, bidirectional eRPM reply | DShot | 613 | 495 |
+| `ak_esc_dshot_on_edges`, bidirectional EDT reply | DShot | 622 | 503 |
+| `ak_esc_poll_mailbox`, empty ring | Fast | 162 | 112 |
+| `ak_esc_poll_mailbox`, 1 throttle frame + telem publish | Fast | 298 | 210 |
 | `ak_esc_mailbox_publish_telem` | Fast | 108 | 70 |
 | `ak_esc_on_edges`, legacy single-priority eRPM reply | Single | 634 | 512 |
 
@@ -46,8 +46,8 @@ Cortex-M0 model, which has the same instruction set.
 | --- | --- | --- |
 | Per PWM cycle: one comparator sample and one measurement | 122 (151 cutting current) | 81 (101) |
 | Per commutation: accepted crossing and timer | 399 | 239 |
-| Per millisecond: tick + mailbox poll (empty / 1 frame) | 409 / 529 | 267 / 354 |
-| Per DShot frame, bidirectional (DShot domain) | 598 (607 EDT) | 483 (491 EDT) |
+| Per millisecond: tick + mailbox poll (empty / 1 frame) | 420 / 556 | 276 / 374 |
+| Per DShot frame, bidirectional (DShot domain) | 613 (622 EDT) | 495 (503 EDT) |
 
 ## Estimated load and preemption latency
 
@@ -71,10 +71,10 @@ at 8 kHz for minimum command latency).
 | Latency (estimate) | G071 (64 MHz) | G431 (170 MHz) |
 | --- | --- | --- |
 | Accepted crossing until the commutation timer is set | 7.1 µs | 1.5 µs |
-| Bidirectional DShot decode + reply encoding (`ak_esc_dshot_on_edges`) | 18.7 µs | 5.7 µs |
+| Bidirectional DShot decode + reply encoding (`ak_esc_dshot_on_edges`) | 19.2 µs | 5.8 µs |
 | Commutation wait behind DShot frame handler (legacy single-priority) | 19.8 µs | 6.0 µs |
 | Commutation wait behind DShot frame handler (**priority-split**) | **0.25 µs** (IRQ stack) | **0.07 µs** (IRQ stack) |
-| Longest Fast-domain block (`ak_esc_tick` / `ak_esc_poll_mailbox` @ 1 kHz) | 10.6 µs | 2.2 µs |
+| Longest Fast-domain block (`ak_esc_tick` / `ak_esc_poll_mailbox` @ 1 kHz) | 10.6 µs | 2.5 µs |
 
 ## What this means
 
@@ -85,8 +85,8 @@ at 8 kHz for minimum command latency).
   G431) instead of delaying commutation by 19 µs (~35 electrical degrees at
   300k eRPM on G071) or 6.0 µs (~11 degrees on G431).
 - **Bidirectional DShot still fits the ~30 µs turnaround window.**
-  `ak_esc_dshot_on_edges()` executes 598 instructions (~18.7 µs at 64 MHz) on
-  G071 and 483 instructions (~5.7 µs at 170 MHz) on G431, reading a lock-free
+  `ak_esc_dshot_on_edges()` executes 613 instructions (~19.2 µs at 64 MHz) on
+  G071 and 495 instructions (~5.8 µs at 170 MHz) on G431, reading a lock-free
   seqlock telemetry snapshot without touching `ak_esc_t`.
 - **STM32G071 remains tight on aggregate CPU at 300 000 eRPM + 8 kHz DShot
   (~72 % before register/ISR overhead)**, while `STM32G431` sits around ~18 %.
@@ -98,8 +98,8 @@ at 8 kHz for minimum command latency).
 | | M0+ (`G071`) | M4 (`G431`) |
 | --- | --- | --- |
 | `ak_esc.o` + `ak_esc_dshot.o` (`make size`) | 4374 bytes | 4026 bytes |
-| `ak_esc_mailbox.o` + `ak_esc_port.o` (`make size`) | 1244 bytes | 1188 bytes |
-| **Total core + mailbox + port contract (`make size`)** | **5618 bytes** | **5214 bytes** |
+| `ak_esc_mailbox.o` + `ak_esc_port.o` (`make size`) | 1338 bytes | 1278 bytes |
+| **Total core + mailbox + port contract (`make size`)** | **5712 bytes** | **5304 bytes** |
 | Compiler division helpers pulled in | about 280 bytes | none (hardware divide) |
 | One `ak_esc_t` | 296 bytes | 296 bytes |
 | One `ak_esc_mailbox_t` (16-slot command ring + seqlock) | 180 bytes | 180 bytes |

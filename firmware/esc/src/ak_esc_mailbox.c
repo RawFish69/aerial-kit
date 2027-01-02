@@ -180,17 +180,35 @@ unsigned ak_esc_poll_mailbox(ak_esc_t *esc, ak_esc_mailbox_t *mbox,
     const uint32_t fault_seq = mbox_load_u32(&mbox->hw_fault_seq);
 
     if (fault_seq != mbox->hw_fault_ack) {
+        const uint32_t head = mbox_load_u32(&mbox->cmd_head);
+
         mbox->hw_fault_ack = fault_seq;
+        mbox_store_u32(&mbox->cmd_tail, head);
         ak_esc_on_hw_fault(esc);
+        esc->now_us = now_us;
+        ak_esc_mailbox_publish_telem(esc, mbox);
+        return 0u;
     }
     while (ak_esc_mailbox_pop_cmd(mbox, &cmd)) {
-        const ak_esc_frame_t frame = {
-            .value = cmd.value,
-            .telemetry = cmd.telemetry,
-        };
+        const uint32_t cur_fault_seq = mbox_load_u32(&mbox->hw_fault_seq);
 
-        ak_esc_apply_frame(esc, cmd.frame_us, &frame, cmd.valid);
-        processed++;
+        if (cur_fault_seq != mbox->hw_fault_ack) {
+            const uint32_t head = mbox_load_u32(&mbox->cmd_head);
+
+            mbox->hw_fault_ack = cur_fault_seq;
+            mbox_store_u32(&mbox->cmd_tail, head);
+            ak_esc_on_hw_fault(esc);
+            break;
+        }
+        {
+            const ak_esc_frame_t frame = {
+                .value = cmd.value,
+                .telemetry = cmd.telemetry,
+            };
+
+            ak_esc_apply_frame(esc, cmd.frame_us, &frame, cmd.valid);
+            processed++;
+        }
     }
     esc->now_us = now_us;
     ak_esc_mailbox_publish_telem(esc, mbox);
