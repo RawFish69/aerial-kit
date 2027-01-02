@@ -10,7 +10,9 @@ Current overlay:
   ESP32-S3-MINI-1U, SX1280 and RFX2401C 2.4 GHz transceiver (runs ExpressLRS
   now, built for AerialKit protocols too). The matching diagnostic and
   ExpressLRS builds are under
-  [`firmware/elrs-usb-tx-rev-a3/`](../firmware/elrs-usb-tx-rev-a3/).
+  [`firmware/elrs-usb-tx-rev-a3/`](../firmware/elrs-usb-tx-rev-a3/);
+  Rev A3 lessons and Rev A4 ECO items are tracked in
+  [REV-A4-ERRATA.md](overlays/elrs-usb-tx/REV-A4-ERRATA.md).
 
 <p align="center">
   <img src="overlays/elrs-usb-tx/rev-a3/previews/ak-tx-1200.png" alt="Fabricated Aerial Kit ELRS USB TX Rev A3 boards" width="82%">

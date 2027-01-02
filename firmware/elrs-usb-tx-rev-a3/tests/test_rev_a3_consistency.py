@@ -419,6 +419,14 @@ class ReleaseAndBomConsistencyTests(unittest.TestCase):
         for token in ("AERIAL KIT", "REV A3", "2.4GHz", "TRANSCEIVER", "TX/RX", "BOOT", "RF ANT", "BUSY", "IRQ", "RST", "IO0"):
             self.assertIn(token, silk)
 
+        errata_path = REV_A3_DIR.parent / "REV-A4-ERRATA.md"
+        self.assertTrue(errata_path.is_file())
+        errata = errata_path.read_text(encoding="utf-8")
+        self.assertIn("AerialKit 2.4GHz LoRa Transceiver", errata)
+        for ref in ("SW2", "R26", "TP5", "TP6", "U4", "TP7", "TP8", "J3", "J5", "C2", "C3", "C4", "R24", "U5", "J2", "LED1", "R15", "J1", "F1", "U2", "L1", "C9", "C11", "C12"):
+            self.assertIn(f"`{ref}`", errata)
+            self.assertIn(ref, components, f"errata ref {ref} missing from components.csv")
+
 
 class DocsAndToolCliTests(unittest.TestCase):
     def test_markdown_links_and_local_refs_resolve(self) -> None:
