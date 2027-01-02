@@ -30,11 +30,17 @@ CORE_SRCS := $(addprefix src/core/,ak_text.c ak_params.c ak_ring.c ak_boot.c \
     $(patsubst $(ROOT)/%,%,$(wildcard $(ROOT)/src/core/flight/*.c \
         $(ROOT)/src/core/filter/*.c $(ROOT)/src/core/sensors/*.c))
 
-# The F405 port and the Feather board file, run against mapped registers.
+# The F405 port and its two board files, run against mapped registers.
 ARCH_SRCS := $(addprefix src/arch/stm32f405/,clk.c gpio.c usart.c systick.c \
     output.c flash.c spi.c adc.c i2c.c usb.c system.c) \
     src/arch/arm/cortex-m4/fault.c src/arch/arm/cortex-m4/cycles.c \
-    src/boards/FEATHER_F405/board.c
+    src/boards/FEATHER_F405/board.c src/boards/AERIALKIT_F405/board.c
+
+# The AT32F435 port and its board. Its entry points are renamed for the host
+# build (AK_HOST_AT32), so that both parts link into one binary.
+AT32_SRCS := $(addprefix src/arch/at32f435/,clk.c gpio.c usart.c systick.c \
+    output.c flash.c spi.c adc.c i2c.c usb.c system.c) \
+    src/boards/AERIALKIT_GHF435/board.c
 
 # The ESP32 port, run against the stand-in IDF headers in idf-stub/.
 ESP_SRCS := $(addprefix src/arch/esp32/,output.c spi.c i2c.c uart.c adc.c \
@@ -42,7 +48,7 @@ ESP_SRCS := $(addprefix src/arch/esp32/,output.c spi.c i2c.c uart.c adc.c \
 
 # ------------------------------------------------------------------- objects ---
 TEST_SRCS := $(wildcard *.c)
-FW_OBJS   := $(patsubst %.c,$(OUT)/fw/%.o,$(CORE_SRCS) $(ARCH_SRCS) $(ESP_SRCS)) \
+FW_OBJS   := $(patsubst %.c,$(OUT)/fw/%.o,$(CORE_SRCS) $(ARCH_SRCS) $(AT32_SRCS) $(ESP_SRCS)) \
     $(OUT)/fw/src/arch/esp32/output_14bit.o $(OUT)/fw/src/arch/esp32/adc_curve.o
 TEST_OBJS := $(patsubst %.c,$(OUT)/%.o,$(TEST_SRCS))
 BIN       := $(OUT)/aerialkit-tests
@@ -109,6 +115,30 @@ $(OUT)/test_custom_radio.o: EXTRA = $(FEATHER)
 $(OUT)/test_arch.o: EXTRA = $(F405)
 $(OUT)/test_regs.o $(OUT)/test_sched.o $(OUT)/test_i2c.o: EXTRA = $(F405)
 $(OUT)/host_flash_model.o $(OUT)/host_i2c_model.o: EXTRA = $(F405)
+
+# Two boards on the F405 cannot both define ak_board_init() in one binary. The
+# Feather keeps the plain names; AERIALKIT_F405's board file and its test see
+# every ak_board_* name renamed.
+F405_BOARD := $(F405) -I$(ROOT)/src/boards/AERIALKIT_F405 $(foreach n,\
+    $(shell grep -ohE '\bak_board_[a-z0-9_]+' $(ROOT)/src/core/ak_board.h \
+        $(ROOT)/src/boards/AERIALKIT_F405/board.c | sort -u),\
+    -D$(n)=$(n:ak_board_%=ak_f405board_%))
+$(OUT)/fw/src/boards/AERIALKIT_F405/board.o: EXTRA = $(F405_BOARD) -Wno-conversion
+$(OUT)/test_board_f405.o: EXTRA = $(F405_BOARD)
+
+AT32 := -I$(ROOT)/src/arch -I$(ROOT)/src/arch/at32f435 -DAK_HOST_AT32
+GHF435 := $(AT32) -I$(ROOT)/src/boards/AERIALKIT_GHF435
+$(OUT)/fw/src/boards/AERIALKIT_GHF435/board.o: EXTRA = $(GHF435) -Wno-conversion
+$(OUT)/test_arch_at32.o $(OUT)/test_board_ghf435.o: EXTRA = $(GHF435)
+$(OUT)/host_flash_model_at32.o $(OUT)/host_i2c_model_at32.o: EXTRA = $(AT32)
+$(call fw-obj,arch/at32f435/clk arch/at32f435/gpio arch/at32f435/systick \
+    arch/at32f435/usart arch/at32f435/output): EXTRA = $(AT32)
+$(call fw-obj,arch/at32f435/flash): EXTRA = $(AT32) -DAK_HOST_FLASH_AT32
+$(call fw-obj,arch/at32f435/spi): EXTRA = $(AT32) -DAK_HOST_SPI_AT32
+$(call fw-obj,arch/at32f435/adc): EXTRA = $(AT32) -DAK_HOST_ADC_AT32
+$(call fw-obj,arch/at32f435/i2c): EXTRA = $(AT32) -DAK_HOST_I2C_AT32
+$(call fw-obj,arch/at32f435/usb): EXTRA = $(AT32) -DAK_HOST_USB
+$(call fw-obj,arch/at32f435/system): EXTRA = $(AT32) -DAK_HOST_SYSTEM
 
 $(call fw-obj,arch/arm/cortex-m4/fault): EXTRA = $(FEATHER)
 $(call fw-obj,arch/arm/cortex-m4/cycles): EXTRA = $(F405) -DAK_HOST_CYCLES

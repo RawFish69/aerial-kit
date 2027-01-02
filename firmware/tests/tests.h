@@ -66,6 +66,10 @@ void test_arch_esp32_fault(void);
 void test_board_feather(void);
 void test_feather_fixed_wing(void);
 void test_custom_radio(void);
+/* The other board on the F405, the AT32F435 port and the board on it. */
+void test_board_f405(void);
+void test_arch_at32(void);
+void test_board_ghf435(void);
 void test_boot(void);
 
 /* The filter library. It is the one test in the tree that measures a
@@ -165,6 +169,9 @@ int ak_test_map_system_control(void);
  * board test, whose banner's clock line is built from it.
  */
 void ak_test_f405_crystal(int up);
+/* The same for the AT32, up and failed; defined in test_arch_at32.c. */
+void ak_test_at32_clock_up(void);
+void ak_test_at32_no_crystal(void);
 
 /* Assertion helpers shared by the test files. */
 void expect(const char *name, int passed);

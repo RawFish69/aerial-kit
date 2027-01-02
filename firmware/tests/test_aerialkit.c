@@ -4761,6 +4761,12 @@ static void group_registers(void)
     test_feather_fixed_wing();
     printf("\nthe custom radio frame\n");
     test_custom_radio();
+    printf("\nthe AERIALKIT_F405 board file\n");
+    test_board_f405();
+    printf("\nthe AT32F435 port\n");
+    test_arch_at32();
+    printf("\nthe AERIALKIT_GHF435 board file\n");
+    test_board_ghf435();
 }
 
 static void group_esp32(void)
