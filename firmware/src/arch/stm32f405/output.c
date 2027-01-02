@@ -470,6 +470,7 @@ void ak_output_init(uint32_t timer, const ak_servo_out_t *servos, unsigned count
     bidir_wanted = 0u;
     listening = 0u;
     motor_pwm = 0;
+    dshot_busy = 0;
 
     ak_output_set_rate(dshot_hz / 1000u);
     TIM_CR1(TIM3_BASE) |= TIM_CR1_CEN;
@@ -515,9 +516,15 @@ static void send_frame(const uint16_t dshot[AK_MAX_MOTORS])
     TIM_CCR4(TIM3_BASE) = dshot_entries[3];
 
     dshot_busy = 1;
-    /* No stale compare event, then the stream, then the request: the first
-     * transfer is then the next compare, after the update that latches bit 1.
-     * TIM_SR is write-zero-to-clear, so ones elsewhere leave the rest alone. */
+    /* Non-circular DMA leaves NDTR at 0 after a transfer completes; reload
+     * the count and clear stale flags before enabling the stream so frame
+     * 2..N carry the full burst. No stale compare event, then the stream,
+     * then the request: the first transfer is then the next compare, after
+     * the update that latches bit 1. TIM_SR is write-zero-to-clear, so ones
+     * elsewhere leave the rest alone. */
+    DMA_HIFCR(DMA1_BASE) = DMA_IFCR_CLEAR(AK_DMA_TIM3_STREAM);
+    DMA_SxNDTR(DMA1_BASE, AK_DMA_TIM3_STREAM) =
+        (AK_DSHOT_GROUPS - 1u) * AK_MAX_MOTORS;
     TIM_SR(TIM3_BASE) = ~TIM_SR_CC1IF;
     DMA_SxCR(DMA1_BASE, AK_DMA_TIM3_STREAM) |= DMA_SxCR_EN;
     TIM_DIER(TIM3_BASE) |= TIM_DIER_CC1DE;

@@ -1679,10 +1679,11 @@ static void test_the_outputs(void)
     expect("the motor pins are on TMR4's mux",
            (AK_GPIO_MUXL(GPIOB_BASE) >> 24 & 0xFu) == AK_GPIO_MUX_2 &&
                (AK_GPIO_MUXL(GPIOB_BASE) >> 28 & 0xFu) == AK_GPIO_MUX_2);
-    expect("and both compare channels ask the DMA for their own events",
+    /* Gated off while idle, matching the F405 port: leaving C1DEN/C2DEN on
+     * between frames queues a stale request that overwrites bit 1. */
+    expect("no dma request from the timer while there is no frame",
            (AK_TMR_IDEN(TMR4_BASE) & (AK_TMR_IDEN_C1DEN |
-                                      (AK_TMR_IDEN_C1DEN << 1u))) ==
-               (AK_TMR_IDEN_C1DEN | (AK_TMR_IDEN_C1DEN << 1u)));
+                                      (AK_TMR_IDEN_C1DEN << 1u))) == 0u);
 
     /* --- the DMA channels: one per motor, through the request multiplexer --- */
     expect("the first channel moves halfwords from memory to the timer",
@@ -1719,6 +1720,7 @@ static void test_the_outputs(void)
     frame.dshot[1] = 0x1234u; /* the top bit clear: a '0' */
     frame.servo_us[0] = 1600u;
     frame.servo_us[1] = 1400u;
+    AK_TMR_ISTS(TMR4_BASE) = 0xFFFFu;
     ak_output_write(&frame);
 
     expect("the servos take the pulse widths the frame asked for",
@@ -1726,6 +1728,13 @@ static void test_the_outputs(void)
     expect("and the first bit of each motor's frame is loaded by hand",
            AK_TMR_C1DT(TMR4_BASE) == ak_output_ccr_one() &&
                AK_TMR_C2DT(TMR4_BASE) == ak_output_ccr_zero());
+    expect("stale compare flags are cleared before starting the burst",
+           (AK_TMR_ISTS(TMR4_BASE) & (AK_TMR_ISTS_C1IF | AK_TMR_ISTS_C2IF)) ==
+               0u);
+    expect("and both compare channels request dma during the frame",
+           (AK_TMR_IDEN(TMR4_BASE) & (AK_TMR_IDEN_C1DEN |
+                                      (AK_TMR_IDEN_C1DEN << 1u))) ==
+               (AK_TMR_IDEN_C1DEN | (AK_TMR_IDEN_C1DEN << 1u)));
     expect("and both DMA channels are running",
            ak_output_busy() &&
                (AK_DMA_CH_CTRL(DMA1_BASE, 1u) & AK_DMA_CTRL_CHEN) != 0u &&
@@ -1744,16 +1753,47 @@ static void test_the_outputs(void)
     DMA1_Channel1_IRQHandler();
     expect("one channel finishing does not end the frame",
            ak_output_busy() && (AK_DMA_CH_CTRL(DMA1_BASE, 1u) &
-                                AK_DMA_CTRL_CHEN) == 0u);
+                                AK_DMA_CTRL_CHEN) == 0u &&
+               (AK_TMR_IDEN(TMR4_BASE) & AK_TMR_IDEN_C1DEN) == 0u &&
+               (AK_TMR_IDEN(TMR4_BASE) & (AK_TMR_IDEN_C1DEN << 1u)) != 0u);
     DMA1_Channel2_IRQHandler();
     expect("and both finishing does",
            !ak_output_busy() && ak_output_frames_sent() == 1u &&
-               ak_output_frames_skipped() == skipped_before);
+               ak_output_frames_skipped() == skipped_before &&
+               AK_TMR_IDEN(TMR4_BASE) == 0u);
+
+    /* Spurious extra completion interrupt must not double-count a frame. */
+    DMA1_Channel1_IRQHandler();
+    expect("a spurious dma interrupt does not double-count a frame",
+           !ak_output_busy() && ak_output_frames_sent() == 1u);
+
+    /* Non-circular DMA leaves DTCNT at 0 after a frame completes; verify the
+     * next write reloads counts, pointers, and clears stale compare flags. */
+    uint32_t maddr1 = AK_DMA_CH_MADDR(DMA1_BASE, 1u);
+    uint32_t maddr2 = AK_DMA_CH_MADDR(DMA1_BASE, 2u);
+    AK_DMA_CH_DTCNT(DMA1_BASE, 1u) = 0u;
+    AK_DMA_CH_DTCNT(DMA1_BASE, 2u) = 0u;
+    AK_DMA_CH_MADDR(DMA1_BASE, 1u) = 0u;
+    AK_DMA_CH_MADDR(DMA1_BASE, 2u) = 0u;
+    AK_TMR_ISTS(TMR4_BASE) = AK_TMR_ISTS_C1IF | AK_TMR_ISTS_C2IF;
+    ak_output_write(&frame);
+    expect("a second frame reloads both dma counts and addresses",
+           AK_DMA_CH_DTCNT(DMA1_BASE, 1u) == AK_DSHOT_GROUPS - 1u &&
+               AK_DMA_CH_DTCNT(DMA1_BASE, 2u) == AK_DSHOT_GROUPS - 1u &&
+               AK_DMA_CH_MADDR(DMA1_BASE, 1u) == maddr1 &&
+               AK_DMA_CH_MADDR(DMA1_BASE, 2u) == maddr2 &&
+               (AK_TMR_ISTS(TMR4_BASE) &
+                (AK_TMR_ISTS_C1IF | AK_TMR_ISTS_C2IF)) == 0u);
+    DMA1_Channel1_IRQHandler();
+    DMA1_Channel2_IRQHandler();
+    expect("and completes as the second frame with requests gated off",
+           !ak_output_busy() && ak_output_frames_sent() == 2u &&
+               AK_TMR_IDEN(TMR4_BASE) == 0u);
 
     /* The planes the DMA walks are the frame transposed: motor 1's first bit
      * is the encoder's first entry for motor 1, not for motor 2. */
     expect("and the plane a channel carries is that motor's own bits",
-           AK_DMA_CH_MADDR(DMA1_BASE, 1u) != AK_DMA_CH_MADDR(DMA1_BASE, 2u));
+           maddr1 != maddr2);
 }
 
 /*

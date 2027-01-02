@@ -167,6 +167,7 @@ int ak_crsf_tunnel_feed_frame(ak_crsf_tunnel_t *tunnel,
     unsigned data_length = 0;
 
     if (tunnel == 0 || frame == 0 || length < 4u ||
+        length > AK_CRSF_MAX_FRAME ||
         !msp_request_data(frame, length, &data, &data_length)) {
         return 0;
     }

@@ -140,9 +140,12 @@ void ak_output_init(void)
     AK_TMR_CCE(TMR4_BASE) |= AK_TMR_CCE_C1EN | AK_TMR_CCE_C2EN;
     AK_TMR_CTRL1(TMR4_BASE) = AK_TMR_CTRL1_OCMEN;
 
-    /* The per-channel DMA requests: channel 1's compare event for motor 1,
-     * channel 2's for motor 2. */
-    AK_TMR_IDEN(TMR4_BASE) = AK_TMR_IDEN_C1DEN | (AK_TMR_IDEN_C1DEN << 1u);
+    /* The per-channel DMA requests are gated on only for the length of a
+     * frame, matching the F405 port: left enabled while idle, each timer
+     * period queues a stale request that overwrites bit 1 before it latches,
+     * shortening every frame to 15 bits. */
+    AK_TMR_IDEN(TMR4_BASE) = 0u;
+    AK_TMR_ISTS(TMR4_BASE) = 0u;
 
     dma_channel_init(0u, (uint32_t)(uintptr_t)&AK_TMR_C1DT(TMR4_BASE),
                      &dshot_plane[0][1]);
@@ -152,6 +155,8 @@ void ak_output_init(void)
                                           (1u << (AK_DMA1_CH2_IRQ % 32u));
 
     AK_TMR_EVEG(TMR4_BASE) = AK_TMR_EVEG_UG;
+    dshot_channels_done = 0u;
+    dshot_busy = 0;
 
     ak_output_set_rate(dshot_hz / 1000u);
     AK_TMR_CTRL1(TMR4_BASE) |= AK_TMR_CTRL1_TMREN;
@@ -201,19 +206,34 @@ void ak_output_write(const ak_output_frame_t *frame)
     AK_TMR_C1DT(TMR4_BASE) = dshot_plane[0][0];
     AK_TMR_C2DT(TMR4_BASE) = dshot_plane[1][0];
 
+    /* Non-circular DMA leaves DTCNT at 0 after a frame completes; reload both
+     * counts and base pointers and clear stale flags before arming the timer
+     * requests (ISTS is write-0-to-clear). */
+    AK_DMA_CLR(DMA1_BASE) = AK_DMA_CH_CLEAR(1u) | AK_DMA_CH_CLEAR(2u);
+    AK_DMA_CH_MADDR(DMA1_BASE, 1u) = (uint32_t)(uintptr_t)&dshot_plane[0][1];
+    AK_DMA_CH_MADDR(DMA1_BASE, 2u) = (uint32_t)(uintptr_t)&dshot_plane[1][1];
+    AK_DMA_CH_DTCNT(DMA1_BASE, 1u) = AK_DSHOT_GROUPS - 1u;
+    AK_DMA_CH_DTCNT(DMA1_BASE, 2u) = AK_DSHOT_GROUPS - 1u;
+    AK_TMR_ISTS(TMR4_BASE) = ~(AK_TMR_ISTS_C1IF | AK_TMR_ISTS_C2IF);
+
     dshot_channels_done = 0u;
     dshot_busy = 1;
     AK_DMA_CH_CTRL(DMA1_BASE, 1u) |= AK_DMA_CTRL_CHEN;
     AK_DMA_CH_CTRL(DMA1_BASE, 2u) |= AK_DMA_CTRL_CHEN;
+    AK_TMR_IDEN(TMR4_BASE) |= AK_TMR_IDEN_C1DEN | (AK_TMR_IDEN_C1DEN << 1u);
 }
 
 static void dshot_channel_finished(unsigned index)
 {
     uint32_t n = index + 1u;
 
-    AK_DMA_CLR(DMA1_BASE) = 1u << ((n - 1u) * 4u + 1u);
+    AK_TMR_IDEN(TMR4_BASE) &= ~(AK_TMR_IDEN_C1DEN << index);
+    AK_DMA_CLR(DMA1_BASE) = AK_DMA_CH_CLEAR(n);
     AK_DMA_CH_CTRL(DMA1_BASE, n) &= ~(uint32_t)AK_DMA_CTRL_CHEN;
 
+    if (!dshot_busy) {
+        return;
+    }
     if (++dshot_channels_done >= AK_MOTOR_COUNT) {
         /* The last group written was a blank one, so every compare value is
          * zero and the outputs idle low until the next frame. */

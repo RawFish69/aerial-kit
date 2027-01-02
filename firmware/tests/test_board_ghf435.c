@@ -362,7 +362,7 @@ void test_board_ghf435(void)
     said[0] = '\0';
     ak_board_battery_report(sink);
     expect("and its report is about a pack, on the board that has one",
-           strstr(said, "PC0") != 0 || strstr(said, "divider") != 0);
+           strstr(said, "PA0") != 0 && strstr(said, "divider") != 0);
 
 
     /*

@@ -934,6 +934,20 @@ static void test_a_frame(void)
                ak_output_frames_sent() == 1u && ak_output_busy() == 0);
     expect("and turns the timer's request off until the next frame",
            (TIM_DIER(TIM3_BASE) & TIM_DIER_CC1DE) == 0u);
+
+    /* Non-circular DMA leaves NDTR at 0 after a burst finishes; verify the
+     * next normal-mode frame reloads NDTR and re-enables CC1DE. */
+    DMA_SxNDTR(DMA1_BASE, 4u) = 0u;
+    TIM_SR(TIM3_BASE) = TIM_SR_CC1IF;
+    ak_output_write(&frame);
+    expect("a second non-bidir frame reloads ndtr and clears cc1if",
+           DMA_SxNDTR(DMA1_BASE, 4u) == (18u - 1u) * 4u &&
+               (TIM_SR(TIM3_BASE) & TIM_SR_CC1IF) == 0u &&
+               (TIM_DIER(TIM3_BASE) & TIM_DIER_CC1DE) != 0u);
+    DMA1_Stream4_IRQHandler();
+    expect("and completes cleanly as the second frame",
+           ak_output_frames_sent() == 2u && ak_output_busy() == 0 &&
+               (TIM_DIER(TIM3_BASE) & TIM_DIER_CC1DE) == 0u);
 }
 
 /*

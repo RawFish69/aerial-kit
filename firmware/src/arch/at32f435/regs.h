@@ -562,6 +562,8 @@
 #define AK_TMR_CTRL1_TMREN (1u << 0)
 #define AK_TMR_CTRL1_OCMEN (1u << 3) /* auto-reload preload */
 #define AK_TMR_IDEN_C1DEN  (1u << 9)
+#define AK_TMR_ISTS_C1IF   (1u << 1)
+#define AK_TMR_ISTS_C2IF   (1u << 2)
 #define AK_TMR_EVEG_UG     (1u << 0)
 #define AK_TMR_CCE_C1EN    (1u << 0)
 #define AK_TMR_CCE_C2EN    (1u << 4)
@@ -629,6 +631,7 @@
  * (1u << ((n - 1) * 4 + 1)); naming it here is what lets the sensor bus's two
  * use the same one instead of a third copy. */
 #define AK_DMA_CH_FDT(n) (1u << (((n) - 1u) * 4u + 1u))
+#define AK_DMA_CH_CLEAR(n) (0xFu << (((n) - 1u) * 4u))
 
 #define AK_DMAMUX_REQSEL_MASK 0x7Fu
 #define AK_DMAMUX_REQ_TMR4_CH1 0x43u
